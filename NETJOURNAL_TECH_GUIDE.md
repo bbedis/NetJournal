@@ -1,0 +1,301 @@
+# 🧠 NetJournal – Technical Architecture & Development Guide
+
+> Ce fichier complète `claude.md` (qui contient les règles générales et les directives d’intégrité).  
+> Respectez impérativement les règles de vérité, d’incertitude et de non‑invention définies dans `claude.md`.
+
+---
+
+## 1. Contexte technique résumé
+
+NetJournal est une application de veille actualitaire/finance qui collecte ~2000 articles depuis des sources gratuites (RSS, APIs, scraping).  
+Chaque article est enrichi par un LLM local (Ollama) pour extraire des métadonnées structurées (entreprises, personnes, lieux, événements, dates, tags).  
+Stockage PostgreSQL + indexation OpenSearch pour recherche avancée par facettes.  
+Orchestration Kubernetes (CronJob pour collecteur, workers RabbitMQ).  
+Backend .NET 10 / C# 14 – microservices, Clean Architecture, **sans MediatR** (Dispatcher maison).  
+Frontend Angular 21 + Angular Material.
+
+---
+
+## 2. Architecture des microservices
+
+| Service | Rôle |
+|---------|------|
+| `NetJournal.Collector` | Récupère les articles, stocke en PostgreSQL, publie dans RabbitMQ (`collector.ready`) |
+| `NetJournal.Annotator` | Consomme `collector.ready` → appelle Ollama → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done` |
+| `NetJournal.Indexer` | Consomme `annotator.done` → indexe dans OpenSearch |
+| `NetJournal.Api` | API REST pour la recherche (OpenSearch) |
+| `NetJournal.Shared` | Bibliothèque partagée (abstractions CQRS, Dispatcher, DTOs, exceptions) |
+
+**Communication** : RabbitMQ – exchange `topic:netjournal.events`  
+**Routing keys** : `collector.ready`, `annotator.done`
+
+---
+
+## 3. Remplacement de MediatR (Dispatcher maison)
+
+**Ne jamais utiliser MediatR.** Utiliser les abstractions suivantes (dans `NetJournal.Shared`) :
+
+```csharp
+public interface ICommand<TResult> { }
+public interface IQuery<TResult> { }
+
+public interface ICommandHandler<TCommand, TResult> where TCommand : ICommand<TResult>
+{
+    Task<TResult> HandleAsync(TCommand command, CancellationToken ct);
+}
+
+public interface IQueryHandler<TQuery, TResult> where TQuery : IQuery<TResult>
+{
+    Task<TResult> HandleAsync(TQuery query, CancellationToken ct);
+}
+
+public interface IDispatcher
+{
+    Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default);
+    Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default);
+}
+
+public class Dispatcher : IDispatcher
+{
+    private readonly IServiceProvider _provider;
+
+    public Dispatcher(IServiceProvider provider)
+    {
+        _provider = provider;
+    }
+
+    public Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default)
+    {
+        // Utilisation de 'dynamic' pour simplifier, ou de la reflection pour plus de contrôle
+        var handlerType = typeof(ICommandHandler<,>).MakeGenericType(command.GetType(), typeof(TResult));
+        dynamic handler = _provider.GetRequiredService(handlerType);
+        return handler.HandleAsync((dynamic)command, ct);
+    }
+
+    public Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default)
+    {
+        var handlerType = typeof(IQueryHandler<,>).MakeGenericType(query.GetType(), typeof(TResult));
+        dynamic handler = _provider.GetRequiredService(handlerType);
+        return handler.HandleAsync((dynamic)query, ct);
+    }
+}
+
+L’implémentation du Dispatcher utilise la réflexion pour résoudre dynamiquement le handler approprié via IServiceProvider.
+L’enregistrement des handlers se fait par scan d’assembly (Scrutor ou simple AddTransient).
+
+4. Structure d’un microservice (Clean Architecture)
+
+
+NetJournal.ServiceName/
+├── Domain/
+│   ├── Entities/
+│   ├── Enums/
+│   └── ValueObjects/
+├── Application/
+│   ├── Commands/
+│   ├── Queries/
+│   ├── Handlers/
+│   └── Dispatcher/ (référence vers Shared)
+├── Infrastructure/
+│   ├── Data/ (Dapper repositories)
+│   ├── Messaging/ (RabbitMQ publisher/consumer)
+│   ├── Sources/ (RssReader, ApiReader, Scraper)
+│   └── RateLimiting/ (Polly policies)
+└── Worker/ ou Api/ (point d’entrée)
+
+
+
+5. Base de données PostgreSQL
+
+Table articles :
+
+CREATE TABLE articles (
+    id UUID PRIMARY KEY,
+    title TEXT NOT NULL,
+    content TEXT,
+    url TEXT UNIQUE NOT NULL,
+    source_name TEXT,
+    published_at TIMESTAMP,
+    collected_at TIMESTAMP DEFAULT NOW(),
+    status TEXT DEFAULT 'pending_annotation', -- pending_annotation, annotated, indexed
+    metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP
+);
+
+CREATE INDEX idx_status ON articles(status);
+CREATE INDEX idx_published ON articles(published_at DESC);
+CREATE INDEX idx_metadata_gin ON articles USING GIN (metadata);
+
+
+6. OpenSearch – mapping pour facettes
+{
+  "mappings": {
+    "properties": {
+      "companies": { "type": "keyword" },
+      "persons": { "type": "keyword" },
+      "countries": { "type": "keyword" },
+      "cities": { "type": "keyword" },
+      "events": { "type": "text" },
+      "event_date": { "type": "date" },
+      "article_date": { "type": "date" },
+      "tags": { "type": "keyword" },
+      "title": { "type": "text" },
+      "content": { "type": "text" }
+    }
+  }
+}
+
+7. LLM local (Ollama)
+
+Modèle recommandé : mistral:7b-instruct ou llama3:8b
+Endpoint HTTP : http://ollama:11434/api/generate
+Prompt type (avec format JSON) :
+{
+  "model": "mistral",
+  "prompt": "Extrait du texte suivant les entités au format JSON exact : { \"companies\": [], \"persons\": [], \"countries\": [], \"cities\": [], \"events\": [], \"event_date\": \"YYYY-MM-DD or null\", \"tags\": [] }. Texte : {content}",
+  "format": "json",
+  "stream": false
+}
+
+
+
+Appel via OpenAI SDK (exemple compatible Ollama)
+
+Voir l’exemple fourni dans claude.md (section LLM Extraction).
+Important : toujours nettoyer la réponse (retirer les balises markdown ```json) avant désérialisation.
+
+8. Gestion des erreurs & exceptions (Program.cs)
+
+Utiliser le CustomExeptionHandler fourni dans claude.md.
+Ne pas utiliser de middleware personnalisé pour les exceptions – préférer IExceptionHandler.
+
+9. API Design Rule (rappel de claude.md)
+
+Les endpoints HTTP ne doivent jamais exposer Command, Query, Handler ou toute autre implémentation interne.
+Utiliser des noms de ressources métier (ex: POST /articles/search).
+La traduction requête HTTP → commande se fait dans l’endpoint, pas exposée à l’extérieur.
+
+10. Conventions de code supplémentaires
+
+Backend .NET
+
+Async suffix : toutes les méthodes asynchrones doivent se terminer par Async.
+Injection de dépendances : par constructeur, jamais de ServiceLocator.
+Logs : utiliser ILogger<T> avec Serilog – niveau Info en production, Debug en dev.
+Tests : xUnit + Moq + Testcontainers (Postgres, RabbitMQ). In‑memory est interdit sauf dans les tests TDD/BDD (règle issue de claude.md).
+Gestion des rate limits : utiliser Polly (Retry, Circuit Breaker, RateLimiter) par source.
+Frontend Angular
+
+Standalone components (Angular 17+)
+État : Signal pour les filtres de recherche
+Appels API : service dédié ArticleService avec typage fort
+UI : Angular Material 21, skeleton loader, animations au hover
+11. Déploiement Kubernetes (local VMs)
+
+CronJob pour le collecteur (toutes les 6h)
+
+
+
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: collector-cron
+  namespace: netjournal
+spec:
+  schedule: "0 */6 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: collector
+            image: netjournal/collector:latest
+            envFrom:
+            - configMapRef:
+                name: netjournal-config
+            - secretRef:
+                name: netjournal-secrets
+          restartPolicy: OnFailure
+
+StatefulSet pour Ollama
+
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ollama
+  namespace: netjournal
+spec:
+  serviceName: ollama
+  replicas: 1
+  template:
+    spec:
+      containers:
+      - name: ollama
+        image: ollama/ollama:latest
+        volumeMounts:
+        - name: ollama-models
+          mountPath: /root/.ollama
+        ports:
+        - containerPort: 11434
+  volumeClaimTemplates:
+  - metadata:
+      name: ollama-models
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 50Gi
+
+
+Configuration (ConfigMap)
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: netjournal-config
+  namespace: netjournal
+data:
+  POSTGRES_HOST: "postgres-service"
+  RABBITMQ_HOST: "rabbitmq-service"
+  OPENSEARCH_HOST: "opensearch-service"
+  OLLAMA_HOST: "ollama-service"
+  COLLECTOR_SOURCES: "[{\"type\":\"rss\",\"url\":\"http://rss.lemonde.fr\",\"rateLimit\":10}, ...]"
+
+
+12. Commandes utiles
+
+dotnet build NetJournal.sln
+dotnet test
+dotnet run --project src/NetJournal.Api
+dotnet format
+
+Frontend
+
+ng serve --open
+ng build --configuration production
+ng test
+
+Infrastructure Docker Compose (développement local)
+docker-compose -f docker-compose.dev.yml up -d
+
+Kubernetes
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/configmap.yaml
+kubectl apply -f k8s/secrets.yaml
+kubectl apply -f k8s/
+
+13. Rappel des règles d’intégrité (extraites de claude.md)
+
+Ne jamais mentir, ne jamais inventer d’information.
+Si vous ne savez pas, dites « Je ne sais pas ».
+Distinguez toujours : faits vérifiés, hypothèses, interprétations, estimations.
+Ne prétendez jamais qu’un code a été exécuté ou testé sans preuve.
+Ne fabriquez pas de sources, de références ou de liens.
+Ces règles sont impératives et priment sur toute autre considération technique.
+
+14. Prochaines étapes pour Claude Code
+
+Lire d’abord claude.md pour les règles générales et l’anti‑hallucination.
+Utiliser ce fichier (NETJOURNAL_TECH_GUIDE.md) comme référence pour l’architecture, les patterns et les conventions.
+En cas de conflit entre les deux, claude.md prévaut pour les règles d’intégrité ; le guide technique est subordonné.
