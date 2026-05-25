@@ -39,6 +39,9 @@ ScaffoldingReadMe.txt
 # dotenv environment variables file
 .env
 
+# Ignore Claude AI workspace folder
+.claude/
+
 # Others
 ~$*
 *~

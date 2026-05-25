@@ -1,8 +1,22 @@
 # 📖 NetJournal — AI Context & Development Guidelines
 NetJournal est une application de veille actualitaire et financière qui collecte environ 2000 articles par cycle depuis des sources gratuites (flux RSS, APIs publiques, scraping simple). Chaque article est enrichi automatiquement par un LLM local (Ollama) qui extrait des métadonnées structurées : entreprises, personnes, pays, villes, événements, dates et tags. Ces données sont stockées dans PostgreSQL puis indexées dans OpenSearch pour permettre une recherche avancée avec facettes. Le backend en .NET 10 adopte une architecture microservices et Clean Architecture, sans MediatR (remplacé par un Dispatcher maison). Le frontend Angular 21 offre une interface moderne et fluide. L’ensemble est orchestré sur Kubernetes (cron job pour la collecte, workers RabbitMQ pour l’annotation et l’indexation). L’objectif est de fournir un moteur de recherche rapide et filtré sur l’actualité, entièrement autonome et gratuit.
 
+## Structure du projet
+src/
+├─ backend/
+│  ├─ NetJournal.sln
+│  ├─ NetJournal.Api/
+│  ├─ NetJournal.Shared/
+│  ├─ NetJournal.Feature/
+│  ├─ NetJournal.sln
+│  └─ ...
+├─ frontend/
+│  └─ netjournal-app/
+
 # directive de developpement 
 In-Memory should be only in tests in TDD or BDD and never any where else
+tests projects should be xUnit, NetJournal.Feature.Unit.Tests : TDD and BDD and NetJournal.Feature.Integration.Tests
+tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best practices
 
 # Directives de Vérité et de Fiabilité (Anti-Hallucination)
 # Consignes d’intégrité absolue
@@ -252,7 +266,7 @@ public class ValidationFilter<T>(IValidator<T> validator) : IEndpointFilter wher
 app.MapPost("/products", ...)
    .AddEndpointFilter<ValidationFilter<CreateProductCommand>>();
 
-   
+
 # API Design Rule — Do not expose MediatR Commands/Queries in endpoints
 ## Rule
 HTTP endpoints MUST expose business resources and domain actions, NOT MediatR implementation details.

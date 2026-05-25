@@ -46,13 +46,13 @@ dotnet new classlib -n NetJournal.Shared
 
 # Add to solution
 
-dotnet sln add src/NetJournal.Api/NetJournal.Api.csproj
+dotnet sln add src/backend/NetJournal.Api/NetJournal.Api.csproj
 
-dotnet sln add src/NetJournal.Shared/NetJournal.Shared.csproj
+dotnet sln add src/backend/NetJournal.Shared/NetJournal.Shared.csproj
 ````
 
 ## 3. Shared Dispatcher
-Add to `src/NetJournal.Shared/Dispatcher.cs`:
+Add to `src/backend/NetJournal.Shared/Dispatcher.cs`:
 ````csharp
 public interface ICommand<TResult> { }
 public interface IQuery<TResult> { }
@@ -74,7 +74,7 @@ public interface IDispatcher
 }
 ````
 
-Register via Scrutor in `Program.cs` of the API project:
+Register via Scrutor in `src/backend/NetJournal.Api/Program.cs` of the API project:
 ````csharp
 builder.Services.Scan(scan => scan
     .FromAssembliesOf(typeof(Dispatcher))
@@ -87,7 +87,7 @@ builder.Services.AddSingleton<IDispatcher, Dispatcher>();
 ````
 
 ## 4. PostgreSQL Schema
-Create `src/NetJournal.Api/Infrastructure/Db/Articles.sql`:
+Create `src/backend/NetJournal.Api/Infrastructure/Db/Articles.sql`:
 ````sql
 CREATE TABLE articles (
     id UUID PRIMARY KEY,
@@ -111,7 +111,7 @@ CREATE INDEX idx_metadata_gin ON articles USING GIN (metadata);
 Run migrations via EF Core or plain `psql`.
 
 ## 5. RabbitMQ Topology
-In `src/NetJournal.Api/Infrastructure/Messaging/Topology.cs`:
+In `src/backend/NetJournal.Api/Infrastructure/Messaging/Topology.cs`:
 ````csharp
 public static class Topology
 {
@@ -124,7 +124,7 @@ public static class Topology
 Publish/consume using `RabbitMQ.Client`.
 
 ## 6. Tests
-- Unit tests for Dispatcher using Moq.
+- Unit tests (TDD, BDD) for Dispatcher using NSubstitute, FluentAssertion, Bogus, etc...
 - Integration tests with Testcontainers for Postgres and RabbitMQ.
 
 ### Example Test
