@@ -3,6 +3,7 @@ using Dapper;
 using FluentAssertions;
 using NetJournal.Collector.Domain.Entities;
 using NetJournal.Collector.Infrastructure.Repositories;
+using NetJournal.Collector.Infrastructure.Mapping;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -11,7 +12,7 @@ namespace NetJournal.Shared.Integration.Tests;
 public class PostgresRepositoryTests : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:16")
+        .WithImage("postgres:15")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();
@@ -70,5 +71,31 @@ public class PostgresRepositoryTests : IAsyncLifetime
 
         found.Should().NotBeNull();
         found!.Title.Should().Be("Find Me");
+    }
+
+    [Fact]
+    public async Task InsertUniqueAsync_ShouldHandle2000ArticlesInSingleTransaction()
+    {
+        var articles = Enumerable.Range(0, 2000).Select(i =>
+            Article.New($"Article {i}", $"Content {i}", $"https://example.com/{i}", "Source", "rss")).ToList();
+
+        var result = await _repo!.InsertUniqueAsync(articles);
+
+        result.Should().HaveCount(2000);
+
+        var duplicateResult = await _repo.InsertUniqueAsync(articles);
+        duplicateResult.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task InsertUniqueAsync_ShouldDeduplicateWithinBatch()
+    {
+        var a1 = Article.New("A", "C", "https://dup.com", "S", "rss");
+        var a2 = Article.New("B", "C", "https://dup.com", "S2", "api"); // same URL
+
+        var result = await _repo!.InsertUniqueAsync([a1, a2]);
+
+        result.Should().HaveCount(1);
+        result.First().Title.Should().Be("A");
     }
 }

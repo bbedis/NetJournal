@@ -2,56 +2,71 @@ using Dapper;
 using NetJournal.Collector.Domain.Entities;
 using NetJournal.Collector.Infrastructure.Mapping;
 using Npgsql;
-using System.Data;
 using System.Text.Json;
 
 namespace NetJournal.Collector.Infrastructure.Repositories;
 
 public class PostgresArticleRepository(string connectionString) : IArticleRepository
 {
+    private const string InsertUniqueSql = @"
+        INSERT INTO articles (id, title, content, url, source_name, source_type,
+            published_at, collected_at, status, metadata, created_at, updated_at, url_hash)
+        VALUES (@Id, @Title, @Content, @Url, @SourceName, @SourceType,
+            @PublishedAt, @CollectedAt, @Status, CAST(@Metadata AS jsonb), @CreatedAt, @UpdatedAt, @UrlHash)
+        ON CONFLICT (url_hash) DO NOTHING
+        RETURNING id, title, content, url, source_name, source_type,
+            published_at, collected_at, status, metadata, created_at, updated_at";
+
     public async Task<IEnumerable<Article>> InsertUniqueAsync(IEnumerable<Article> articles, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(articles);
 
-        var newArticles = new List<Article>();
-        const string sql = @"
-            INSERT INTO articles (id, title, content, url, source_name, source_type,
-                published_at, collected_at, status, metadata, created_at, updated_at, url_hash)
-            VALUES (@Id, @Title, @Content, @Url, @SourceName, @SourceType,
-                @PublishedAt, @CollectedAt, @Status, CAST(@Metadata AS jsonb), @CreatedAt, @UpdatedAt, @UrlHash)
-            ON CONFLICT (url_hash) DO NOTHING
-            RETURNING id, title, content, url, source_name, source_type,
-                published_at, collected_at, status, metadata, created_at, updated_at";
+        var articleList = articles.ToList();
+        if (!articleList.Any())
+            return [];
 
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
-        foreach (var article in articles)
+        using var trans = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+        try
         {
-            var parameters = new DynamicParameters();
-            parameters.Add("Id", article.Id);
-            parameters.Add("Title", article.Title);
-            parameters.Add("Content", article.Content ?? string.Empty);
-            parameters.Add("Url", article.Url);
-            parameters.Add("SourceName", article.SourceName);
-            parameters.Add("SourceType", article.SourceType);
-            parameters.Add("PublishedAt", article.PublishedAt?.ToUniversalTime() as object);
-            parameters.Add("CollectedAt", article.CollectedAt);
-            parameters.Add("Status", article.Status);
-            parameters.Add("Metadata", article.Metadata.RootElement.GetRawText() ?? "{}");
-            parameters.Add("CreatedAt", article.CreatedAt);
-            parameters.Add("UpdatedAt", article.UpdatedAt);
-            parameters.Add("UrlHash", article.UrlHash);
+            var newArticles = new List<Article>();
 
-            // ✅ FIXED: Dapper does NOT accept CancellationToken
-            var row = await conn.QueryFirstOrDefaultAsync<dynamic>(sql, parameters)
-                .ConfigureAwait(false);
+            foreach (var article in articleList)
+            {
+                var row = await conn.QueryFirstOrDefaultAsync<dynamic>(
+                    InsertUniqueSql,
+                    new
+                    {
+                        Id = article.Id,
+                        Title = article.Title,
+                        Content = (object?)article.Content ?? DBNull.Value,
+                        Url = article.Url,
+                        SourceName = article.SourceName,
+                        SourceType = article.SourceType,
+                        PublishedAt = (object?)article.PublishedAt?.ToUniversalTime() ?? DBNull.Value,
+                        CollectedAt = article.CollectedAt,
+                        Status = article.Status,
+                        Metadata = (object)article.Metadata.RootElement.GetRawText(),
+                        CreatedAt = article.CreatedAt,
+                        UpdatedAt = article.UpdatedAt,
+                        UrlHash = article.UrlHash
+                    },
+                    trans).ConfigureAwait(false);
 
-            if (row is not null)
-                newArticles.Add(ArticleMap.MapFrom(row));
+                if (row is not null)
+                    newArticles.Add(ArticleMap.MapFrom(row));
+            }
+
+            await trans.CommitAsync(ct).ConfigureAwait(false);
+            return newArticles;
         }
-
-        return newArticles;
+        catch
+        {
+            await trans.RollbackAsync(ct).ConfigureAwait(false);
+            throw;
+        }
     }
 
     public async Task<Article?> GetByIdAsync(Guid id, CancellationToken ct = default)

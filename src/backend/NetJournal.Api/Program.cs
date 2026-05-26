@@ -29,7 +29,17 @@ try
 
     app.UseHttpsRedirection();
 
+    // Domain endpoints
     app.MapGet("/", () => "NetJournal API v1 - Running");
+    app.MapGet("/articles", (IConfiguration config, CancellationToken ct) =>
+    {
+        var page = int.Parse(config["Pages:DefaultPageSize"] ?? "20");
+        return Results.Ok(new { items = Array.Empty<object>(), page, total = 0 });
+    });
+    app.MapGet("/articles/{id:guid}", () =>
+        Results.NotFound(new { message = "Article non trouvé." }));
+    app.MapGet("/search", () =>
+        Results.Ok(new { facets = new { companies = Array.Empty<string>(), persons = Array.Empty<string>() }, hits = Array.Empty<object>() }));
 
     app.Run();
 }

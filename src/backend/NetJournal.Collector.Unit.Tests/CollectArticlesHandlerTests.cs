@@ -2,6 +2,7 @@ using FluentAssertions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
 using NetJournal.Collector.Domain.Entities;
+using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure.Messaging;
 using NetJournal.Collector.Infrastructure;
 using NetJournal.Collector.Infrastructure.Repositories;
@@ -78,5 +79,40 @@ public class CollectArticlesHandlerTests
 
         result.Retrieved.Should().Be(10);
         result.New.Should().Be(10);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldRespectMaxArticlesAcrossReaders()
+    {
+        var firstReaderArticles = Enumerable.Range(1, 15).Select(i =>
+            Article.New($"A{i}", "C", $"https://ex.com/{i}", "RSS", "rss"));
+
+        var secondReaderArticles = Enumerable.Range(16, 15).Select(i =>
+            Article.New($"A{i}", "C", $"https://ex.com/{i}", "RSS", "rss"));
+
+        var firstReader = Substitute.For<ISourceReader>();
+        firstReader.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<Article>>(firstReaderArticles));
+
+        var secondReader = Substitute.For<ISourceReader>();
+        secondReader.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<Article>>(secondReaderArticles));
+
+        var repo = Substitute.For<IArticleRepository>();
+        repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<Article>>(firstReaderArticles.ToList()));
+
+        var publisher = Substitute.For<IRabbitMqPublisher>();
+
+        var handler = new CollectArticlesHandler(
+            [firstReader, secondReader],
+            repo,
+            publisher);
+
+        var result = await handler.HandleAsync(new CollectArticlesCommand(10), CancellationToken.None);
+
+        result.Retrieved.Should().Be(10);
+        await firstReader.Received(1).FetchAsync(10, Arg.Any<CancellationToken>());
+        await secondReader.Received(0).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 }

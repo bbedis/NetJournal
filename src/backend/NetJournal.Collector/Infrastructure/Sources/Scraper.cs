@@ -1,40 +1,48 @@
 using HtmlAgilityPack;
 using System.Text.Json;
 using NetJournal.Collector.Domain.Entities;
+using NetJournal.Collector.Domain.ValueObjects;
+using NetJournal.Collector.Infrastructure.RateLimiting;
+using Polly;
 using NetJournal.Collector.Infrastructure.Sources;
 
 namespace NetJournal.Collector.Infrastructure.Sources;
 
 public class Scraper : ISourceReader
 {
+    private static readonly HttpClient s_httpClient = new();
+
+    static Scraper()
+    {
+        s_httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("NetJournal-Collector/1.0");
+    }
+
     private readonly Uri _url;
     private readonly string _sourceName;
-    private readonly int _rateLimit;
+    private readonly string? _cssSelector;
+    private readonly string? _articleXpath;
+    private readonly ResiliencePipeline _pipeline;
 
     public string SourceType => "scraper";
 
-    public Scraper(string url, string? sourceName, int rateLimit)
+    public Scraper(string url, string? sourceName, SourceConfig sourceConfig)
     {
         _url = new(url);
         _sourceName = sourceName ?? _url.Host;
-        _rateLimit = rateLimit;
+        _cssSelector = sourceConfig.CssSelector;
+        _articleXpath = sourceConfig.ArticleXpath;
+        _pipeline = RateLimiterFactory.Create(sourceConfig);
     }
 
     public async Task<IEnumerable<Article>> FetchAsync(int maxItems, CancellationToken ct = default)
     {
-        var client = new HttpClient();
-        client.DefaultRequestHeaders.Add("User-Agent", "NetJournal-Collector/1.0");
-
-        await Task.Delay(1000 / _rateLimit, ct);
-
-        var html = await client.GetStringAsync(_url, ct);
+        var html = await _pipeline.ExecuteAsync(async token =>
+            await s_httpClient.GetStringAsync(_url, token), ct);
 
         var doc = new HtmlDocument();
         doc.LoadHtml(html);
 
-        var nodes = doc.DocumentNode.SelectNodes(
-            "//a[contains(@href, '/a/') or contains(@href, '/article/') or contains(@href, '/2026') or contains(@href, '/2025')]")
-            ?.ToArray() ?? [];
+        var nodes = ResolveArticleNodes(doc);
 
         var articles = new List<Article>();
         var seenUrls = new HashSet<string>();
@@ -60,5 +68,29 @@ public class Scraper : ISourceReader
         }
 
         return articles.Take(maxItems);
+    }
+
+    private HtmlNode[] ResolveArticleNodes(HtmlDocument doc)
+    {
+        // Try CSS selector first if configured
+        if (!string.IsNullOrWhiteSpace(_cssSelector))
+        {
+            var nodes = doc.DocumentNode.SelectNodes($"//*[@class='{_cssSelector}']");
+            if (nodes?.Any() == true)
+                return nodes.ToArray();
+        }
+
+        // Try XPath if configured
+        if (!string.IsNullOrWhiteSpace(_articleXpath))
+        {
+            var nodes = doc.DocumentNode.SelectNodes(_articleXpath);
+            if (nodes?.Any() == true)
+                return nodes.ToArray();
+        }
+
+        // Fallback to hardcoded patterns
+        return doc.DocumentNode.SelectNodes(
+                "//a[contains(@href, '/a/') or contains(@href, '/article/') or contains(@href, '/2026') or contains(@href, '/2025')]")
+            ?.ToArray() ?? [];
     }
 }

@@ -23,7 +23,7 @@ try
 
     builder.Services.AddSingleton<IArticleRepository, PostgresArticleRepository>(
         sp => new PostgresArticleRepository(
-            sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")));
+            sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres") ?? throw new InvalidOperationException("Postgres connection string not configured")));
 
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
@@ -37,11 +37,11 @@ try
     var sources = builder.Configuration.GetSection("Collector:Sources").Get<List<SourceConfig>>() ?? [];
     foreach (var source in sources)
     {
-        var reader = source.Type.ToLowerInvariant() switch
+        ISourceReader reader = source.Type.ToLowerInvariant() switch
         {
-            "rss" => (ISourceReader)new RssReader(source.Url, source.Name ?? source.Url, source.RateLimit),
-            "api" => (ISourceReader)new ApiReader(source.Url, source.Name ?? source.Url, source.RateLimit),
-            "scraper" => (ISourceReader)new Scraper(source.Url, source.Name ?? source.Url, source.RateLimit),
+            "rss" => new RssReader(source.Url, source.Name, source),
+            "api" => new ApiReader(source.Url, source.Name, source),
+            "scraper" => new Scraper(source.Url, source.Name, source),
             _ => throw new ArgumentException($"Unknown source type: {source.Type}")
         };
         builder.Services.AddSingleton<ISourceReader>(reader);
