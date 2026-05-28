@@ -1,6 +1,7 @@
 using Dapper;
-using NetJournal.Collector.Domain.Entities;
 using NetJournal.Collector.Infrastructure.Mapping;
+using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.Repositories;
 using Npgsql;
 using System.Text.Json;
 
@@ -93,5 +94,28 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
             .ConfigureAwait(false);
 
         return row is null ? null : ArticleMap.MapFrom(row);
+    }
+
+    public async Task UpdateAsync(Article article, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(article);
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        const string sql = @"
+            UPDATE articles
+            SET status = @Status,
+                metadata = CAST(@Metadata AS jsonb),
+                updated_at = @UpdatedAt
+            WHERE id = @Id";
+
+        await conn.ExecuteAsync(sql, new
+        {
+            Id = article.Id,
+            Status = article.Status,
+            Metadata = article.Metadata.RootElement.GetRawText(),
+            UpdatedAt = DateTime.UtcNow
+        }).ConfigureAwait(false);
     }
 }

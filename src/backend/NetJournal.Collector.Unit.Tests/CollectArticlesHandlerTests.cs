@@ -1,11 +1,11 @@
 using FluentAssertions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Domain.ValueObjects;
-using NetJournal.Collector.Infrastructure.Messaging;
-using NetJournal.Collector.Infrastructure;
-using NetJournal.Collector.Infrastructure.Repositories;
+using NetJournal.Shared.Infrastructure;
+using NetJournal.Shared.Infrastructure.Messaging;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Collector.Infrastructure.Sources;
 using NSubstitute;
 
@@ -50,8 +50,8 @@ public class CollectArticlesHandlerTests
         await rssReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await apiReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await repo.Received(1).InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>());
-        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[0], Arg.Any<CancellationToken>());
-        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[2], Arg.Any<CancellationToken>());
+        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[0].Id, Arg.Any<CancellationToken>());
+        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[2].Id, Arg.Any<CancellationToken>());
     }
 
     [Fact]

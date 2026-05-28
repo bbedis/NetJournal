@@ -1,4 +1,4 @@
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 
 namespace NetJournal.Collector.Infrastructure.Sources;
 

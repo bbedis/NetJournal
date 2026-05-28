@@ -1,6 +1,6 @@
 using System.ServiceModel.Syndication;
 using System.Xml;
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure.RateLimiting;
 using Polly;

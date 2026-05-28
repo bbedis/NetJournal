@@ -1,6 +1,6 @@
 using HtmlAgilityPack;
 using System.Text.Json;
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure.RateLimiting;
 using Polly;

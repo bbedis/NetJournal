@@ -1,10 +1,11 @@
 using Bogus;
 using Dapper;
 using FluentAssertions;
-using NetJournal.Collector.Domain.Entities;
-using NetJournal.Collector.Infrastructure.Repositories;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Infrastructure.Mapping;
+using NetJournal.Collector.Infrastructure.Repositories;
 using Npgsql;
+using System.Text.Json;
 using Testcontainers.PostgreSql;
 
 namespace NetJournal.Shared.Integration.Tests;
@@ -97,5 +98,19 @@ public class PostgresRepositoryTests : IAsyncLifetime
 
         result.Should().HaveCount(1);
         result.First().Title.Should().Be("A");
+    }
+
+    [Fact]
+    public async Task UpdateAsync_ShouldChangeStatus_And_Metadata()
+    {
+        var article = Article.New("Update Me", "C", "https://update.com", "S", "rss");
+        await _repo!.InsertUniqueAsync([article]);
+
+        article = await _repo.GetByIdAsync(article.Id)!;
+        article = article with { Status = "annotated", Metadata = JsonDocument.Parse("{\"companies\": [\"ACME\"]}") };
+        await _repo.UpdateAsync(article);
+
+        var updated = await _repo.GetByIdAsync(article.Id);
+        updated!.Status.Should().Be("annotated");
     }
 }

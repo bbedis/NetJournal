@@ -1,4 +1,4 @@
-namespace NetJournal.Collector.Infrastructure.Messaging;
+namespace NetJournal.Shared.Infrastructure.Messaging;
 
 public interface IRabbitMqPublisher : IAsyncDisposable
 {

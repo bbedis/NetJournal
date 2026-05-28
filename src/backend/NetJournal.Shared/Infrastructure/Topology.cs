@@ -1,4 +1,4 @@
-namespace NetJournal.Collector.Infrastructure;
+namespace NetJournal.Shared.Infrastructure;
 
 public static class Topology
 {

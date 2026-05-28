@@ -2,9 +2,11 @@ using System.Text;
 using RabbitMQ.Client;
 using JsonSerializer = System.Text.Json.JsonSerializer;
 
+using NetJournal.Shared.Infrastructure.Messaging;
+
 namespace NetJournal.Collector.Infrastructure.Messaging;
 
-public class RabbitMqPublisher(string connectionString) : IAsyncDisposable
+public class RabbitMqPublisher(string connectionString) : IRabbitMqPublisher, IAsyncDisposable
 {
     private IConnection? _connection;
     private IModel? _channel;

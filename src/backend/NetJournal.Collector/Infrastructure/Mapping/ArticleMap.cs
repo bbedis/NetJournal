@@ -1,4 +1,4 @@
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using System.Text.Json;
 
 namespace NetJournal.Collector.Infrastructure.Mapping;

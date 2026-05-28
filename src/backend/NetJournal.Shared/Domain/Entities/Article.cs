@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace NetJournal.Collector.Domain.Entities;
+namespace NetJournal.Shared.Domain.Entities;
 
 public record Article(
     Guid Id,
@@ -18,7 +18,7 @@ public record Article(
     DateTime CreatedAt,
     DateTime UpdatedAt)
 {
-    public static Article New(string title, string content, string url, string sourceName, string sourceType, DateTime? publishedAt = null)
+    public static Article New(string title, string content, string url, string sourceName, string sourceType, string status = "pending_annotation", DateTime? publishedAt = null)
     {
         return new Article(
             Id: Guid.NewGuid(),
@@ -29,7 +29,7 @@ public record Article(
             SourceType: sourceType,
             PublishedAt: publishedAt,
             CollectedAt: DateTime.UtcNow,
-            Status: "pending_annotation",
+            Status: status,
             Metadata: JsonDocument.Parse("{}"),
             CreatedAt: DateTime.UtcNow,
             UpdatedAt: DateTime.UtcNow);

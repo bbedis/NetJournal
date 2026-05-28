@@ -1,11 +1,11 @@
 using System.Linq;
 using NetJournal.Collector.Application.Commands;
-using NetJournal.Collector.Domain.Entities;
-using NetJournal.Collector.Infrastructure;
-using NetJournal.Collector.Infrastructure.Messaging;
-using NetJournal.Collector.Infrastructure.Repositories;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Shared;
+using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure;
+using NetJournal.Shared.Infrastructure.Messaging;
+using NetJournal.Shared.Infrastructure.Repositories;
 
 namespace NetJournal.Collector.Application.Handlers;
 
@@ -36,7 +36,7 @@ public class CollectArticlesHandler(
         var newCount = newArticles.Length;
         foreach (var article in newArticles)
         {
-            await publisher.PublishAsync(Topology.CollectorReady, article, ct);
+            await publisher.PublishAsync(Topology.CollectorReady, article.Id, ct);
         }
 
         return new CollectResult(allArticles.Count, newCount);

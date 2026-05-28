@@ -1,5 +1,5 @@
 using FluentAssertions;
-using NetJournal.Collector.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 
 namespace NetJournal.Collector.Unit.Tests.Domain;
 

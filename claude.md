@@ -17,6 +17,7 @@ src/
 In-Memory should be only in tests in TDD or BDD and never any where else
 tests projects should be xUnit, NetJournal.Feature.Unit.Tests : TDD and BDD and NetJournal.Feature.Integration.Tests
 tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best practices
+NetJournal.Feature => Feature here means that what feature is requested in the sprint like Collector so NetJournal.Collector
 
 # Directives de Vérité et de Fiabilité (Anti-Hallucination)
 # Consignes d’intégrité absolue
@@ -426,3 +427,7 @@ public record ExtractedPerson(string Name, int Age, string Email);
 [JsonSerializable(typeof(ExtractedPerson))]
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true, WriteIndented = true)]
 internal partial class AppJsonContext : JsonSerializerContext { }
+
+
+# for more information 
+./NETJOURNAL_TECH_GUIDE.md
