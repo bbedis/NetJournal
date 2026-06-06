@@ -36,12 +36,12 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(newArticles));
 
-        var publisher = Substitute.For<IRabbitMqPublisher>();
+        var bus = Substitute.For<IMessageBus>();
 
         var handler = new CollectArticlesHandler(
             [rssReader, apiReader],
             repo,
-            publisher);
+            bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(2000), CancellationToken.None);
 
@@ -50,8 +50,8 @@ public class CollectArticlesHandlerTests
         await rssReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await apiReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await repo.Received(1).InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>());
-        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[0].Id, Arg.Any<CancellationToken>());
-        await publisher.Received(1).PublishAsync(Topology.CollectorReady, expectedArticles[2].Id, Arg.Any<CancellationToken>());
+        await bus.Received(1).PublishAsync(Topology.Exchange, Topology.CollectorReady, expectedArticles[0].Id, CancellationToken.None);
+        await bus.Received(1).PublishAsync(Topology.Exchange, Topology.CollectorReady, expectedArticles[2].Id, CancellationToken.None);
     }
 
     [Fact]
@@ -68,12 +68,12 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(overflowArticles.Take(10).ToList()));
 
-        var publisher = Substitute.For<IRabbitMqPublisher>();
+        var bus = Substitute.For<IMessageBus>();
 
         var handler = new CollectArticlesHandler(
             [reader],
             repo,
-            publisher);
+            bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(10), CancellationToken.None);
 
@@ -102,12 +102,12 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(firstReaderArticles.ToList()));
 
-        var publisher = Substitute.For<IRabbitMqPublisher>();
+        var bus = Substitute.For<IMessageBus>();
 
         var handler = new CollectArticlesHandler(
             [firstReader, secondReader],
             repo,
-            publisher);
+            bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(10), CancellationToken.None);
 

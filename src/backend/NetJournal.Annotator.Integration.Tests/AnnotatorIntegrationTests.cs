@@ -5,8 +5,8 @@ using NetJournal.Shared.Infrastructure;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Annotator.Infrastructure.Repositories;
-using NetJournal.Collector.Infrastructure.Messaging;
-using NetJournal.Collector.Infrastructure.Repositories;
+using NetJournal.Shared.Infrastructure.Messaging;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared;
 using NSubstitute;
 using Npgsql;
@@ -79,13 +79,11 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
                 eventDate: "2026-01-15",
                 tags: ["business"]));
 
-        await using var publisher = new RabbitMqPublisher(RabbitMqConnStr);
-        await publisher.InitializeAsync();
-
+        await using var bus = new RabbitMqBus(RabbitMqConnStr);
         var handler = new AnnotateHandler(
             new AnnotatorPostgresRepository(PostgresConnStr),
             llm,
-            publisher);
+            bus);
 
         var result = await handler.HandleAsync(new AnnotateCommand(article.Id), CancellationToken.None);
 
@@ -101,5 +99,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
         var updated = await new PostgresArticleRepository(PostgresConnStr).GetByIdAsync(article.Id);
         updated!.Status.Should().Be("annotated");
         updated.Metadata.RootElement.EnumerateObject().First(p => p.Name.Equals("companies", System.StringComparison.OrdinalIgnoreCase)).Value.GetArrayLength().Should().BeGreaterThan(0);
+
+        await bus.DisposeAsync();
     }
 }

@@ -19,6 +19,38 @@ tests projects should be xUnit, NetJournal.Feature.Unit.Tests : TDD and BDD and 
 tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best practices
 NetJournal.Feature => Feature here means that what feature is requested in the sprint like Collector so NetJournal.Collector
 
+## Règle — Abstraire les bibliothèques tierces (Anti-Hallucination & Découplage)
+**Chaque dépendance externe (base de données, messaging, recherche, API tierce, etc.) doit être enveloppée dans une interface définie dans `NetJournal.Shared.Infrastructure` ou `NetJournal.Shared`, puis un wrapper concret implémente cette interface.**
+
+### Règles obligatoires
+- **Jamais** de `using RabbitMQ.Client`, `using OpenSearch.Client`, `using Npgsql`, `using OpenAI`, etc. dans le code métier, les handlers, ou les workers.
+- **Seul le wrapper** utilise la bibliothèque tierce (ex: `RabbitMqBus`, `PostgresArticleRepository`, `SearchRepository`).
+- **Tous les callers** dépendent uniquement de l'interface :
+  - DB → `IArticleRepository` (pas `NpgsqlConnection` direct)
+  - Messaging → `IMessageBus` (pas `RabbitMQ.Client` direct)
+  - Recherche → `ISearchRepository` (pas `OpenSearchClient` direct)
+- Le wrapper gère lui-même la connexion, le cycle de vie, et la récupération automatique.
+- L'interface est enregistrée en DI dans le programme du service (Program.cs / Worker).
+
+### Exemples
+✅ `IArticleRepository` + `PostgresArticleRepository` → handlers appellent `IArticleRepository`
+✅ `IMessageBus` + `RabbitMqBus : IMessageBus` → handlers appellent `IMessageBus`
+✅ `ISearchRepository` + `SearchRepository` → handlers appellent `ISearchRepository`
+❌ `using Npgsql;` dans un handler ou un service métier
+❌ `new ConnectionFactory()` dans du code applicatif
+❌ `new OpenSearchClient()` dans un handler ou un worker
+
+### Vérification
+Avant de valider une implémentation, vérifier :
+1. Chaque dépendance externe a-t-elle une interface publique dans `NetJournal.Shared` ?
+2. Les bibliothèques tierces sont-elles confinées aux wrappers uniquement ?
+3. Aucun `using` direct de la bibliothèque tierce ailleurs que dans le wrapper ?
+
+### État de conformité (Sprint 3)
+- [x] **RabbitMQ** → `IMessageBus` + `RabbitMqBus` — ok
+- [ ] **OpenSearch** → `ISearchRepository` + `SearchRepository` — vérifier qu'aucun `OpenSearch.Client` ne fuit en dehors de `SearchRepository.cs`
+- [x] **Postgres** → `IArticleRepository` + `PostgresArticleRepository` — ok
+
 # Directives de Vérité et de Fiabilité (Anti-Hallucination)
 # Consignes d’intégrité absolue
 - Tu ne dois jamais mentir, même pour aider, apaiser ou éviter un conflit.
@@ -89,6 +121,7 @@ Interdit :
 ## we would work with latest packages
 ## dotnet add package <package name> example :
 dotnet add package Dapper
+never in .csproj file Version="*"
 
 # asp exception handler
 ## in Program.cs :

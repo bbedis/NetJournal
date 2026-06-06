@@ -45,9 +45,9 @@ public class AnnotateHandlerTests
         var llm = Substitute.For<IOllamaClient>();
         llm.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(expectedMetadata);
 
-        var publisher = Substitute.For<IRabbitMqPublisher>();
+        var bus = Substitute.For<IMessageBus>();
 
-        var handler = new AnnotateHandler(repo, llm, publisher);
+        var handler = new AnnotateHandler(repo, llm, bus);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -58,7 +58,11 @@ public class AnnotateHandlerTests
         await repo.Received(1).GetByIdAsync(articleId, Arg.Any<CancellationToken>());
         await llm.Received(1).ExtractAsync(article.Content, Arg.Any<CancellationToken>());
         await repo.Received(1).UpdateAsync(Arg.Is<Article>(a => a.Status == "annotated"), Arg.Any<CancellationToken>());
-        await publisher.Received(1).PublishAsync(Topology.AnnotatorDone, Arg.Is<AnnotatorDoneMessage>(m => m.ArticleId == articleId), Arg.Any<CancellationToken>());
+        await bus.Received(1).PublishAsync(
+            Topology.Exchange,
+            Topology.AnnotatorDone,
+            Arg.Is<AnnotatorDoneMessage>(m => m.ArticleId == articleId),
+            CancellationToken.None);
     }
 
     [Fact]
@@ -70,9 +74,9 @@ public class AnnotateHandlerTests
         repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns((Article?)null);
 
         var llm = Substitute.For<IOllamaClient>();
-        var publisher = Substitute.For<IRabbitMqPublisher>();
+        var bus = Substitute.For<IMessageBus>();
 
-        var handler = new AnnotateHandler(repo, llm, publisher);
+        var handler = new AnnotateHandler(repo, llm, bus);
 
         var act = () => handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 

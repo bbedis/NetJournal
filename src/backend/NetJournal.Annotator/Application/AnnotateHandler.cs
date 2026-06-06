@@ -12,7 +12,7 @@ namespace NetJournal.Annotator.Application;
 public class AnnotateHandler(
     IArticleRepository repo,
     IOllamaClient llm,
-    IRabbitMqPublisher publisher)
+    IMessageBus bus)
     : ICommandHandler<AnnotateCommand, AnnotateResult>
 {
     public async Task<AnnotateResult> HandleAsync(AnnotateCommand cmd, CancellationToken ct)
@@ -25,8 +25,8 @@ public class AnnotateHandler(
         article = article with { Status = "annotated", Metadata = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(metadata, OllamaClient.AppJsonContext.Default.EntityMetadata))! };
         await repo.UpdateAsync(article, ct);
 
-        await publisher.PublishAsync(Topology.AnnotatorDone,
-            new AnnotatorDoneMessage(article.Id, metadata), ct);
+        await bus.PublishAsync(Topology.Exchange, Topology.AnnotatorDone,
+            new AnnotatorDoneMessage(article.Id, metadata), cancellationToken: ct);
 
         return new AnnotateResult(article.Id, metadata);
     }

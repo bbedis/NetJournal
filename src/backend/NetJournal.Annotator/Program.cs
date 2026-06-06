@@ -39,15 +39,10 @@ try
     });
     builder.Services.AddSingleton<IOllamaClient, OllamaClient>();
 
-    // RabbitMQ publisher
+    // RabbitMQ bus
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
-    builder.Services.AddSingleton<IRabbitMqPublisher>(sp =>
-    {
-        var p = new NetJournal.Collector.Infrastructure.Messaging.RabbitMqPublisher(rabbitMqConnStr);
-        p.InitializeAsync().GetAwaiter().GetResult();
-        return (IRabbitMqPublisher)p;
-    });
+    builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
 
     // Handler + consumer
     builder.Services.AddSingleton<ICommandHandler<AnnotateCommand, AnnotateResult>, AnnotateHandler>();

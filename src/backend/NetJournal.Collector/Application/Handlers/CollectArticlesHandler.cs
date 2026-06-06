@@ -12,7 +12,7 @@ namespace NetJournal.Collector.Application.Handlers;
 public class CollectArticlesHandler(
     IEnumerable<ISourceReader> readers,
     IArticleRepository repo,
-    IRabbitMqPublisher publisher)
+    IMessageBus bus)
     : ICommandHandler<CollectArticlesCommand, CollectResult>
 {
     public async Task<CollectResult> HandleAsync(CollectArticlesCommand command, CancellationToken ct)
@@ -36,7 +36,7 @@ public class CollectArticlesHandler(
         var newCount = newArticles.Length;
         foreach (var article in newArticles)
         {
-            await publisher.PublishAsync(Topology.CollectorReady, article.Id, ct);
+            await bus.PublishAsync(Topology.Exchange, Topology.CollectorReady, article.Id, ct);
         }
 
         return new CollectResult(allArticles.Count, newCount);

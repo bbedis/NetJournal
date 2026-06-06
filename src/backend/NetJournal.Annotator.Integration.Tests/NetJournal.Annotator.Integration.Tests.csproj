@@ -15,7 +15,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="*" />
     <PackageReference Include="NSubstitute" Version="*" />
     <PackageReference Include="Npgsql" Version="*" />
-    <PackageReference Include="RabbitMQ.Client" Version="6.8.1" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.2.1" />
     <PackageReference Include="Testcontainers" Version="*" />
     <PackageReference Include="Testcontainers.PostgreSql" Version="*" />
     <PackageReference Include="Testcontainers.RabbitMq" Version="*" />

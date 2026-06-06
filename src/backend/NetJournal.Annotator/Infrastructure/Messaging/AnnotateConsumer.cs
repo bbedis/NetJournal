@@ -1,73 +1,47 @@
-using System.Text;
 using System.Text.Json;
 using NetJournal.Annotator.Application;
 using NetJournal.Shared;
 using NetJournal.Shared.Infrastructure;
 using NetJournal.Shared.Infrastructure.Messaging;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
 
 namespace NetJournal.Annotator.Infrastructure.Messaging;
 
 public class AnnotateConsumer(
     IDispatcher dispatcher,
     ILogger<AnnotateConsumer> logger,
-    IConfiguration config)
-    : IAsyncDisposable
+    IMessageBus bus)
+    : IHostedService, IAsyncDisposable
 {
-    private IConnection? _connection;
-    private IModel? _channel;
-    private EventingBasicConsumer? _consumer;
+    private bool _disposed;
 
-    public async Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync(CancellationToken ct)
     {
-        var factory = new ConnectionFactory
-        {
-            Uri = new Uri(config.GetConnectionString("RabbitMQ") ?? "amqp://guest:guest@localhost:5672/")
-        };
-        _connection = factory.CreateConnection();
-        _channel = _connection!.CreateModel();
-        _channel.ExchangeDeclare(Topology.Exchange, ExchangeType.Topic, durable: true);
-
-        var queue = _channel.QueueDeclare("annotator.commands", durable: true, exclusive: false);
-        _channel.QueueBind(queue.QueueName, Topology.Exchange, Topology.CollectorReady);
-
-        _consumer = new EventingBasicConsumer(_channel);
-        _consumer.Received += async (model, ea) =>
-        {
-            try
+        await bus.SubscribeAsync<string>(
+            Topology.AnnotatorQueue,
+            Topology.Exchange,
+            Topology.CollectorReady,
+            async message =>
             {
-                var body = ea.Body.ToArray();
-                var articleId = JsonSerializer.Deserialize<Guid?>(Encoding.UTF8.GetString(body))
+                var articleId = JsonSerializer.Deserialize<Guid?>(message)
                     ?? throw new ArgumentException("Empty Guid");
 
                 logger.LogInformation("Received annotate command for article {ArticleId}", articleId);
-
                 await dispatcher.SendAsync(new AnnotateCommand(articleId), ct);
+            },
+            useRetryPattern: true);
 
-                _channel?.BasicAck(deliveryTag: ea.DeliveryTag, multiple: false);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Error processing annotate command");
-                _channel?.BasicNack(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
-            }
-        };
+        logger.LogInformation("Annotate consumer started on queue {Queue}", Topology.AnnotatorQueue);
+    }
 
-        _channel.BasicConsume(queue: queue.QueueName, autoAck: false, _consumer!);
-        logger.LogInformation("Annotate consumer started on queue {Queue}", queue.QueueName);
+    public async Task StopAsync(CancellationToken ct)
+    {
+        // No-op: the bus manages the consumer lifecycle
     }
 
     public async ValueTask DisposeAsync()
     {
-        try
-        {
-            _channel?.Close();
-            _channel?.Dispose();
-            _channel = null;
-            _connection?.Dispose();
-            _connection = null;
-        }
-        catch { /* best-effort */ }
+        if (_disposed) return;
+        await bus.DisposeAsync();
+        _disposed = true;
     }
 }

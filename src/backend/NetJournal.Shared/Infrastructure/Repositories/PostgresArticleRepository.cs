@@ -1,11 +1,10 @@
 using Dapper;
-using NetJournal.Collector.Infrastructure.Mapping;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Npgsql;
 using System.Text.Json;
 
-namespace NetJournal.Collector.Infrastructure.Repositories;
+namespace NetJournal.Shared.Infrastructure.Repositories;
 
 public class PostgresArticleRepository(string connectionString) : IArticleRepository
 {
@@ -57,7 +56,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
                     trans).ConfigureAwait(false);
 
                 if (row is not null)
-                    newArticles.Add(ArticleMap.MapFrom(row));
+                    newArticles.Add(MapFrom(row));
             }
 
             await trans.CommitAsync(ct).ConfigureAwait(false);
@@ -79,7 +78,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         var row = await conn.QueryFirstOrDefaultAsync<dynamic>(sql, new { Id = id })
             .ConfigureAwait(false);
 
-        return row is null ? null : ArticleMap.MapFrom(row);
+        return row is null ? null : MapFrom(row);
     }
 
     public async Task<Article?> GetByUrlAsync(string url, CancellationToken ct = default)
@@ -93,7 +92,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         var row = await conn.QueryFirstOrDefaultAsync<dynamic>(sql, new { Url = url })
             .ConfigureAwait(false);
 
-        return row is null ? null : ArticleMap.MapFrom(row);
+        return row is null ? null : MapFrom(row);
     }
 
     public async Task UpdateAsync(Article article, CancellationToken ct = default)
@@ -117,5 +116,29 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
             Metadata = article.Metadata.RootElement.GetRawText(),
             UpdatedAt = DateTime.UtcNow
         }).ConfigureAwait(false);
+    }
+
+    private static Article MapFrom(dynamic row)
+    {
+        return new Article(
+            Id: Guid.Parse(row.id.ToString()),
+            Title: row.title?.ToString() ?? "",
+            Content: row.content?.ToString() ?? "",
+            Url: row.url?.ToString() ?? "",
+            SourceName: row.source_name?.ToString() ?? "",
+            SourceType: row.source_type?.ToString() ?? "",
+            PublishedAt: TryParseDateTime(row.published_at),
+            CollectedAt: DateTime.Parse(row.collected_at.ToString()),
+            Status: row.status?.ToString() ?? "pending_annotation",
+            Metadata: JsonDocument.Parse(row.metadata?.ToString() ?? "{}"),
+            CreatedAt: DateTime.Parse(row.created_at.ToString()),
+            UpdatedAt: DateTime.Parse(row.updated_at.ToString()));
+    }
+
+    private static DateTime? TryParseDateTime(dynamic value)
+    {
+        if (value == null || value == DBNull.Value)
+            return null;
+        return DateTime.Parse(value.ToString());
     }
 }

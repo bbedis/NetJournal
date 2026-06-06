@@ -2,13 +2,11 @@ using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
 using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure;
-using NetJournal.Collector.Infrastructure.Messaging;
-using NetJournal.Shared.Infrastructure.Messaging;
-using NetJournal.Collector.Infrastructure.Repositories;
-using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Collector.Worker;
 using NetJournal.Shared;
+using NetJournal.Shared.Infrastructure.Messaging;
+using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
@@ -29,12 +27,7 @@ try
 
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
-    builder.Services.AddSingleton<IRabbitMqPublisher>(sp =>
-    {
-        var p = new RabbitMqPublisher(rabbitMqConnStr);
-        p.InitializeAsync().GetAwaiter().GetResult();
-        return (IRabbitMqPublisher)p;
-    });
+    builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
 
     var sources = builder.Configuration.GetSection("Collector:Sources").Get<List<SourceConfig>>() ?? [];
     foreach (var source in sources)

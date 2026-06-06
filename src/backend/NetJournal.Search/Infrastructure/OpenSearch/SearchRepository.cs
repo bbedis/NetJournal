@@ -1,0 +1,222 @@
+using System.Text.Json;
+using NetJournal.Search.Application;
+using NetJournal.Shared.Domain.Entities;
+using OpenSearch.Client;
+
+namespace NetJournal.Search.Infrastructure.OpenSearch;
+
+/// <summary>
+/// Document shape indexed into OpenSearch — matches the index mapping.
+/// </summary>
+public class SearchDocument
+{
+    public Guid Id { get; set; }
+    public string? Title { get; set; }
+    public string? Content { get; set; }
+    public string? Url { get; set; }
+    public string? SourceName { get; set; }
+    public string? SourceType { get; set; }
+    public DateTime? PublishedAt { get; set; }
+    public DateTime CollectedAt { get; set; }
+    public string? Status { get; set; }
+    public string[]? Companies { get; set; }
+    public string[]? Persons { get; set; }
+    public string[]? Countries { get; set; }
+    public string[]? Cities { get; set; }
+    public string[]? Events { get; set; }
+    public string[]? Tags { get; set; }
+    public string? EventDate { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public string? MetadataJson { get; set; }
+}
+
+public class SearchRepository : ISearchRepository
+{
+    private readonly OpenSearchClient _client;
+    private readonly string _indexName;
+
+    public SearchRepository(IConfiguration config)
+    {
+        var esUrl = config.GetConnectionString("OpenSearch") ?? "http://localhost:9200";
+        var settings = new ConnectionSettings(new Uri(esUrl));
+        _client = new OpenSearchClient(settings);
+        _indexName = config["OpenSearch:IndexName"] ?? "netjournal-articles";
+    }
+
+    public async Task IndexAsync(Article article, CancellationToken ct = default)
+    {
+        var metadata = article.Metadata?.RootElement;
+        var companies = SplitJsonArray(metadata, "companies");
+        var persons = SplitJsonArray(metadata, "persons");
+        var countries = SplitJsonArray(metadata, "countries");
+        var cities = SplitJsonArray(metadata, "cities");
+        var events = SplitJsonArray(metadata, "events");
+        var tags = SplitJsonArray(metadata, "tags");
+        var eventDate = GetJsonProperty<string>(metadata, "event_date");
+
+        var doc = new SearchDocument
+        {
+            Id = article.Id,
+            Title = article.Title,
+            Content = article.Content,
+            Url = article.Url,
+            SourceName = article.SourceName,
+            SourceType = article.SourceType,
+            PublishedAt = article.PublishedAt,
+            CollectedAt = article.CollectedAt,
+            Status = article.Status,
+            Companies = companies,
+            Persons = persons,
+            Countries = countries,
+            Cities = cities,
+            Events = events,
+            Tags = tags,
+            EventDate = eventDate,
+            CreatedAt = article.CreatedAt,
+            UpdatedAt = article.UpdatedAt,
+            MetadataJson = metadata?.ToString()
+        };
+
+        var indexResponse = await _client.IndexAsync(
+            doc,
+            i => i.Index(_indexName).Id(article.Id.ToString()),
+            ct);
+
+        if (!indexResponse.IsValid)
+        {
+            throw new InvalidOperationException(
+                $"Failed to index article {article.Id}: {indexResponse.DebugInformation}");
+        }
+    }
+
+    public async Task<Article?> GetByIdAsync(string id, CancellationToken ct = default)
+    {
+        var getResponse = await _client.GetAsync<Article>(
+            id,
+            g => g.Index(_indexName),
+            ct);
+
+        return getResponse.Source;
+    }
+
+    public async Task<SearchResult> SearchAsync(ArticleSearchQuery query, CancellationToken ct = default)
+    {
+        var searchResponse = await _client.SearchAsync<SearchDocument>(s => s
+            .Index(_indexName)
+            .Size(query.PageSize)
+            .Query(q => q
+                .Bool(b =>
+                {
+                    // Full-text search on title/content
+                    if (!string.IsNullOrWhiteSpace(query.Query))
+                    {
+                        b.Must(m => m
+                            .MultiMatch(mm => mm
+                                .Fields(fms => fms
+                                    .Field(f => f.Title.Suffix("keyword"), 2.0f)
+                                    .Field(f => f.Content))
+                                .Query(query.Query!)
+                            ));
+                    }
+
+                    // Keyword filters (exact match on keyword fields)
+                    if (query.Companies != null && query.Companies.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Companies.Suffix("keyword")).Terms(query.Companies)));
+                    if (query.Persons != null && query.Persons.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Persons.Suffix("keyword")).Terms(query.Persons)));
+                    if (query.Countries != null && query.Countries.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Countries.Suffix("keyword")).Terms(query.Countries)));
+                    if (query.Cities != null && query.Cities.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Cities.Suffix("keyword")).Terms(query.Cities)));
+                    if (query.Events != null && query.Events.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Events.Suffix("keyword")).Terms(query.Events)));
+                    if (query.Tags != null && query.Tags.Length > 0)
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Tags.Suffix("keyword")).Terms(query.Tags)));
+
+                    // Date range filter
+                    if (!string.IsNullOrWhiteSpace(query.FromDate) && DateTime.TryParse(query.FromDate, out var from))
+                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).GreaterThanOrEquals(from)));
+                    if (!string.IsNullOrWhiteSpace(query.ToDate) && DateTime.TryParse(query.ToDate, out var to))
+                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).LessThanOrEquals(to)));
+
+                    return b;
+                }))
+            .From((query.Page - 1) * query.PageSize)
+            .Aggregations(a => a
+                .Terms("fac_companies", t => t.Field(f => f.Companies.Suffix("keyword")).Size(50))
+                .Terms("fac_persons", t => t.Field(f => f.Persons.Suffix("keyword")).Size(50))
+                .Terms("fac_countries", t => t.Field(f => f.Countries.Suffix("keyword")).Size(50))
+                .Terms("fac_cities", t => t.Field(f => f.Cities.Suffix("keyword")).Size(50))
+                .Terms("fac_events", t => t.Field(f => f.Events.Suffix("keyword")).Size(50))
+                .Terms("fac_tags", t => t.Field(f => f.Tags.Suffix("keyword")).Size(50))
+            ));
+
+        var hits = searchResponse.Documents.ToList();
+        var total = (int)searchResponse.Total;
+
+        var facets = new SearchFacets(
+            ExtractTermsKeys(searchResponse, "fac_companies"),
+            ExtractTermsKeys(searchResponse, "fac_persons"),
+            ExtractTermsKeys(searchResponse, "fac_countries"),
+            ExtractTermsKeys(searchResponse, "fac_cities"),
+            ExtractTermsKeys(searchResponse, "fac_events"),
+            ExtractTermsKeys(searchResponse, "fac_tags"));
+
+        // Map back to Article entities
+        var articles = hits.Select(MapToArticle).ToList();
+
+        return new SearchResult(articles, total, facets);
+    }
+
+    private string[]? SplitJsonArray(JsonElement? element, string propertyName)
+    {
+        if (element == null || !element.Value.TryGetProperty(propertyName, out var prop))
+            return null;
+        if (prop.ValueKind != JsonValueKind.Array || prop.GetArrayLength() == 0)
+            return [];
+        return prop.EnumerateArray()
+            .Select(e => e.GetString() ?? "")
+            .Where(s => !string.IsNullOrEmpty(s))
+            .ToArray();
+    }
+
+    private static T? GetJsonProperty<T>(JsonElement? element, string propertyName)
+    {
+        if (element == null || !element.Value.TryGetProperty(propertyName, out var prop))
+            return default;
+        return prop.ValueKind == JsonValueKind.String
+            ? (T)(object)prop.GetString()!
+            : default;
+    }
+
+    private static string[] ExtractTermsKeys(ISearchResponse<SearchDocument> response, string key)
+    {
+        var terms = response.Aggregations.Terms(key);
+        return terms?.Buckets?
+            .Select(b => b.Key?.ToString() ?? "")
+            .Where(k => !string.IsNullOrEmpty(k))
+            .ToArray() ?? [];
+    }
+
+    private static Article MapToArticle(SearchDocument doc)
+    {
+        var metadata = doc.MetadataJson != null
+            ? JsonDocument.Parse(doc.MetadataJson)
+            : JsonDocument.Parse("{}");
+
+        return new Article(
+            Id: doc.Id,
+            Title: doc.Title ?? "",
+            Content: doc.Content ?? "",
+            Url: doc.Url ?? "",
+            SourceName: doc.SourceName ?? "",
+            SourceType: doc.SourceType ?? "",
+            PublishedAt: doc.PublishedAt,
+            CollectedAt: doc.CollectedAt,
+            Status: doc.Status ?? "",
+            Metadata: metadata,
+            CreatedAt: doc.CreatedAt,
+            UpdatedAt: doc.UpdatedAt ?? DateTime.UtcNow);
+    }
+}
