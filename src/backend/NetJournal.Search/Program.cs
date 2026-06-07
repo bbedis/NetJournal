@@ -1,5 +1,6 @@
 using FluentValidation;
 using Microsoft.AspNetCore.OpenApi;
+using Microsoft.Extensions.Options;
 using NetJournal.Search.Application;
 using NetJournal.Search.Infrastructure.Messaging;
 using NetJournal.Search.Infrastructure.OpenSearch;
@@ -26,17 +27,14 @@ try
     builder.Services.AddSerilog();
     builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
 
-    // OpenSearch
+    // OpenSearch — IOptions pattern
     var osUrl = builder.Configuration.GetConnectionString("OpenSearch") ?? "http://localhost:9200";
     var osIndexName = builder.Configuration["OpenSearch:IndexName"] ?? "netjournal-articles";
-    builder.Services.AddSingleton<ISearchRepository>(_ => new SearchRepository(
-        new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["ConnectionStrings:OpenSearch"] = osUrl,
-                ["OpenSearch:IndexName"] = osIndexName
-            })
-            .Build()));
+    builder.Services.Configure<SearchOptions>(opt => opt.IndexName = osIndexName);
+    builder.Services.AddSingleton<ISearchRepository>(sp =>
+        new SearchRepository(
+            sp.GetRequiredService<IOptions<SearchOptions>>(),
+            osUrl));
 
     // Postgres
     var postgresConnStr = builder.Configuration.GetConnectionString("Postgres")
@@ -48,6 +46,13 @@ try
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
     builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
+
+    // CORS
+    builder.Services.AddCors(opt =>
+        opt.AddPolicy("dev", policy =>
+            policy.WithOrigins("http://localhost:4200", "http://localhost:8080")
+                  .AllowAnyHeader()
+                  .AllowAnyMethod()));
 
     // Handlers + consumer
     builder.Services.AddSingleton<IndexerConsumer>();
@@ -66,28 +71,49 @@ try
     var app = builder.Build();
 
     app.UseExceptionHandler();
+    app.UseCors("dev");
 
     if (app.Environment.IsDevelopment())
+    {
         app.MapOpenApi();
+        app.UseSwagger();
+        app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "NetJournal Search API v1"));
+    }
 
     app.UseHttpsRedirection();
 
     // Domain endpoint
     app.MapGet("/", () => "NetJournal Search API v1 - Running");
 
-    // GET /api/articles - paginated list
-    app.MapGet("/api/articles", async (IConfiguration config, IDispatcher dispatcher, CancellationToken ct) =>
+    // GET /api/articles - paginated list with query params
+    app.MapGet("/api/articles", async (
+        string? query,
+        string[]? companies,
+        string[]? persons,
+        string[]? countries,
+        string[]? cities,
+        string[]? events,
+        string[]? tags,
+        IDispatcher dispatcher,
+        string? fromDate = null,
+        string? toDate = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default) =>
     {
-        var page = int.Parse(config["Search:DefaultPageSize"] ?? "20");
-        var result = await dispatcher.QueryAsync(
-            new GetAllArticlesQuery(Page: 1, PageSize: page), ct);
-        return Results.Ok(new
-        {
-            items = result.Items,
-            total = result.Total,
-            page = result.Page,
-            pageSize = result.PageSize
-        });
+        var result = await dispatcher.QueryAsync(new GetAllArticlesQuery(
+            Query: query,
+            Companies: companies,
+            Persons: persons,
+            Countries: countries,
+            Cities: cities,
+            Events: events,
+            Tags: tags,
+            FromDate: fromDate,
+            ToDate: toDate,
+            Page: page,
+            PageSize: pageSize), ct);
+        return Results.Ok(new { items = result.Items, total = result.Total, page = result.Page, pageSize = result.PageSize });
     });
 
     // GET /api/articles/{id:guid} - single article

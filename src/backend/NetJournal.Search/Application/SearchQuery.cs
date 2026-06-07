@@ -27,6 +27,17 @@ public record SearchFacets(
 
 public record GetArticleByIdQuery(Guid Id) : IQuery<Article?>;
 
-public record GetAllArticlesQuery(int Page = 1, int PageSize = 20) : IQuery<PaginatedResult<Article>>;
+public record GetAllArticlesQuery(
+    string? Query = null,
+    string[]? Companies = null,
+    string[]? Persons = null,
+    string[]? Countries = null,
+    string[]? Cities = null,
+    string[]? Events = null,
+    string[]? Tags = null,
+    string? FromDate = null,
+    string? ToDate = null,
+    int Page = 1,
+    int PageSize = 20) : IQuery<PaginatedResult<Article>>;
 
 public record PaginatedResult<T>(IEnumerable<T> Items, int Total, int Page, int PageSize);

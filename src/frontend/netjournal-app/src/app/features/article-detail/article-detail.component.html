@@ -1,0 +1,127 @@
+<mat-toolbar class="detail-toolbar">
+  <button class="back-btn" (click)="goBack()" aria-label="Go back to search">
+    <span class="material-icons" style="font-size: 18px;">arrow_back</span>
+    Back to search
+  </button>
+  <span style="flex: 1;"></span>
+  <span style="font-weight: 700; font-size: 1.125rem;">NetJournal</span>
+</mat-toolbar>
+
+@if (isLoading()) {
+  <div class="loading-state">
+    <mat-progress-spinner
+      mode="indeterminate"
+      [diameter]="48"
+      strokeWidth="4"
+      aria-label="Loading article"
+    />
+    <span>Loading article...</span>
+  </div>
+} @else if (article()) {
+  <div class="detail-container">
+    <div class="article-meta">
+      <span class="source">{{ article()!.sourceName }}</span>
+      <span>{{ article()!.publishedAt | relativeDate }}</span>
+      <span>{{ article()!.sourceType }}</span>
+    </div>
+
+    <h1 class="article-title">{{ article()!.title }}</h1>
+
+    <a
+      class="external-link"
+      [href]="article()!.url"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Read full article from {{ article()!.sourceName }}"
+    >
+      <span class="material-icons" style="font-size: 18px;">open_in_new</span>
+      Read full article on {{ article()!.sourceName }}
+    </a>
+
+    <div class="article-content">{{ article()!.content }}</div>
+
+    @if (article()!.companies?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">business</span>
+          Companies
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.companies; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+
+    @if (article()!.persons?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">person</span>
+          Persons
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.persons; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+
+    @if (article()!.countries?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">public</span>
+          Countries
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.countries; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+
+    @if (article()!.cities?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">location-city</span>
+          Cities
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.cities; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+
+    @if (article()!.events?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">event</span>
+          Events
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.events; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+
+    @if (article()!.tags?.length) {
+      <div class="metadata-section">
+        <div class="metadata-title">
+          <span class="material-icons">local_offer</span>
+          Tags
+        </div>
+        <div class="metadata-chips">
+          @for (item of article()!.tags; track item) {
+            <span class="metadata-chip">{{ item }}</span>
+          }
+        </div>
+      </div>
+    }
+  </div>
+}

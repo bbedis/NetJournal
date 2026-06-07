@@ -184,12 +184,8 @@ public class IndexerIntegrationTests : IAsyncLifetime
         await Task.Delay(1500);
 
         // Act: search via handler
-        var handler = new SearchQueryHandler(new SearchRepository(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["OpenSearch:IndexName"] = _osIndexName
-            })
-            .Build()));
+        var options = Microsoft.Extensions.Options.Options.Create(new NetJournal.Search.Application.SearchOptions { IndexName = _osIndexName });
+        var handler = new SearchQueryHandler(new SearchRepository(options));
 
         var result = await handler.HandleAsync(new ArticleSearchQuery(
             Query: "search",

@@ -1,0 +1,76 @@
+<mat-toolbar class="search-toolbar">
+  <span class="material-icons" style="margin-right: var(--space-sm); color: var(--color-accent);">dashboard</span>
+  <span style="font-weight: 700; font-size: 1.25rem;">NetJournal</span>
+  <span style="flex: 1;"></span>
+
+  <div class="search-input-wrapper" style="width: 400px; max-width: 100%;">
+    <span class="material-icons">search</span>
+    <input
+      matInput
+      type="text"
+      [formControl]="searchControl"
+      placeholder="Search news by topic, company, or person..."
+      aria-label="Search articles"
+    />
+  </div>
+</mat-toolbar>
+
+<div class="search-container">
+  <!-- Filters Panel -->
+  <aside class="filters-panel">
+    <h2 style="font-size: 0.875rem; font-weight: 600; color: var(--color-foreground); margin-bottom: var(--space-md); text-transform: uppercase; letter-spacing: 0.05em;">
+      <span class="material-icons" style="font-size: 18px; vertical-align: middle; color: var(--color-accent);">filter_list</span>
+      Filters
+    </h2>
+    <app-search-filters />
+
+    @if (companies.length > 0 || persons.length > 0 || countries.length > 0 ||
+         cities.length > 0 || events.length > 0 || tags.length > 0) {
+      <button class="clear-all-btn" (click)="clearFilters()" aria-label="Clear all filters">
+        <span class="material-icons" style="font-size: 16px;">clear_all</span>
+        Clear all
+      </button>
+    }
+  </aside>
+
+  <!-- Results Panel -->
+  <main class="results-panel">
+    @if (isLoading()) {
+      <div class="loading-state">
+        <mat-progress-spinner
+          mode="indeterminate"
+          [diameter]="48"
+          strokeWidth="4"
+          aria-label="Loading results"
+        />
+        <span>Searching...</span>
+      </div>
+    } @else {
+      @if (total() === 0 && query()) {
+        <div class="empty-state">
+          <span class="material-icons">search_off</span>
+          <h3 style="font-size: 1.125rem; color: var(--color-foreground);">No results found</h3>
+          <p style="font-size: 0.875rem;">Try adjusting your filters or search terms.</p>
+        </div>
+      } @else {
+        @if (total() > 0) {
+          <div class="results-header">
+            <span class="results-count">
+              {{ total() }} article{{ total() !== 1 ? 's' : '' }} found
+            </span>
+          </div>
+        }
+
+        <div class="results-grid">
+          @for (article of results(); track article.id) {
+            <app-article-card
+              [article]="article"
+              [selected]="false"
+              (select)="onArticleSelect(article)"
+            />
+          }
+        </div>
+      }
+    }
+  </main>
+</div>

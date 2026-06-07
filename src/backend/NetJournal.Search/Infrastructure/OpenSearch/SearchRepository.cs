@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using NetJournal.Search.Application;
 using NetJournal.Shared.Domain.Entities;
 using OpenSearch.Client;
@@ -36,12 +37,12 @@ public class SearchRepository : ISearchRepository
     private readonly OpenSearchClient _client;
     private readonly string _indexName;
 
-    public SearchRepository(IConfiguration config)
+    public SearchRepository(IOptions<SearchOptions> options, string? openSearchUrl = null)
     {
-        var esUrl = config.GetConnectionString("OpenSearch") ?? "http://localhost:9200";
+        _indexName = options.Value.IndexName ?? "netjournal-articles";
+        var esUrl = openSearchUrl ?? "http://localhost:9200";
         var settings = new ConnectionSettings(new Uri(esUrl));
         _client = new OpenSearchClient(settings);
-        _indexName = config["OpenSearch:IndexName"] ?? "netjournal-articles";
     }
 
     public async Task IndexAsync(Article article, CancellationToken ct = default)

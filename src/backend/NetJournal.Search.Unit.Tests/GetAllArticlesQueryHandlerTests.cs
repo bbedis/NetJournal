@@ -25,7 +25,7 @@ public class GetAllArticlesQueryHandlerTests
         var handler = new GetAllArticlesQueryHandler(repo);
 
         // Act
-        var query = new GetAllArticlesQuery(Page: 2, PageSize: 10);
+        var query = new GetAllArticlesQuery(Query: null, Companies: null, Persons: null, Countries: null, Cities: null, Events: null, Tags: null, FromDate: null, ToDate: null, Page: 2, PageSize: 10);
         var result = await handler.HandleAsync(query, CancellationToken.None);
 
         // Assert

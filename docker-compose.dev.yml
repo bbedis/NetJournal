@@ -34,5 +34,38 @@ services:
       - "5601:5601"
     depends_on:
       - opensearch
+  search:
+    build:
+      context: ./src
+      dockerfile: ../docker/Search.Dockerfile
+    ports:
+      - "5000:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - OpenSearch__IndexName=netjournal-articles
+    depends_on:
+      - postgres
+      - rabbitmq
+      - opensearch
+    networks:
+      - netjournal
+  frontend:
+    image: node:20-alpine
+    working_dir: /app
+    ports:
+      - "4200:4200"
+    volumes:
+      - ./frontend/netjournal-app:/app
+    command: npx ng serve --host 0.0.0.0 --port 4200
+    depends_on:
+      - search
+    networks:
+      - netjournal
+networks:
+  netjournal:
+    driver: bridge
 volumes:
   pgdata:

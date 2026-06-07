@@ -23,7 +23,7 @@ Frontend Angular 21 + Angular Material.
 | `NetJournal.Collector` | Récupère les articles, stocke en PostgreSQL, publie dans RabbitMQ (`collector.ready`) |
 | `NetJournal.Annotator` | Consomme `collector.ready` → appelle Ollama → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done` |
 | `NetJournal.Indexer` | Consomme `annotator.done` → indexe dans OpenSearch |
-| `NetJournal.Api` | API REST pour la recherche (OpenSearch) |
+| `NetJournal.Search` | API REST pour la recherche (OpenSearch) |
 | `NetJournal.Shared` | Bibliothèque partagée (abstractions CQRS, Dispatcher, DTOs, exceptions) |
 
 **Communication** : RabbitMQ – exchange `topic:netjournal.events`  
@@ -169,12 +169,252 @@ Important : toujours nettoyer la réponse (retirer les balises markdown ```json)
 
 Utiliser le CustomExeptionHandler fourni dans claude.md.
 Ne pas utiliser de middleware personnalisé pour les exceptions – préférer IExceptionHandler.
+# asp exception handler
+## in Program.cs :
+// Cross-Cutting Services
+builder.Services.AddExceptionHandler<CustomExeptionHandler>();
+
+# In api or shared library
+
+using FluentValidation;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+
+namespace AppNamespace.Exceptions.Handler;
+
+public class CustomExeptionHandler(ILogger<CustomExeptionHandler> logger)
+    : IExceptionHandler
+{
+    public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        logger.LogError(
+            "Error Message: {exceptionMessage}, Time of occurence {time}",
+            exception.Message, DateTime.UtcNow);
+        
+        (string Detail, string Title, int StatusCode) details = exception switch
+        {
+            InternalServerException =>
+            (
+                exception.Message,
+                exception.GetType().Name,
+                httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError
+            ),
+            ValidationException =>
+            (
+                exception.Message,
+                exception.GetType().Name,
+                httpContext.Response.StatusCode = StatusCodes.Status400BadRequest
+            ),
+            BadRequestException =>
+            (
+                exception.Message,
+                exception.GetType().Name,
+                httpContext.Response.StatusCode = StatusCodes.Status400BadRequest
+            ),
+            NotFoundException =>
+            (
+                exception.Message,
+                exception.GetType().Name,
+                httpContext.Response.StatusCode = StatusCodes.Status404NotFound
+            ),
+            _ =>
+            (
+                exception.Message,
+                exception.GetType().Name,
+                httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError
+            )
+        };
+
+        var problemDetails = new ProblemDetails
+        {
+            Title = details.Title,
+            Detail = details.Detail,
+            Status = details.StatusCode,
+            Instance = httpContext.Request.Path
+        };
+
+        problemDetails.Extensions.Add("traceId", httpContext.TraceIdentifier);
+
+        if (exception is ValidationException validationException)
+        {
+            problemDetails.Extensions.Add("ValidationErrors", validationException.Errors);
+        }
+
+        await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
+        return true;
+    }
+}
 
 9. API Design Rule (rappel de claude.md)
 
 Les endpoints HTTP ne doivent jamais exposer Command, Query, Handler ou toute autre implémentation interne.
 Utiliser des noms de ressources métier (ex: POST /articles/search).
 La traduction requête HTTP → commande se fait dans l’endpoint, pas exposée à l’extérieur.
+
+
+## Remplacement de MediatR (Dispatcher maison)
+
+**Ne jamais utiliser MediatR.** Utiliser les abstractions suivantes (dans `NetJournal.Shared`) :
+
+```csharp
+public interface ICommand<TResult> { }
+public interface IQuery<TResult> { }
+
+public interface ICommandHandler<TCommand, TResult> where TCommand : ICommand<TResult>
+{
+    Task<TResult> HandleAsync(TCommand command, CancellationToken ct);
+}
+
+public interface IQueryHandler<TQuery, TResult> where TQuery : IQuery<TResult>
+{
+    Task<TResult> HandleAsync(TQuery query, CancellationToken ct);
+}
+
+public interface IDispatcher
+{
+    Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default);
+    Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default);
+}
+
+public class Dispatcher : IDispatcher
+{
+    private readonly IServiceProvider _provider;
+
+    public Dispatcher(IServiceProvider provider)
+    {
+        _provider = provider;
+    }
+
+    public Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default)
+    {
+        // Utilisation de 'dynamic' pour simplifier, ou de la reflection pour plus de contrôle
+        var handlerType = typeof(ICommandHandler<,>).MakeGenericType(command.GetType(), typeof(TResult));
+        dynamic handler = _provider.GetRequiredService(handlerType);
+        return handler.HandleAsync((dynamic)command, ct);
+    }
+
+    public Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default)
+    {
+        var handlerType = typeof(IQueryHandler<,>).MakeGenericType(query.GetType(), typeof(TResult));
+        dynamic handler = _provider.GetRequiredService(handlerType);
+        return handler.HandleAsync((dynamic)query, ct);
+    }
+}
+
+
+// Définition du comportement
+public interface IPipelineBehavior<TRequest, TResponse> where TRequest : notnull
+{
+    Task<TResponse> HandleAsync(TRequest request, Func<Task<TResponse>> next, CancellationToken cancellationToken);
+}
+
+// Implémentation d'un comportement de logging
+public class LoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+    where TRequest : notnull
+{
+    private readonly ILogger<LoggingBehavior<TRequest, TResponse>> _logger;
+
+    public LoggingBehavior(ILogger<LoggingBehavior<TRequest, TResponse>> logger)
+    {
+        _logger = logger;
+    }
+
+    public async Task<TResponse> HandleAsync(TRequest request, Func<Task<TResponse>> next, CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Handling {RequestType}", typeof(TRequest).Name);
+        var response = await next();
+        _logger.LogInformation("Handled {RequestType}", typeof(TRequest).Name);
+        return response;
+    }
+}
+
+
+public class ValidationFilter<T>(IValidator<T> validator) : IEndpointFilter where T : class
+{
+    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var argument = context.Arguments.FirstOrDefault(x => x is T) as T;
+        if (argument is null) return Results.BadRequest("Requête invalide.");
+
+        var validationResult = await validator.ValidateAsync(argument);
+        if (!validationResult.IsValid)
+        {
+            return Results.ValidationProblem(validationResult.ToDictionary());
+        }
+
+        return await next(context);
+    }
+}
+
+// Utilisation sur l'endpoint :
+app.MapPost("/products", ...)
+   .AddEndpointFilter<ValidationFilter<CreateProductCommand>>();
+
+
+# API Design Rule — Do not expose MediatR Commands/Queries in endpoints
+## Rule
+HTTP endpoints MUST expose business resources and domain actions, NOT MediatR implementation details.
+
+Endpoints must never use names derived from `Command`, `Query`, `Handler`, or CQRS classes.
+
+Use HTTP semantics and domain-oriented routes instead.
+
+✅ Good
+
+POST   /orders
+GET    /orders
+GET    /orders/{id}
+PUT    /orders/{id}
+DELETE /orders/{id}
+
+POST   /orders/{id}/cancel
+POST   /orders/{id}/approve
+
+❌ Bad
+
+POST /CreateOrderCommand
+POST /GetOrdersQuery
+POST /CancelOrderCommand
+GET  /GetOrderByIdQuery
+
+## Rationale
+
+MediatR and CQRS are internal implementation details and must remain behind the API boundary.
+
+API consumers should interact with business concepts (`orders`, `customers`, `payments`) rather than application-layer constructs (`CreateOrderCommand`, `GetOrderQuery`).
+
+This avoids coupling the public API contract to backend architecture and allows internal refactoring without breaking clients.
+
+The endpoint layer acts as a translation boundary:
+
+HTTP Request
+    ↓
+Endpoint
+    ↓
+Command / Query
+    ↓
+MediatR
+    ↓
+Handler
+
+## Expected implementation
+
+Endpoints translate HTTP requests into Commands or Queries internally.
+
+Example:
+
+```csharp
+app.MapPost("/orders",
+    async (CreateOrderRequest request, ISender sender) =>
+{
+    var command = request.ToCommand();
+
+    var result = await sender.Send(command);
+
+    return Results.Created($"/orders/{result.Id}", result);
+});
 
 10. Conventions de code supplémentaires
 
@@ -185,13 +425,138 @@ Injection de dépendances : par constructeur, jamais de ServiceLocator.
 Logs : utiliser ILogger<T> avec Serilog – niveau Info en production, Debug en dev.
 Tests : xUnit + Moq + Testcontainers (Postgres, RabbitMQ). In‑memory est interdit sauf dans les tests TDD/BDD (règle issue de claude.md).
 Gestion des rate limits : utiliser Polly (Retry, Circuit Breaker, RateLimiter) par source.
+
+
+
+
+
+
+# LLM Extraction (test rapide)
+curl -X POST http://localhost:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"llama3.1","messages":[{"role":"user","content":"..."}],"temperature":0.1,"response_format":{"type":"json_object"}}'
+
+
+## using openai example
+using System;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using OpenAI;
+using OpenAI.Chat;
+
+// ==========================================
+// 1. Configuration & Client Initialization
+// ==========================================
+var ollamaEndpoint = new Uri("http://localhost:11434/v1");
+var modelName = "qwen2.5:7b"; // Best local model for JSON extraction
+
+// Ollama ignores the API key, but the SDK requires a non-empty string
+var clientOptions = new OpenAIClientOptions { Endpoint = ollamaEndpoint };
+var chatClient = new ChatClient(modelName, "ollama", clientOptions);
+
+// ==========================================
+// 2. Messages (Using C# 12/13/14 Collection Expressions)
+// ==========================================
+ChatMessage[] messages = 
+[
+    ChatMessage.CreateSystemMessage("You are an expert data extraction API. Return ONLY raw JSON. No markdown, no explanations."),
+    ChatMessage.CreateUserMessage("Extract the person's details from: 'Dr. Jane Smith, age 42, can be reached at jane.smith@techcorp.org.'")
+];
+
+// ==========================================
+// 3. Execution & Robust Parsing
+// ==========================================
+Console.WriteLine($"🧠 Querying local model '{modelName}'...\n");
+
+var options = new ChatCompletionOptions 
+{ 
+    Temperature = 0, 
+    ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat() 
+};
+
+try
+{
+    var response = await chatClient.CompleteChatAsync(messages, options);
+    
+    // C# 11+ List Pattern Matching to safely extract the first content part
+    if (response.Value.Content is not [var firstContent, ..])
+        throw new InvalidOperationException("Model returned empty content.");
+
+    // Clean the response (Local models often wrap JSON in ```json ... ```)
+    var rawText = firstContent.Text;
+    var cleanJson = ExtractJson(rawText);
+
+    // .NET 10 AOT-compatible JSON Deserialization (Source Generated)
+    var person = JsonSerializer.Deserialize(cleanJson, AppJsonContext.Default.ExtractedPerson);
+
+    if (person is null) throw new JsonException("Deserialization resulted in null.");
+
+    Console.WriteLine("✅ Extraction Successful:");
+    Console.WriteLine($"   👤 Name  : {person.Name}");
+    Console.WriteLine($"   🎂 Age   : {person.Age}");
+    Console.WriteLine($"   📧 Email : {person.Email}");
+}
+catch (Exception ex)
+{
+    Console.ForegroundColor = ConsoleColor.Red;
+    Console.WriteLine($"🔴 Error: {ex.Message}");
+    Console.ResetColor();
+}
+
+// ==========================================
+// 4. Helper: Source-Generated Regex (High Performance)
+// ==========================================
+static string ExtractJson(string input)
+{
+    // Strips markdown code blocks if the local model adds them
+    var match = JsonRegex().Match(input);
+    return match.Success ? match.Value : input;
+}
+
+[GeneratedRegex(@"\{[\s\S]*\}", RegexOptions.Compiled)]
+private static partial Regex JsonRegex();
+
+// ==========================================
+// 5. Models & AOT JSON Context
+// ==========================================
+public record ExtractedPerson(string Name, int Age, string Email);
+
+// .NET 10 best practice: Source-generated JSON for AOT compatibility and zero-reflection overhead
+[JsonSerializable(typeof(ExtractedPerson))]
+[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true, WriteIndented = true)]
+internal partial class AppJsonContext : JsonSerializerContext { }
+
+
+
+
+
+
+
 Frontend Angular
 
 Standalone components (Angular 17+)
 État : Signal pour les filtres de recherche
 Appels API : service dédié ArticleService avec typage fort
 UI : Angular Material 21, skeleton loader, animations au hover
+
+
+
+
+
+
+
+
+
+
+
+
 11. Déploiement Kubernetes (local VMs)
+
+
+
+
+
 
 CronJob pour le collecteur (toutes les 6h)
 
@@ -267,7 +632,7 @@ data:
 
 dotnet build NetJournal.sln
 dotnet test
-dotnet run --project src/NetJournal.Api
+dotnet run --project src/NetJournal.Search
 dotnet format
 
 Frontend

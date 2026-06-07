@@ -1,0 +1,17 @@
+<div class="filter-section" *ngFor="let group of groups">
+  <div class="filter-header">
+    <span class="material-icons">{{ group.icon }}</span>
+    {{ group.label }}
+  </div>
+  <div class="filter-chips">
+    <button
+      *ngFor="let value of getFacetValues(group.key)"
+      class="filter-chip"
+      [class.active]="isActive(group.key, value)"
+      (click)="toggle(group.key, value)"
+      [attr.aria-pressed]="isActive(group.key, value)"
+    >
+      {{ value }}
+    </button>
+  </div>
+</div>

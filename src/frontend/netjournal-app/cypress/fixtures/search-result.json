@@ -1,0 +1,27 @@
+{
+  "hits": [
+    {
+      "id": "1",
+      "title": "Test Article",
+      "content": "Test content for fixture.",
+      "url": "http://example.com/test",
+      "sourceName": "TestSource",
+      "sourceType": "rss",
+      "publishedAt": "2026-06-01T00:00:00Z",
+      "collectedAt": "2026-06-01T01:00:00Z",
+      "status": "indexed",
+      "metadata": {},
+      "companies": ["TestCo"],
+      "tags": ["test"]
+    }
+  ],
+  "total": 1,
+  "facets": {
+    "companies": ["TestCo"],
+    "persons": [],
+    "countries": [],
+    "cities": [],
+    "events": [],
+    "tags": ["test"]
+  }
+}

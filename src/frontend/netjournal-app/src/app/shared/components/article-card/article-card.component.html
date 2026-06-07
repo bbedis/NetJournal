@@ -1,0 +1,43 @@
+<div
+  class="card-wrapper"
+  [ngClass]="{'selected': selected()}"
+  (click)="select.emit()"
+  [attr.role]="selected() ? 'article-card selected' : 'article-card'"
+  [attr.aria-label]="article().title"
+>
+  <div class="card-header">
+    <span class="card-source">{{ article().sourceName }}</span>
+    <span class="card-date">{{ article().publishedAt | relativeDate }}</span>
+  </div>
+
+  <h3 class="card-title">{{ article().title }}</h3>
+
+  <p class="card-content">{{ article().content }}</p>
+
+  @if (tags.length > 0) {
+    <div class="card-tags">
+      @for (tag of tags; track tag) {
+        <span class="tag-chip">{{ tag }}</span>
+      }
+    </div>
+  }
+
+  <div class="card-footer">
+    <span class="card-company">
+      @if (article().companies?.[0]) {
+        {{ article().companies?.[0] ?? '' }}
+      }
+    </span>
+    <a
+      class="card-link"
+      [href]="article().url"
+      target="_blank"
+      rel="noopener noreferrer"
+      (click)="$event.stopPropagation()"
+      aria-label="Read full article from {{ article().sourceName }}"
+    >
+      <span class="material-icons" style="font-size: 18px;">open_in_new</span>
+      Read source
+    </a>
+  </div>
+</div>
