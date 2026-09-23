@@ -1,101 +1,70 @@
-# Sprint 5 – Kubernetes Deployment
+# Sprint 5 – Déploiement Kubernetes & CI/CD Azure Pipelines
 
-## Goal
-Deploy the entire stack on Kubernetes with autoscaling, secrets, and CronJob collector.
-
-## 1. Namespace
-````yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: netjournal
-``` ````
-
-## 2. ConfigMaps & Secrets
-````yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: netjournal-config
-  namespace: netjournal
-data:
-  POSTGRES_HOST: "postgres-service"
-  RABBITMQ_HOST: "rabbitmq-service"
-  OPENSEARCH_HOST: "opensearch-service"
-  OLLAMA_HOST: "ollama-service"
-  COLLECTOR_SOURCES: "[{\"type\":\"rss\",\"url\":\"http://rss.lemonde.fr\",\"rateLimit\":10}]"
-````
-
-## 3. Collector CronJob
-````yaml
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: collector-cron
-  namespace: netjournal
-spec:
-  schedule: "0 */6 * * *"
-  jobTemplate:
-    spec:
-      template:
-        spec:
-          containers:
-            - name: collector
-              image: netjournal/collector:latest
-              envFrom:
-                - configMapRef: {name: netjournal-config}
-                - secretRef: {name: netjournal-secrets}
-          restartPolicy: OnFailure
-``` ````
-
-## 4. StatefulSet for Ollama
-````yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: ollama
-  namespace: netjournal
-spec:
-  serviceName: "ollama"
-  replicas: 1
-  selector:
-    matchLabels: {app: "ollama"}
-  template:
-    metadata:
-      labels: {app: "ollama"}
-    spec:
-      containers:
-        - name: ollama
-          image: ollama/ollama:latest
-          ports:
-            - containerPort: 11434
-          volumeMounts:
-            - name: ollama-models
-              mountPath: /root/.ollama
-      volumes:
-        - name: ollama-models
-          persistentVolumeClaim:
-            claimName: ollama-models-pvc
-  volumeClaimTemplates:
-    - metadata:
-        name: ollama-models-pvc
-      spec:
-        accessModes: ["ReadWriteOnce"]
-        resources:
-          requests:
-            storage: 50Gi
-``` ````
-
-## 5. Autoscaling
-- Use HPA on Collector and Annotator based on CPU or message queue length.
-
-## 6. Testing
-- `kubectl apply -f` for each file.
-- Verify pods are running: `kubectl get pods -n netjournal`.
-- Check logs for collector and annotator.
+## Objectif
+Déployer l'ensemble de la stack NetJournal sur un cluster Kubernetes multi-nœuds (kubeadm, 3 VMs : 1 master + 2 workers) via Azure Pipelines (SaaS + agent self-hosted sur le master).
 
 ---
 
-**Verification:**
-- Collector runs every 6 h.
-- RabbitMQ, PostgreSQL, OpenSearch, and Ollama are reachable.
+## 🏗️ Architecture Cible sur Kubernetes (Namespace `netjournal`)
+
+```
+                          [ Client / Navigateur ]
+                                     │
+                         NodePort / Ingress (Port 30080 / 80)
+                                     │
+                         ┌───────────┴───────────┐
+                         ▼                       ▼
+               [ Frontend Angular ]      [ Search API .NET ]
+                   (Deployment)             (Deployment)
+                                                 │
+                                                 ▼
+                                        [ OpenSearch Service ]
+                                        (StatefulSet + PVC)
+                                                 ▲
+                                                 │ (Indexation)
+[ Collector CronJob ]                     [ Annotator ]
+(Toutes les 6 heures)                     (Deployment + HPA)
+       │                                         │
+       ├──> Sauvegarde Raw                      ▲
+       │    dans PostgreSQL                     │ (Message 'ArticleCollected')
+       │                                        │
+       └──> Publie sur RabbitMQ ───────────────┘
+                                                │ (Inférence LLM)
+                                                ▼
+                                         [ Ollama Service ]
+                                        (StatefulSet + PVC 50Gi)
+```
+
+---
+
+## 📋 Découpage des Étapes
+
+### 1. Préparation sur le Mac (Développement & Code)
+- [ ] Créer les Dockerfiles manquants : `docker/Collector.Dockerfile` et `docker/Annotator.Dockerfile`.
+- [ ] Créer les manifests Kubernetes dans `k8s/` :
+  - `namespace.yaml`
+  - `configmap.yaml` & `secrets.yaml`
+  - `postgres.yaml` (Deployment/StatefulSet + Service + PVC)
+  - `rabbitmq.yaml` (Deployment + Service)
+  - `opensearch.yaml` (StatefulSet + Service + PVC)
+  - `ollama.yaml` (StatefulSet + Service + PVC 50Gi pour modèles)
+  - `collector-cronjob.yaml` (CronJob batch/v1)
+  - `annotator.yaml` (Deployment + HPA)
+  - `search.yaml` (Deployment + Service)
+  - `frontend.yaml` (Deployment + Service NodePort)
+- [ ] Configurer `azure-pipelines.yml` à la racine pour automatiser :
+  - Build & Tests (Backend .NET 10 & Frontend Angular 21)
+  - Build & Push des images Docker vers GHCR (`ghcr.io/bbedis/...`)
+  - Déploiement automatique sur le cluster local via `kubectl apply -f k8s/`
+
+### 2. Configuration sur la VM Master (Agent Azure Pipelines)
+- [ ] Vérifier les droits `docker` et `kubectl` pour l'utilisateur de l'agent.
+- [ ] Authentifier Docker auprès de GitHub Container Registry (`ghcr.io`).
+- [ ] Créer le secret Kubernetes `ghcr-secret` dans le namespace `netjournal` pour autoriser le pull des images.
+
+### 3. Exécution & Validation E2E
+- [ ] Commit et push depuis le Mac vers `origin/main`.
+- [ ] Suivi de l'exécution du pipeline Azure Pipelines sur l'agent local.
+- [ ] Vérification du statut de tous les pods (`kubectl get pods -n netjournal`).
+- [ ] Déclenchement manuel d'un job de collecte (`kubectl create job --from=cronjob/collector-cron ...`).
+- [ ] Test d'accès au frontend via l'adresse IP du master/nœud et vérification de la recherche.
