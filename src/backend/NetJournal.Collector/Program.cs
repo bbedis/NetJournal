@@ -1,3 +1,4 @@
+using MassTransit;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
 using NetJournal.Collector.Domain.ValueObjects;
@@ -5,7 +6,6 @@ using NetJournal.Collector.Infrastructure;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Collector.Worker;
 using NetJournal.Shared;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
@@ -27,24 +27,27 @@ try
 
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
-    builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
+    builder.Services.AddMassTransit(x =>
+    {
+        x.UsingRabbitMq((context, cfg) =>
+        {
+            cfg.Host(rabbitMqConnStr);
+        });
+    });
 
+    builder.Services.AddSingleton<ISourceReaderBuilder, RssReaderBuilder>();
+    builder.Services.AddSingleton<ISourceReaderBuilder, ApiReaderBuilder>();
+    builder.Services.AddSingleton<ISourceReaderBuilder, ScraperReaderBuilder>();
+    builder.Services.AddSingleton<ISourceReaderFactory, SourceReaderFactory>();
     var sources = builder.Configuration.GetSection("Collector:Sources").Get<List<SourceConfig>>() ?? [];
     foreach (var source in sources)
     {
-        ISourceReader reader = source.Type.ToLowerInvariant() switch
-        {
-            "rss" => new RssReader(source.Url, source.Name, source),
-            "api" => new ApiReader(source.Url, source.Name, source),
-            "scraper" => new Scraper(source.Url, source.Name, source),
-            _ => throw new ArgumentException($"Unknown source type: {source.Type}")
-        };
-        builder.Services.AddSingleton<ISourceReader>(reader);
+        builder.Services.AddSingleton<ISourceReader>(sp =>
+            sp.GetRequiredService<ISourceReaderFactory>().Create(source));
     }
 
-    builder.Services.AddSingleton<ICommandHandler<CollectArticlesCommand, CollectResult>, CollectArticlesHandler>();
+    builder.Services.AddCQRS(typeof(Program).Assembly);
     builder.Services.AddHostedService<CollectWorker>();
-    builder.Services.AddSingleton<IDispatcher, Dispatcher>();
 
     var host = builder.Build();
     await host.RunAsync();

@@ -5,9 +5,9 @@ using NetJournal.Annotator.Infrastructure.Repositories;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
+using MassTransit;
 
 namespace NetJournal.Annotator.Unit.Tests;
 
@@ -42,10 +42,10 @@ public class AnnotateHandlerTests
         var repo = Substitute.For<IArticleRepository>();
         repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
 
-        var llm = Substitute.For<IOllamaClient>();
+        var llm = Substitute.For<ILlmClient>();
         llm.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(expectedMetadata);
 
-        var bus = Substitute.For<IMessageBus>();
+        var bus = Substitute.For<IPublishEndpoint>();
 
         var handler = new AnnotateHandler(repo, llm, bus);
 
@@ -58,11 +58,9 @@ public class AnnotateHandlerTests
         await repo.Received(1).GetByIdAsync(articleId, Arg.Any<CancellationToken>());
         await llm.Received(1).ExtractAsync(article.Content, Arg.Any<CancellationToken>());
         await repo.Received(1).UpdateAsync(Arg.Is<Article>(a => a.Status == "annotated"), Arg.Any<CancellationToken>());
-        await bus.Received(1).PublishAsync(
-            Topology.Exchange,
-            Topology.AnnotatorDone,
+        await bus.Received(1).Publish(
             Arg.Is<AnnotatorDoneMessage>(m => m.ArticleId == articleId),
-            CancellationToken.None);
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -73,8 +71,8 @@ public class AnnotateHandlerTests
         var repo = Substitute.For<IArticleRepository>();
         repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns((Article?)null);
 
-        var llm = Substitute.For<IOllamaClient>();
-        var bus = Substitute.For<IMessageBus>();
+        var llm = Substitute.For<ILlmClient>();
+        var bus = Substitute.For<IPublishEndpoint>();
 
         var handler = new AnnotateHandler(repo, llm, bus);
 

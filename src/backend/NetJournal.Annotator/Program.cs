@@ -1,12 +1,11 @@
+using MassTransit;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Annotator.Infrastructure.Messaging;
 using NetJournal.Annotator.Infrastructure.Repositories;
-using NetJournal.Annotator.Worker;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
@@ -31,24 +30,24 @@ try
             ?? throw new InvalidOperationException("Postgres connection string not configured")));
     builder.Services.AddSingleton<IArticleRepository>(sp => sp.GetRequiredService<AnnotatorPostgresRepository>());
 
-    // Ollama
-    builder.Services.AddHttpClient("ollama", client =>
-    {
-        var endpoint = builder.Configuration["Ollama:Endpoint"] ?? "http://localhost:11434/v1";
-        client.BaseAddress = new Uri(endpoint);
-    });
-    builder.Services.AddSingleton<IOllamaClient, OllamaClient>();
+    // LLM Client
+    builder.Services.AddSingleton<ILlmClient, LlmClient>();
 
-    // RabbitMQ bus
+    // MassTransit RabbitMQ
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
-    builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
+    builder.Services.AddMassTransit(x =>
+    {
+        x.AddConsumer<AnnotateConsumer>();
+        x.UsingRabbitMq((context, cfg) =>
+        {
+            cfg.Host(rabbitMqConnStr);
+            cfg.ConfigureEndpoints(context);
+        });
+    });
 
-    // Handler + consumer
-    builder.Services.AddSingleton<ICommandHandler<AnnotateCommand, AnnotateResult>, AnnotateHandler>();
-    builder.Services.AddSingleton<AnnotateConsumer>();
-    builder.Services.AddHostedService<AnnotateWorker>();
-    builder.Services.AddSingleton<IDispatcher, Dispatcher>();
+    // CQRS
+    builder.Services.AddCQRS(typeof(Program).Assembly);
 
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();
 

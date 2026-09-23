@@ -1,7 +1,8 @@
 # 🧠 NetJournal – Technical Architecture & Development Guide
 
-> Ce fichier complète `claude.md` (qui contient les règles générales et les directives d’intégrité).  
-> Respectez impérativement les règles de vérité, d’incertitude et de non‑invention définies dans `claude.md`.
+> Ce fichier complète `claude.md` (qui contient les règles générales et les directives d'intégrité).
+> Pour naviguer dans les plans de sprints et suivre l'avancement global, veuillez vous référer à [plan_summary.md](file:///Users/bacembadis/Projects/NetJournal/plan_summary.md).
+> Respectez impérativement les règles de vérité, d'incertitude et de non-invention définies dans `claude.md`.
 
 ---
 

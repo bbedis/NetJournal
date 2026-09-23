@@ -17,6 +17,23 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         RETURNING id, title, content, url, source_name, source_type,
             published_at, collected_at, status, metadata, created_at, updated_at";
 
+    private class ArticleRow
+    {
+        public Guid id { get; set; }
+        public string title { get; set; } = "";
+        public string? content { get; set; }
+        public string url { get; set; } = "";
+        public string? source_name { get; set; }
+        public string? source_type { get; set; }
+        public DateTime? published_at { get; set; }
+        public DateTime collected_at { get; set; }
+        public string status { get; set; } = "";
+        public string? metadata { get; set; }
+        public DateTime created_at { get; set; }
+        public DateTime updated_at { get; set; }
+        public string? url_hash { get; set; }
+    }
+
     public async Task<IEnumerable<Article>> InsertUniqueAsync(IEnumerable<Article> articles, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(articles);
@@ -35,23 +52,23 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
 
             foreach (var article in articleList)
             {
-                var row = await conn.QueryFirstOrDefaultAsync<dynamic>(
+                var row = await conn.QueryFirstOrDefaultAsync<ArticleRow>(
                     InsertUniqueSql,
                     new
                     {
-                        Id = article.Id,
-                        Title = article.Title,
-                        Content = (object?)article.Content ?? DBNull.Value,
-                        Url = article.Url,
-                        SourceName = article.SourceName,
-                        SourceType = article.SourceType,
-                        PublishedAt = (object?)article.PublishedAt?.ToUniversalTime() ?? DBNull.Value,
-                        CollectedAt = article.CollectedAt,
-                        Status = article.Status,
-                        Metadata = (object)article.Metadata.RootElement.GetRawText(),
-                        CreatedAt = article.CreatedAt,
-                        UpdatedAt = article.UpdatedAt,
-                        UrlHash = article.UrlHash
+                        article.Id,
+                        article.Title,
+                        article.Content,
+                        article.Url,
+                        article.SourceName,
+                        article.SourceType,
+                        PublishedAt = article.PublishedAt?.ToUniversalTime(),
+                        article.CollectedAt,
+                        article.Status,
+                        Metadata = article.Metadata.RootElement.GetRawText(),
+                        article.CreatedAt,
+                        article.UpdatedAt,
+                        article.UrlHash
                     },
                     trans).ConfigureAwait(false);
 
@@ -75,7 +92,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
         const string sql = "SELECT * FROM articles WHERE id = @Id";
-        var row = await conn.QueryFirstOrDefaultAsync<dynamic>(sql, new { Id = id })
+        var row = await conn.QueryFirstOrDefaultAsync<ArticleRow>(sql, new { Id = id })
             .ConfigureAwait(false);
 
         return row is null ? null : MapFrom(row);
@@ -89,7 +106,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
         const string sql = "SELECT * FROM articles WHERE url = @Url";
-        var row = await conn.QueryFirstOrDefaultAsync<dynamic>(sql, new { Url = url })
+        var row = await conn.QueryFirstOrDefaultAsync<ArticleRow>(sql, new { Url = url })
             .ConfigureAwait(false);
 
         return row is null ? null : MapFrom(row);
@@ -118,27 +135,20 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         }).ConfigureAwait(false);
     }
 
-    private static Article MapFrom(dynamic row)
+    private static Article MapFrom(ArticleRow row)
     {
         return new Article(
-            Id: Guid.Parse(row.id.ToString()),
-            Title: row.title?.ToString() ?? "",
-            Content: row.content?.ToString() ?? "",
-            Url: row.url?.ToString() ?? "",
-            SourceName: row.source_name?.ToString() ?? "",
-            SourceType: row.source_type?.ToString() ?? "",
-            PublishedAt: TryParseDateTime(row.published_at),
-            CollectedAt: DateTime.Parse(row.collected_at.ToString()),
-            Status: row.status?.ToString() ?? "pending_annotation",
-            Metadata: JsonDocument.Parse(row.metadata?.ToString() ?? "{}"),
-            CreatedAt: DateTime.Parse(row.created_at.ToString()),
-            UpdatedAt: DateTime.Parse(row.updated_at.ToString()));
-    }
-
-    private static DateTime? TryParseDateTime(dynamic value)
-    {
-        if (value == null || value == DBNull.Value)
-            return null;
-        return DateTime.Parse(value.ToString());
+            Id: row.id,
+            Title: row.title,
+            Content: row.content ?? "",
+            Url: row.url,
+            SourceName: row.source_name ?? "",
+            SourceType: row.source_type ?? "",
+            PublishedAt: row.published_at,
+            CollectedAt: row.collected_at,
+            Status: row.status,
+            Metadata: JsonDocument.Parse(row.metadata ?? "{}"),
+            CreatedAt: row.created_at,
+            UpdatedAt: row.updated_at);
     }
 }

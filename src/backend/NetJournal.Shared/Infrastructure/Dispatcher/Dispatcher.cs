@@ -1,3 +1,9 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace NetJournal.Shared;
@@ -23,17 +29,93 @@ public interface IDispatcher
 
 public class Dispatcher(IServiceProvider provider) : IDispatcher
 {
+    private delegate Task<TResult> HandlerExecutor<TResult>(
+        object request, 
+        IServiceProvider sp, 
+        CancellationToken ct);
+
+    private static readonly ConcurrentDictionary<Type, object> _commandExecutors = new();
+    private static readonly ConcurrentDictionary<Type, object> _queryExecutors = new();
+
     public Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default)
     {
-        var handlerType = typeof(ICommandHandler<,>).MakeGenericType(command.GetType(), typeof(TResult));
-        var handler = provider.GetRequiredService(handlerType);
-        return ((dynamic)handler).HandleAsync((dynamic)command, ct);
+        var commandType = command.GetType();
+        var executor = (HandlerExecutor<TResult>)_commandExecutors.GetOrAdd(
+            commandType,
+            t => CreateCommandExecutor<TResult>(t));
+
+        return executor(command, provider, ct);
     }
 
     public Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default)
     {
-        var handlerType = typeof(IQueryHandler<,>).MakeGenericType(query.GetType(), typeof(TResult));
-        var handler = provider.GetRequiredService(handlerType);
-        return ((dynamic)handler).HandleAsync((dynamic)query, ct);
+        var queryType = query.GetType();
+        var executor = (HandlerExecutor<TResult>)_queryExecutors.GetOrAdd(
+            queryType,
+            t => CreateQueryExecutor<TResult>(t));
+
+        return executor(query, provider, ct);
+    }
+
+    private static object CreateCommandExecutor<TResult>(Type commandType)
+    {
+        var method = typeof(Dispatcher)
+            .GetMethod(nameof(BuildCommandExecutor), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .MakeGenericMethod(commandType, typeof(TResult));
+
+        return method.Invoke(null, null)!;
+    }
+
+    private static object CreateQueryExecutor<TResult>(Type queryType)
+    {
+        var method = typeof(Dispatcher)
+            .GetMethod(nameof(BuildQueryExecutor), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .MakeGenericMethod(queryType, typeof(TResult));
+
+        return method.Invoke(null, null)!;
+    }
+
+    private static HandlerExecutor<TResult> BuildCommandExecutor<TCommand, TResult>() 
+        where TCommand : class, ICommand<TResult>
+    {
+        return async (cmd, sp, ct) =>
+        {
+            var command = (TCommand)cmd;
+            var handler = sp.GetRequiredService<ICommandHandler<TCommand, TResult>>();
+            var behaviors = sp.GetServices<IPipelineBehavior<TCommand, TResult>>();
+
+            Func<Task<TResult>> pipeline = () => handler.HandleAsync(command, ct);
+
+            foreach (var behavior in behaviors.Reverse())
+            {
+                var localBehavior = behavior;
+                var currentPipeline = pipeline;
+                pipeline = () => localBehavior.HandleAsync(command, currentPipeline, ct);
+            }
+
+            return await pipeline();
+        };
+    }
+
+    private static HandlerExecutor<TResult> BuildQueryExecutor<TQuery, TResult>() 
+        where TQuery : class, IQuery<TResult>
+    {
+        return async (q, sp, ct) =>
+        {
+            var query = (TQuery)q;
+            var handler = sp.GetRequiredService<IQueryHandler<TQuery, TResult>>();
+            var behaviors = sp.GetServices<IPipelineBehavior<TQuery, TResult>>();
+
+            Func<Task<TResult>> pipeline = () => handler.HandleAsync(query, ct);
+
+            foreach (var behavior in behaviors.Reverse())
+            {
+                var localBehavior = behavior;
+                var currentPipeline = pipeline;
+                pipeline = () => localBehavior.HandleAsync(query, currentPipeline, ct);
+            }
+
+            return await pipeline();
+        };
     }
 }

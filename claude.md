@@ -20,21 +20,21 @@ tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best 
 NetJournal.Feature => Feature here means that what feature is requested in the sprint like Collector so NetJournal.Collector
 
 ## Règle — Abstraire les bibliothèques tierces (Anti-Hallucination & Découplage)
-**Chaque dépendance externe (base de données, messaging, recherche, API tierce, etc.) doit être enveloppée dans une interface définie dans `NetJournal.Shared.Infrastructure` ou `NetJournal.Shared`, puis un wrapper concret implémente cette interface.**
+**Chaque dépendance externe (base de données, messaging, recherche, API tierce, etc.) doit être enveloppée dans une interface standard ou une abstraction robuste définie dans `NetJournal.Shared`, puis un wrapper concret ou un framework (comme MassTransit) encapsule l'implémentation.**
 
 ### Règles obligatoires
 - **Jamais** de `using RabbitMQ.Client`, `using OpenSearch.Client`, `using Npgsql`, `using OpenAI`, etc. dans le code métier, les handlers, ou les workers.
-- **Seul le wrapper** utilise la bibliothèque tierce (ex: `RabbitMqBus`, `PostgresArticleRepository`, `SearchRepository`).
-- **Tous les callers** dépendent uniquement de l'interface :
+- **Seul le wrapper ou le framework configuré** utilise la bibliothèque tierce (ex: `PostgresArticleRepository`, `SearchRepository`, ou MassTransit).
+- **Tous les callers** dépendent uniquement de l'interface / abstraction désignée :
   - DB → `IArticleRepository` (pas `NpgsqlConnection` direct)
-  - Messaging → `IMessageBus` (pas `RabbitMQ.Client` direct)
+  - Messaging → MassTransit standard interfaces (`IPublishEndpoint`, `IConsumer<T>`) — pas de `RabbitMQ.Client` direct ou de wrapper maison `IMessageBus`.
   - Recherche → `ISearchRepository` (pas `OpenSearchClient` direct)
-- Le wrapper gère lui-même la connexion, le cycle de vie, et la récupération automatique.
-- L'interface est enregistrée en DI dans le programme du service (Program.cs / Worker).
+- Le wrapper ou le framework gère lui-même la connexion, le cycle de vie, et la récupération automatique.
+- L'interface ou le framework est enregistré en DI dans le programme du service (Program.cs).
 
 ### Exemples
 ✅ `IArticleRepository` + `PostgresArticleRepository` → handlers appellent `IArticleRepository`
-✅ `IMessageBus` + `RabbitMqBus : IMessageBus` → handlers appellent `IMessageBus`
+✅ MassTransit `IPublishEndpoint` / `IConsumer<T>` → handlers publient des messages typés et les consommateurs les traitent sans couplage avec le client RabbitMQ direct.
 ✅ `ISearchRepository` + `SearchRepository` → handlers appellent `ISearchRepository`
 ❌ `using Npgsql;` dans un handler ou un service métier
 ❌ `new ConnectionFactory()` dans du code applicatif
@@ -42,14 +42,28 @@ NetJournal.Feature => Feature here means that what feature is requested in the s
 
 ### Vérification
 Avant de valider une implémentation, vérifier :
-1. Chaque dépendance externe a-t-elle une interface publique dans `NetJournal.Shared` ?
-2. Les bibliothèques tierces sont-elles confinées aux wrappers uniquement ?
-3. Aucun `using` direct de la bibliothèque tierce ailleurs que dans le wrapper ?
+1. Chaque dépendance externe est-elle confinée aux abstractions désignées (ex: repository ou interfaces MassTransit) ?
+2. Aucun `using` direct de la bibliothèque tierce ailleurs que dans le wrapper ou la couche d'infrastructure ?
 
-### État de conformité (Sprint 3)
-- [x] **RabbitMQ** → `IMessageBus` + `RabbitMqBus` — ok
-- [ ] **OpenSearch** → `ISearchRepository` + `SearchRepository` — vérifier qu'aucun `OpenSearch.Client` ne fuit en dehors de `SearchRepository.cs`
+### État de conformité
+- [x] **RabbitMQ** → Migré vers MassTransit (`IPublishEndpoint` & `IConsumer<T>`) — ok
+- [x] **OpenSearch** → `ISearchRepository` + `SearchRepository` — ok (aucune fuite en dehors de `SearchRepository.cs` validée)
 - [x] **Postgres** → `IArticleRepository` + `PostgresArticleRepository` — ok
+
+# 🛠️ Claude Code & Local LLM Optimization Rules
+Lorsque Claude Code ou un agent local (Qwen 2.5/3.6) travaille sur ce projet :
+1. **Gestion des Tokens (Concision)** :
+   - Préférer les modifications chirurgicales (`replace_file_content`) plutôt que de réécrire des fichiers complets.
+   - Ne pas afficher ou copier de longs fichiers dans les messages si des blocs ciblés suffisent.
+2. **Cycle de Validation Rapide (TDD)** :
+   - Après chaque modification de code, exécuter les tests locaux immédiatement pour valider la non-régression.
+     * Backend: `dotnet test src/backend/`
+     * Frontend: `npm run test:unit --prefix src/frontend/netjournal-app`
+3. **Collaboration avec Ollama Local** :
+   - Pour les tâches de génération de tests unitaires complexes ou d'analyse statique de code, l'agent peut exécuter des scripts locaux ou interroger Ollama directement (`curl http://localhost:11434/api/generate`) afin de déléguer du traitement.
+4. **Sécurité Git** :
+   - Ne jamais forcer l'ajout de fichiers système (`.DS_Store`) ou de répertoires de cache temporaire (`.angular/`, `dist/`, `node_modules/`, `design-system/`). Respecter scrupuleusement le fichier `.gitignore`.
+   - Toujours exécuter `git status` pour valider l'état du working tree avant de proposer des modifications de fichiers de configuration.
 
 # Directives de Vérité et de Fiabilité (Anti-Hallucination)
 # Consignes d’intégrité absolue

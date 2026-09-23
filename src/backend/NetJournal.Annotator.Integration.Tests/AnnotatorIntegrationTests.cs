@@ -5,14 +5,13 @@ using NetJournal.Shared.Infrastructure;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Annotator.Infrastructure.Repositories;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared;
 using NSubstitute;
 using Npgsql;
-using RabbitMQ.Client;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
+using MassTransit;
 
 namespace NetJournal.Annotator.Integration.Tests;
 
@@ -68,7 +67,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
         await _collectorRepo!.InsertUniqueAsync([article]);
 
         // Act: create handler with real Postgres + mock LLM
-        var llm = Substitute.For<IOllamaClient>();
+        var llm = Substitute.For<ILlmClient>();
         llm.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new EntityMetadata(
                 companies: ["ACME Corp"],
@@ -79,7 +78,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
                 eventDate: "2026-01-15",
                 tags: ["business"]));
 
-        await using var bus = new RabbitMqBus(RabbitMqConnStr);
+        var bus = Substitute.For<IPublishEndpoint>();
         var handler = new AnnotateHandler(
             new AnnotatorPostgresRepository(PostgresConnStr),
             llm,
@@ -99,7 +98,5 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
         var updated = await new PostgresArticleRepository(PostgresConnStr).GetByIdAsync(article.Id);
         updated!.Status.Should().Be("annotated");
         updated.Metadata.RootElement.EnumerateObject().First(p => p.Name.Equals("companies", System.StringComparison.OrdinalIgnoreCase)).Value.GetArrayLength().Should().BeGreaterThan(0);
-
-        await bus.DisposeAsync();
     }
 }

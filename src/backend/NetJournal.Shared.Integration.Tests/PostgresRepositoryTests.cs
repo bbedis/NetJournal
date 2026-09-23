@@ -11,8 +11,7 @@ namespace NetJournal.Shared.Integration.Tests;
 
 public class PostgresRepositoryTests : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:15")
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:15")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();
@@ -105,9 +104,10 @@ public class PostgresRepositoryTests : IAsyncLifetime
         var article = Article.New("Update Me", "C", "https://update.com", "S", "rss");
         await _repo!.InsertUniqueAsync([article]);
 
-        article = await _repo.GetByIdAsync(article.Id)!;
-        article = article with { Status = "annotated", Metadata = JsonDocument.Parse("{\"companies\": [\"ACME\"]}") };
-        await _repo.UpdateAsync(article);
+        var retrieved = await _repo.GetByIdAsync(article.Id);
+        retrieved.Should().NotBeNull();
+        retrieved = retrieved! with { Status = "annotated", Metadata = JsonDocument.Parse("{\"companies\": [\"ACME\"]}") };
+        await _repo.UpdateAsync(retrieved);
 
         var updated = await _repo.GetByIdAsync(article.Id);
         updated!.Status.Should().Be("annotated");

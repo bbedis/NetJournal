@@ -8,11 +8,9 @@ using NetJournal.Search.Infrastructure.OpenSearch;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure;
 using NetJournal.Shared.Infrastructure.Repositories;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NSubstitute;
 using Npgsql;
 using OpenSearch.Client;
-using RabbitMQ.Client;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 using DotNet.Testcontainers.Containers;
@@ -23,13 +21,11 @@ namespace NetJournal.Search.Integration.Tests;
 
 public class IndexerIntegrationTests : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder()
-        .WithImage("postgres:15")
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:15")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();
-    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder()
-        .WithImage("rabbitmq:3-management")
+    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:3-management")
         .Build();
 
     private string PostgresConnStr => _postgres.GetConnectionString();
@@ -45,8 +41,7 @@ public class IndexerIntegrationTests : IAsyncLifetime
         await _postgres.StartAsync();
         await _rabbitMq.StartAsync();
 
-        _opensearch = new ContainerBuilder()
-            .WithImage("opensearchproject/opensearch:2")
+        _opensearch = new ContainerBuilder("opensearchproject/opensearch:2")
             .WithEnvironment("discovery.type", "single-node")
             .WithEnvironment("DISABLE_INSTALL_DEMO_CONFIG", "true")
             .WithEnvironment("DISABLE_SECURITY_PLUGIN", "true")
@@ -95,53 +90,6 @@ public class IndexerIntegrationTests : IAsyncLifetime
         if (_opensearch != null) await _opensearch.StopAsync();
         await _rabbitMq.StopAsync();
         await _postgres.StopAsync();
-    }
-
-    [Fact]
-    public async Task RabbitMqBus_ShouldConnect_AndPublish_ToTopicExchange()
-    {
-        // Arrange: start RabbitMQ container and set up a consumer queue
-        await _rabbitMq.StartAsync();
-        var rabbitConnStr = _rabbitMq.GetConnectionString()!;
-
-        // Declare a test queue bound to the same exchange with matching routing key
-        var rawFactory = new ConnectionFactory { Uri = new Uri(rabbitConnStr) };
-        await using var rawConn = await rawFactory.CreateConnectionAsync();
-        await using var rawChannel = await rawConn.CreateChannelAsync();
-        await rawChannel.ExchangeDeclareAsync(Topology.Exchange, RabbitMQ.Client.ExchangeType.Topic, durable: true);
-        var testQueue = $"test.publisher.queue.{Guid.NewGuid():N}";
-        await rawChannel.QueueDeclareAsync(testQueue, durable: false, exclusive: true);
-        await rawChannel.QueueBindAsync(testQueue, Topology.Exchange, Topology.CollectorReady);
-
-        // Act: publish via RabbitMqBus, then consume with raw client
-        await using var bus = new RabbitMqBus(rabbitConnStr);
-
-        var testArticleId = Guid.NewGuid();
-        await bus.PublishAsync(Topology.Exchange, Topology.CollectorReady, testArticleId);
-
-        var result = await rawChannel.BasicGetAsync(testQueue, autoAck: true);
-        result.Should().NotBeNull("Message should be routed to bound queue");
-
-        var receivedId = System.Text.Json.JsonSerializer.Deserialize<Guid>(
-            System.Text.Encoding.UTF8.GetString(result!.Body.ToArray()));
-        receivedId.Should().Be(testArticleId);
-
-        await bus.DisposeAsync();
-    }
-
-    [Fact]
-    public async Task RabbitMqBus_ShouldNotCrash_OnUnroutableMessage()
-    {
-        // Arrange: bus connected, NO queue bound to the routing key
-        await _rabbitMq.StartAsync();
-        var rabbitConnStr = _rabbitMq.GetConnectionString()!;
-
-        await using var bus = new RabbitMqBus(rabbitConnStr);
-
-        // Act: publish with a routing key that has no bound queue
-        // With mandatory:true and no binding, RabbitMQ returns the message.
-        // The bus should handle this gracefully without crashing.
-        await bus.PublishAsync("no.such.exchange", "no.such.key", new { test = true });
     }
 
     [Fact]

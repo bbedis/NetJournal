@@ -4,10 +4,10 @@ using NetJournal.Collector.Application.Handlers;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Shared.Infrastructure;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Collector.Infrastructure.Sources;
 using NSubstitute;
+using MassTransit;
 
 namespace NetJournal.Collector.Unit.Tests;
 
@@ -36,7 +36,7 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(newArticles));
 
-        var bus = Substitute.For<IMessageBus>();
+        var bus = Substitute.For<IPublishEndpoint>();
 
         var handler = new CollectArticlesHandler(
             [rssReader, apiReader],
@@ -50,8 +50,8 @@ public class CollectArticlesHandlerTests
         await rssReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await apiReader.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await repo.Received(1).InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>());
-        await bus.Received(1).PublishAsync(Topology.Exchange, Topology.CollectorReady, expectedArticles[0].Id, CancellationToken.None);
-        await bus.Received(1).PublishAsync(Topology.Exchange, Topology.CollectorReady, expectedArticles[2].Id, CancellationToken.None);
+        await bus.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == expectedArticles[0].Id), Arg.Any<CancellationToken>());
+        await bus.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == expectedArticles[2].Id), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -68,7 +68,7 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(overflowArticles.Take(10).ToList()));
 
-        var bus = Substitute.For<IMessageBus>();
+        var bus = Substitute.For<IPublishEndpoint>();
 
         var handler = new CollectArticlesHandler(
             [reader],
@@ -102,7 +102,7 @@ public class CollectArticlesHandlerTests
         repo.InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IEnumerable<Article>>(firstReaderArticles.ToList()));
 
-        var bus = Substitute.For<IMessageBus>();
+        var bus = Substitute.For<IPublishEndpoint>();
 
         var handler = new CollectArticlesHandler(
             [firstReader, secondReader],

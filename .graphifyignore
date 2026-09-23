@@ -1,0 +1,8 @@
+# Dépendances et builds à ignorer
+node_modules/
+dist/
+.angular/
+
+# Ignorer aussi la sortie générée par Graphify lui-même
+graphify-out/
+wiki/

@@ -70,5 +70,7 @@ pnpm-debug.log*
 
 # --- Project-specific ---
 .claude/
-graphify-out/*
-
+.kilo/
+graphify-out/
+design-system/
+wiki/

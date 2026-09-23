@@ -1,16 +1,15 @@
 using FluentValidation;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Options;
+using MassTransit;
 using NetJournal.Search.Application;
 using NetJournal.Search.Infrastructure.Messaging;
 using NetJournal.Search.Infrastructure.OpenSearch;
 using NetJournal.Search.Validators;
-using NetJournal.Search.Worker;
 using NetJournal.Shared;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
-using NetJournal.Shared.Infrastructure.Messaging;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
@@ -42,25 +41,34 @@ try
     builder.Services.AddSingleton<IArticleRepository>(sp =>
         new PostgresArticleRepository(postgresConnStr));
 
-    // RabbitMQ bus
+    // MassTransit RabbitMQ
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
         ?? "amqp://guest:guest@localhost:5672/";
-    builder.Services.AddSingleton<IMessageBus>(_ => new RabbitMqBus(rabbitMqConnStr));
+    builder.Services.AddMassTransit(x =>
+    {
+        x.AddConsumer<IndexerConsumer>();
+        x.UsingRabbitMq((context, cfg) =>
+        {
+            cfg.Host(rabbitMqConnStr);
+            cfg.ConfigureEndpoints(context);
+        });
+    });
 
     // CORS
+    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
     builder.Services.AddCors(opt =>
-        opt.AddPolicy("dev", policy =>
-            policy.WithOrigins("http://localhost:4200", "http://localhost:8080")
-                  .AllowAnyHeader()
-                  .AllowAnyMethod()));
+        opt.AddPolicy("CorsPolicy", policy =>
+        {
+            if (allowedOrigins.Length > 0)
+            {
+                policy.WithOrigins(allowedOrigins)
+                      .AllowAnyHeader()
+                      .AllowAnyMethod();
+            }
+        }));
 
-    // Handlers + consumer
-    builder.Services.AddSingleton<IndexerConsumer>();
-    builder.Services.AddHostedService<IndexerWorker>();
-    builder.Services.AddSingleton<IQueryHandler<ArticleSearchQuery, SearchResult>, SearchQueryHandler>();
-    builder.Services.AddSingleton<IQueryHandler<GetArticleByIdQuery, Article?>, GetArticleByIdQueryHandler>();
-    builder.Services.AddSingleton<IQueryHandler<GetAllArticlesQuery, PaginatedResult<Article>>, GetAllArticlesQueryHandler>();
-    builder.Services.AddSingleton<IDispatcher, Dispatcher>();
+    // CQRS
+    builder.Services.AddCQRS(typeof(Program).Assembly);
 
     // Validation
     builder.Services.AddValidatorsFromAssembly(typeof(SearchQueryValidator).Assembly);
@@ -71,7 +79,7 @@ try
     var app = builder.Build();
 
     app.UseExceptionHandler();
-    app.UseCors("dev");
+    app.UseCors("CorsPolicy");
 
     if (app.Environment.IsDevelopment())
     {
@@ -87,34 +95,16 @@ try
 
     // GET /api/articles - paginated list with query params
     app.MapGet("/api/articles", async (
-        string? query,
-        string[]? companies,
-        string[]? persons,
-        string[]? countries,
-        string[]? cities,
-        string[]? events,
-        string[]? tags,
+        [AsParameters] GetArticlesRequest request,
         IDispatcher dispatcher,
-        string? fromDate = null,
-        string? toDate = null,
-        int page = 1,
-        int pageSize = 20,
-        CancellationToken ct = default) =>
+        CancellationToken ct) =>
     {
-        var result = await dispatcher.QueryAsync(new GetAllArticlesQuery(
-            Query: query,
-            Companies: companies,
-            Persons: persons,
-            Countries: countries,
-            Cities: cities,
-            Events: events,
-            Tags: tags,
-            FromDate: fromDate,
-            ToDate: toDate,
-            Page: page,
-            PageSize: pageSize), ct);
+        var query = new GetAllArticlesQuery(
+            request.Query, request.Companies, request.Persons, request.Countries, request.Cities,
+            request.Events, request.Tags, request.FromDate, request.ToDate, request.Page, request.PageSize);
+        var result = await dispatcher.QueryAsync(query, ct);
         return Results.Ok(new { items = result.Items, total = result.Total, page = result.Page, pageSize = result.PageSize });
-    });
+    }).AddEndpointFilter<ValidationFilter<GetArticlesRequest>>();
 
     // GET /api/articles/{id:guid} - single article
     app.MapGet("/api/articles/{id:guid}", async (Guid id, IDispatcher dispatcher, CancellationToken ct) =>
@@ -126,8 +116,11 @@ try
     });
 
     // POST /api/articles/search - full search with filters
-    app.MapPost("/api/articles/search", async (ArticleSearchQuery query, IDispatcher dispatcher, CancellationToken ct) =>
+    app.MapPost("/api/articles/search", async (ArticleSearchRequest request, IDispatcher dispatcher, CancellationToken ct) =>
     {
+        var query = new ArticleSearchQuery(
+            request.Query, request.Companies, request.Persons, request.Countries, request.Cities,
+            request.Events, request.Tags, request.FromDate, request.ToDate, request.Page, request.PageSize);
         var result = await dispatcher.QueryAsync(query, ct);
         return Results.Ok(new
         {
@@ -135,7 +128,8 @@ try
             total = result.Total,
             facets = result.Facets
         });
-    });
+    }).AddEndpointFilter<ValidationFilter<ArticleSearchRequest>>();
+
 
     app.Run();
 }
