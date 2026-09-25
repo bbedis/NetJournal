@@ -1,0 +1,85 @@
+# Sprint 5 — CI/CD NetJournal
+# Pool self-hosted "netjournal" sur la VM master (docker + kubectl dispo pour l'user de l'agent).
+# Prérequis Azure DevOps : variable secret de projet `GHCR_PAT` (PAT GitHub, scopes write:packages, read:packages).
+trigger:
+  - main
+
+pool:
+  name: netjournal
+
+variables:
+  GHCR_REGISTRY: ghcr.io
+  GHCR_USER: bbedis
+  FRONTEND_DIR: src/frontend/netjournal-app
+
+stages:
+  # ─────────────────────────── Stage 1 : Tests ───────────────────────────
+  - stage: Test
+    displayName: "Test & Validate"
+    jobs:
+      - job: Backend
+        displayName: "Backend .NET 10"
+        steps:
+          - script: dotnet test src/backend/NetJournal.sln --configuration Release
+            displayName: "dotnet test (sln)"
+
+      - job: Frontend
+        displayName: "Frontend Angular 21"
+        steps:
+          - script: |
+              cd $(FRONTEND_DIR)
+              npm ci --no-audit --no-fund
+              npm run test:unit
+            displayName: "npm ci + test:unit"
+
+  # ─────────────────────── Stage 2 : Build & Push ────────────────────────
+  - stage: Build
+    displayName: "Build & Push Images (GHCR)"
+    dependsOn: Test
+    jobs:
+      - job: BuildPush
+        displayName: "Docker build + push"
+        steps:
+          - script: echo "$(GHCR_PAT)" | docker login $(GHCR_REGISTRY) -u $(GHCR_USER) --password-stdin
+            displayName: "docker login ghcr.io"
+          - script: |
+              set -e
+              IMG_TAG="$(Build.BuildId)"
+              build_push() {
+                local svc="$1" df="$2"
+                echo "── Build netjournal-$svc ──"
+                docker build -f "$df" \
+                  -t "$(GHCR_REGISTRY)/$(GHCR_USER)/netjournal-$svc:$IMG_TAG" \
+                  -t "$(GHCR_REGISTRY)/$(GHCR_USER)/netjournal-$svc:latest" .
+                docker push "$(GHCR_REGISTRY)/${GHCR_USER}/netjournal-$svc:$IMG_TAG"
+                docker push "$(GHCR_REGISTRY)/${GHCR_USER}/netjournal-$svc:latest"
+              }
+              build_push collector docker/Collector.Dockerfile
+              build_push annotator docker/Annotator.Dockerfile
+              build_push search    docker/Search.Dockerfile
+              build_push frontend docker/frontend.Dockerfile
+            displayName: "Build & push 4 images"
+          - script: docker logout $(GHCR_REGISTRY) || true
+            condition: always()
+            displayName: "docker logout"
+
+  # ────────────────────────── Stage 3 : Deploy ───────────────────────────
+  - stage: Deploy
+    displayName: "Deploy Kubernetes (namespace netjournal)"
+    dependsOn: Build
+    jobs:
+      - job: Deploy
+        displayName: "kubectl apply"
+        steps:
+          - script: |
+              set -e
+              TAG="$(Build.BuildId)"
+              # Pinned tag per image → évite le cache "latest" stales des nœuds
+              sed -i "s|netjournal-collector:latest|netjournal-collector:${TAG}|" k8s/22-collector.yaml
+              sed -i "s|netjournal-annotator:latest|netjournal-annotator:${TAG}|" k8s/20-annotator.yaml
+              sed -i "s|netjournal-search:latest|netjournal-search:${TAG}|" k8s/21-search.yaml
+              sed -i "s|netjournal-frontend:latest|netjournal-frontend:${TAG}|" k8s/23-frontend.yaml
+              kubectl apply -f k8s/
+              kubectl -n netjournal rollout status deployment/search --timeout=180s || true
+              kubectl get pods -n netjournal -o wide
+            displayName: "kubectl apply + status"

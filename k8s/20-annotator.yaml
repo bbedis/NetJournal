@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: annotator
+  namespace: netjournal
+  labels:
+    app: annotator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: annotator
+  template:
+    metadata:
+      labels:
+        app: annotator
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: annotator
+          image: ghcr.io/bbedis/netjournal-annotator:latest
+          envFrom:
+            - configMapRef:
+                name: netjournal-config
+            - secretRef:
+                name: netjournal-secrets
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: "250m"
+            limits:
+              memory: 2Gi
+---
+# HPA — décommenter uniquement si metrics-server est installé sur le cluster
+# apiVersion: autoscaling/v2
+# kind: HorizontalPodAutoscaler
+# metadata:
+#   name: annotator
+#   namespace: netjournal
+# spec:
+#   scaleTargetRef:
+#     apiVersion: apps/v1
+#     kind: Deployment
+#     name: annotator
+#   minReplicas: 2
+#   maxReplicas: 6
+#   metrics:
+#     - type: Resource
+#       resource:
+#         name: cpu
+#         target:
+#           type: Utilization
+#           averageUtilization: 70

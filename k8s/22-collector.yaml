@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collector
+  namespace: netjournal
+  labels:
+    app: collector
+spec:
+  # CollectWorker = boucle infinite (interval 6h géré dans le code via
+  # COLLECTOR__POLLINGINTERVALHOURS) → Deployment unique, pas de CronJob.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: collector
+  template:
+    metadata:
+      labels:
+        app: collector
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: collector
+          image: ghcr.io/bbedis/netjournal-collector:latest
+          envFrom:
+            - configMapRef:
+                name: netjournal-config
+            - secretRef:
+                name: netjournal-secrets
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: "100m"
+            limits:
+              memory: 1Gi

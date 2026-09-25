@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-initdb
+  namespace: netjournal
+data:
+  # Exécuté uniquement à l'initialisation du volume (premier démarrage)
+  01-init.sql: |
+    CREATE TABLE IF NOT EXISTS articles (
+      id UUID PRIMARY KEY,
+      title TEXT NOT NULL,
+      content TEXT,
+      url TEXT UNIQUE NOT NULL,
+      source_name TEXT,
+      source_type TEXT,
+      published_at TIMESTAMP,
+      collected_at TIMESTAMP DEFAULT NOW(),
+      status TEXT DEFAULT 'pending_annotation',
+      metadata JSONB DEFAULT '{}',
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP,
+      url_hash TEXT UNIQUE
+    );
+    CREATE INDEX IF NOT EXISTS idx_status ON articles(status);
+    CREATE INDEX IF NOT EXISTS idx_published ON articles(published_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_metadata_gin ON articles USING GIN (metadata);
+    CREATE INDEX IF NOT EXISTS idx_url_hash ON articles USING btree (url_hash);
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: netjournal
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: netjournal
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              value: "netjournal"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: netjournal-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              value: "netjournal"
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d/01-init.sql
+              subPath: 01-init.sql
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "netjournal"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "netjournal"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+      volumes:
+        - name: initdb
+          configMap:
+            name: postgres-initdb
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi

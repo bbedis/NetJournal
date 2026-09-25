@@ -39,32 +39,33 @@ Déployer l'ensemble de la stack NetJournal sur un cluster Kubernetes multi-nœu
 
 ## 📋 Découpage des Étapes
 
-### 1. Préparation sur le Mac (Développement & Code)
-- [ ] Créer les Dockerfiles manquants : `docker/Collector.Dockerfile` et `docker/Annotator.Dockerfile`.
-- [ ] Créer les manifests Kubernetes dans `k8s/` :
+### 1. Préparation sur le Mac (Développement & Code) — ✅ Terminé (vérifié le 2026-09-25)
+- [x] Créer les Dockerfiles manquants : `docker/Collector.Dockerfile` et `docker/Annotator.Dockerfile`.
+- [x] Créer les manifests Kubernetes dans `k8s/` :
   - `namespace.yaml`
   - `configmap.yaml` & `secrets.yaml`
   - `postgres.yaml` (Deployment/StatefulSet + Service + PVC)
   - `rabbitmq.yaml` (Deployment + Service)
   - `opensearch.yaml` (StatefulSet + Service + PVC)
   - `ollama.yaml` (StatefulSet + Service + PVC 50Gi pour modèles)
-  - `collector-cronjob.yaml` (CronJob batch/v1)
+  - `collector-cronjob.yaml` (CronJob batch/v1 → dévié en Deployment dans `22-collector.yaml`)
   - `annotator.yaml` (Deployment + HPA)
   - `search.yaml` (Deployment + Service)
   - `frontend.yaml` (Deployment + Service NodePort)
-- [ ] Configurer `azure-pipelines.yml` à la racine pour automatiser :
+- [x] Configurer `azure-pipelines.yml` à la racine pour automatiser :
   - Build & Tests (Backend .NET 10 & Frontend Angular 21)
   - Build & Push des images Docker vers GHCR (`ghcr.io/bbedis/...`)
   - Déploiement automatique sur le cluster local via `kubectl apply -f k8s/`
+- [x] Valiser cohérences : model LLM (`llama3:8b`), nginx proxy `/api/`, env.prod `apiBaseUrl: ''`, Search.Dockerfile copies Shared, collector Deployment pattern
+- [ ] **Commit + push** → *BLOQUANT — avant pipeline*
 
-### 2. Configuration sur la VM Master (Agent Azure Pipelines)
+### 2. Configuration sur la VM Master (Agent Azure Pipelines) — ⬜ À faire
 - [ ] Vérifier les droits `docker` et `kubectl` pour l'utilisateur de l'agent.
 - [ ] Authentifier Docker auprès de GitHub Container Registry (`ghcr.io`).
 - [ ] Créer le secret Kubernetes `ghcr-secret` dans le namespace `netjournal` pour autoriser le pull des images.
+- [ ] Vérifier `kubectl get sc` — StorageClass par défaut pour PVC StatefulSet (Postgres, OpenSearch, Ollama)
 
-### 3. Exécution & Validation E2E
-- [ ] Commit et push depuis le Mac vers `origin/main`.
-- [ ] Suivi de l'exécution du pipeline Azure Pipelines sur l'agent local.
+### 3. Exécution & Validation E2E — ⬜ À faire
+- [ ] Pipeline Azure s'exécute automatiquement au push (trigger: `main`)
 - [ ] Vérification du statut de tous les pods (`kubectl get pods -n netjournal`).
-- [ ] Déclenchement manuel d'un job de collecte (`kubectl create job --from=cronjob/collector-cron ...`).
 - [ ] Test d'accès au frontend via l'adresse IP du master/nœud et vérification de la recherche.

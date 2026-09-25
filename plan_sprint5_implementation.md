@@ -55,9 +55,63 @@ Déployer l'ensemble de la plateforme NetJournal sur un cluster Kubernetes local
 
 ---
 
-## Phase 1 : Fichiers à préparer sur le Mac (Code & Configurations)
+## 📊 État d'avancement (à jour au 2026-09-25)
 
-### 1.1 Dockerfiles applicatifs manquants (`docker/`)
+| Item | Statut |
+|------|--------|
+| 1.1 Dockerfiles (Collector, Annotator, Search, frontend) | ✅ Créés |
+| 1.2 Manifests k8s/ (11 fichiers) | ✅ Créés |
+| 1.3 azure-pipelines.yml (3 stages) | ✅ Créé |
+| .dockerignore | ✅ Créé |
+| `apiBaseUrl: ''` + proxy nginx `/api/` → `search:8080` | ✅ Vérifié |
+| Clés config k8s ↔ code (`CONNECTIONSTRINGS__*`, `LLM__*`, `OPENSEARCH__INDEXNAME`, `COLLECTOR__POLLINGINTERVALHOURS`) | ✅ Vérifiées cohérentes |
+| Schéma init.sql ↔ `PostgresArticleRepository` (colonne par colonne) | ✅ Vérifié |
+| Routes Search (`/`, `/api/articles`, `/api/articles/search`) ↔ probes & frontend | ✅ Vérifié |
+| `Collector:Sources` (appsettings.json embarqué dans l'image) | ✅ Vérifié |
+| ✅ Nom du modèle LLM | ✅ Aligné : ConfigMap `llama3:8b`, vérifié dans `k8s/01-configmap.yaml:16` |
+| ✅ Déviation Collector → Deployment | ✅ Documenté dans `k8s/22-collector.yaml:9-10` |
+| ✅ Frontend Dockerfile build output | ✅ `dist/netjournal-app/browser` correspond Angular 21 default |
+| ✅ nginx proxy `/api/` → `search:8080` | ✅ Vérifié cohérent avec `apiBaseUrl: ''` dans `environment.prod.ts` |
+| ✅ azure-pipelines.yml test script | ✅ `test:unit` confirmé dans package.json frontend |
+| ⚠️ Code non commit/push | 🔴 **BLOQUANT** — tout code sprint 5 en staging local (git status montre M/??) |
+| Phase 2 (VM Master) | ⬜ À faire |
+| Phase 3 (Push + Déploiement + E2E) | ⬜ À faire |
+| ⚠️ Risque : StorageClass par défaut sur cluster kubeadm (PVC StatefulSet → Pending sinon) | ⬜ Vérifier `kubectl get sc` sur le master |
+
+---
+
+## 🔴 RESTE À FAIRE — Plan d'exécution Sprint 5
+
+### Bloc A : Commit + Push (Mac) → **action immédiate nécessaire**
+> Bloquant : tout code sprint 5 est en staging local. Pipeline ne se déclenchera pas sans push.
+
+```bash
+git add docker/Collector.Dockerfile docker/Annotator.Dockerfile k8s/ azure-pipelines.yml .dockerignore src/frontend/netjournal-app/src/environments/environment.prod.ts
+git commit -m "feat: Sprint 5 — manifests k8s, Dockerfiles CI/CD, pipeline Azure DevOps"
+git push origin main
+```
+
+### Bloc B : VM Master (SSH — one-time setup)
+1. `ssh master` → `docker ps` + `kubectl get nodes` (droits utilisateur agent)
+2. `echo "$GHCR_PAT" | docker login ghcr.io -u bbedis --password-stdin`
+3. `kubectl create secret docker-registry ghcr-secret \`
+   `--docker-server=ghcr.io --docker-username=bbedis \`
+   `--docker-password=$GHCR_PAT --docker-email=bbedis@gmail.com -n netjournal`
+4. `kubectl get sc` → vérifier storageclass par défaut (PVC StatefulSet bloquerait sans)
+5. `ollama pull llama3:8b` (si StatefulSet pas encore prêt)
+
+### Bloc C : Pipeline Azure + E2E validation
+1. Pipeline se déclenche **automatiquement** au push (trigger: `main`)
+2. 3 stages : Test → Build/Push GHCR → Deploy kubectl
+3. Surveiller Azure DevOps -> Pipelines -> `netjournal`
+4. Après deploy : `kubectl get pods -n netjournal -o wide`
+5. Test collecte : `kubectl rollout restart deployment/collector -n netjournal` + `kubectl logs -f deployment/collector -n netjournal`
+6. Accès frontend : `http://<IP_MASTER>:30080`
+7. Test recherche : vérifier `/api/articles/search` répond
+
+## Phase 1 : Fichiers à préparer sur le Mac (Code & Configurations) — ✅ TERMINÉ
+
+### 1.1 Dockerfiles applicatifs manquants (`docker/`) — ✅
 
 1. **`docker/Collector.Dockerfile`** :
    ```dockerfile
@@ -142,7 +196,7 @@ Le fichier sera placé à la racine du dépôt :
 
 ---
 
-## Phase 2 : Configuration ponctuelle sur la VM Master (À faire une seule fois)
+## Phase 2 : Configuration ponctuelle sur la VM Master (À faire une seule fois) — ⬜ EN COURS
 
 L'agent Azure Pipelines s'exécute sur le master sous son propre compte utilisateur. Connectez-vous en SSH sur le master pour vérifier les points suivants :
 
@@ -209,13 +263,17 @@ kubectl create secret docker-registry ghcr-secret \
    ```
 4. **Vérification du modèle Ollama** :
    ```bash
-   # Télécharger le modèle llama3 une première fois dans le pod ollama
-   kubectl exec -it -n netjournal statefulset/ollama -- ollama pull llama3:latest
+   # Modèle attendu par la ConfigMap (LLM__MODEL) — DOIT être llama3:8b
+   kubectl exec -it -n netjournal statefulset/ollama -- ollama pull llama3:8b
+   kubectl exec -it -n netjournal statefulset/ollama -- ollama list
    ```
 5. **Test manuel de la collecte** :
+   Le Collector est un **Deployment** (pas un CronJob) : le 1er cycle part automatiquement
+   au démarrage du pod. Pour forcer un nouveau cycle :
    ```bash
-   kubectl create job --from=cronjob/collector-cron manual-collect-1 -n netjournal
-   kubectl logs -f job/manual-collect-1 -n netjournal
+   kubectl rollout restart deployment/collector -n netjournal
+   kubectl logs -f deployment/collector -n netjournal
+   # Attendre "Collection complete: N retrieved, M new articles"
    ```
 6. **Accès Frontend** :
    - Accéder via navigateur à `http://<IP_DU_MASTER_OU_WORKER>:30080`.

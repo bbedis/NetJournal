@@ -2,14 +2,14 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Copy csproj files and restore dependencies
-COPY backend/NetJournal.Search/NetJournal.Search.csproj backend/NetJournal.Search/
-COPY backend/NetJournal.Shared/NetJournal.Shared.csproj backend/NetJournal.Shared/
-RUN dotnet restore backend/NetJournal.Search/NetJournal.Search.csproj
+COPY src/backend/NetJournal.Search/NetJournal.Search.csproj src/backend/NetJournal.Search/
+COPY src/backend/NetJournal.Shared/NetJournal.Shared.csproj src/backend/NetJournal.Shared/
+RUN dotnet restore src/backend/NetJournal.Search/NetJournal.Search.csproj
 
 # Copy source code and build
-COPY backend/NetJournal.Search/ backend/NetJournal.Search/
-COPY backend/NetJournal.Shared/ backend/NetJournal.Shared/
-WORKDIR /src/backend/NetJournal.Search
+COPY src/backend/NetJournal.Search/ src/backend/NetJournal.Search/
+COPY src/backend/NetJournal.Shared/ src/backend/NetJournal.Shared/
+WORKDIR /src/src/backend/NetJournal.Search
 RUN dotnet publish -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0

@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: netjournal-config
+  namespace: netjournal
+data:
+  ASPNETCORE_ENVIRONMENT: "Production"
+  # Bind Kestrel sur 0.0.0.0:8080 (sans ça, défaut = localhost:5000 → pod injoignable)
+  ASPNETCORE_URLS: "http://0.0.0.0:8080"
+  # CollectWorker (boucle infinie) — intervalle de collecte
+  COLLECTOR__POLLINGINTERVALHOURS: "6"
+  # OpenSearch
+  OPENSEARCH__INDEXNAME: "netjournal-articles"
+  # LLM (Ollama) — clés lues par LlmClient (config["Llm:Endpoint"] / config["Llm:Model"])
+  LLM__ENDPOINT: "http://ollama:11434/v1"
+  LLM__MODEL: "llama3:8b"
