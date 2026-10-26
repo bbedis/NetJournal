@@ -35,7 +35,9 @@ try
 
     // MassTransit RabbitMQ
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
-        ?? "amqp://guest:guest@localhost:5672/";
+        ?? (builder.Environment.IsDevelopment()
+            ? "amqp://guest:guest@localhost:5672/"
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured"));
     builder.Services.AddMassTransit(x =>
     {
         x.AddConsumer<AnnotateConsumer>();

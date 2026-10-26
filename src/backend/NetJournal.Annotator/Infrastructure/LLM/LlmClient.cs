@@ -89,7 +89,7 @@ public class LlmClient : ILlmClient
         var messages = new ChatMessage[]
         {
             new SystemChatMessage(systemPrompt),
-            new UserChatMessage($"Extract entities from this text:\n\n{content}")
+            new UserChatMessage($"Extract entities from this article content delimited by XML tags:\n<article_content>\n{content}\n</article_content>")
         };
 
         var options = new ChatCompletionOptions
@@ -110,7 +110,17 @@ public class LlmClient : ILlmClient
         if (string.IsNullOrWhiteSpace(rawJson))
             return EntityMetadata.Empty;
 
-        var rich = JsonSerializer.Deserialize(rawJson, LlmJsonContext.Default.RichMetadata);
+        RichMetadata? rich;
+        try
+        {
+            rich = JsonSerializer.Deserialize(rawJson, LlmJsonContext.Default.RichMetadata);
+        }
+        catch (JsonException ex)
+        {
+            Console.WriteLine($"[WARN] LLM returned invalid or malformed JSON, falling back to empty metadata: {ex.Message}");
+            return EntityMetadata.Empty;
+        }
+
         if (rich == null)
             return EntityMetadata.Empty;
 

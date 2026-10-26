@@ -85,4 +85,49 @@ public class SearchQueryValidatorTests
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.PropertyName == "PageSize");
     }
+
+    [Fact]
+    public async Task IsValid_ShouldFail_WhenQueryExceedsMaxCharacters()
+    {
+        // Arrange
+        var validator = new SearchQueryValidator();
+        var query = new ArticleSearchQuery(new string('a', 301), null, null, null, null, null, null, null, null, 1, 20);
+
+        // Act
+        var result = await validator.ValidateAsync(query);
+
+        // Assert
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == "Query");
+    }
+
+    [Fact]
+    public async Task IsValid_ShouldFail_WhenQueryContainsNullCharacters()
+    {
+        // Arrange
+        var validator = new SearchQueryValidator();
+        var query = new ArticleSearchQuery("test\0injection", null, null, null, null, null, null, null, null, 1, 20);
+
+        // Act
+        var result = await validator.ValidateAsync(query);
+
+        // Assert
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == "Query");
+    }
+
+    [Fact]
+    public async Task IsValid_ShouldFail_WhenFromDateIsInvalid()
+    {
+        // Arrange
+        var validator = new SearchQueryValidator();
+        var query = new ArticleSearchQuery("test", null, null, null, null, null, null, "invalid-date", null, 1, 20);
+
+        // Act
+        var result = await validator.ValidateAsync(query);
+
+        // Assert
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == "FromDate");
+    }
 }

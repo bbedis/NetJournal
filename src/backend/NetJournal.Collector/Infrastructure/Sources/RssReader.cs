@@ -20,12 +20,20 @@ public sealed class RssReader(string url, string? sourceName, SourceConfig sourc
 
     public string SourceType => "rss";
 
+    private static readonly XmlReaderSettings s_xmlSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+        MaxCharactersFromEntities = 1024
+    };
+
     public async Task<IEnumerable<Article>> FetchAsync(int maxItems, CancellationToken ct = default)
     {
         var xml = await _pipeline.ExecuteAsync(async token =>
             await s_httpClient.GetStringAsync(url, token), ct);
 
-        using var reader = XmlReader.Create(new System.IO.StringReader(xml));
+        using var stringReader = new System.IO.StringReader(xml);
+        using var reader = XmlReader.Create(stringReader, s_xmlSettings);
         var feed = SyndicationFeed.Load(reader);
 
         return feed.Items

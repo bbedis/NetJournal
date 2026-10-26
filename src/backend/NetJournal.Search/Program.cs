@@ -27,7 +27,10 @@ try
     builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
 
     // OpenSearch — IOptions pattern
-    var osUrl = builder.Configuration.GetConnectionString("OpenSearch") ?? "http://localhost:9200";
+    var osUrl = builder.Configuration.GetConnectionString("OpenSearch")
+        ?? (builder.Environment.IsDevelopment()
+            ? "http://localhost:9200"
+            : throw new InvalidOperationException("ConnectionStrings:OpenSearch is not configured"));
     var osIndexName = builder.Configuration["OpenSearch:IndexName"] ?? "netjournal-articles";
     builder.Services.Configure<SearchOptions>(opt => opt.IndexName = osIndexName);
     builder.Services.AddSingleton<ISearchRepository>(sp =>
@@ -37,13 +40,17 @@ try
 
     // Postgres
     var postgresConnStr = builder.Configuration.GetConnectionString("Postgres")
-        ?? "Host=localhost;Database=netjournal;Username=netjournal;Password=netjournal";
+        ?? (builder.Environment.IsDevelopment()
+            ? "Host=localhost;Database=netjournal;Username=netjournal;Password=netjournal"
+            : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured"));
     builder.Services.AddSingleton<IArticleRepository>(sp =>
         new PostgresArticleRepository(postgresConnStr));
 
     // MassTransit RabbitMQ
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
-        ?? "amqp://guest:guest@localhost:5672/";
+        ?? (builder.Environment.IsDevelopment()
+            ? "amqp://guest:guest@localhost:5672/"
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured"));
     builder.Services.AddMassTransit(x =>
     {
         x.AddConsumer<IndexerConsumer>();

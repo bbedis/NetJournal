@@ -9,6 +9,25 @@ public class SearchQueryValidator : AbstractValidator<ArticleSearchQuery>
     {
         RuleFor(x => x.Page).GreaterThan(0).WithMessage("Page must be greater than 0");
         RuleFor(x => x.PageSize).InclusiveBetween(1, 1000).WithMessage("PageSize must be between 1 and 1000");
+
+        RuleFor(x => x.Query)
+            .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
+            .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
+
+        RuleFor(x => x.FromDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("FromDate must be a valid date format");
+
+        RuleFor(x => x.ToDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("ToDate must be a valid date format");
+
+        RuleForEach(x => x.Companies).MaximumLength(100);
+        RuleForEach(x => x.Persons).MaximumLength(100);
+        RuleForEach(x => x.Countries).MaximumLength(100);
+        RuleForEach(x => x.Cities).MaximumLength(100);
+        RuleForEach(x => x.Events).MaximumLength(100);
+        RuleForEach(x => x.Tags).MaximumLength(100);
     }
 }
 
@@ -18,6 +37,25 @@ public class GetAllArticlesQueryValidator : AbstractValidator<GetAllArticlesQuer
     {
         RuleFor(x => x.Page).GreaterThan(0).WithMessage("Page must be greater than 0");
         RuleFor(x => x.PageSize).InclusiveBetween(1, 1000).WithMessage("PageSize must be between 1 and 1000");
+
+        RuleFor(x => x.Query)
+            .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
+            .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
+
+        RuleFor(x => x.FromDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("FromDate must be a valid date format");
+
+        RuleFor(x => x.ToDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("ToDate must be a valid date format");
+
+        RuleForEach(x => x.Companies).MaximumLength(100);
+        RuleForEach(x => x.Persons).MaximumLength(100);
+        RuleForEach(x => x.Countries).MaximumLength(100);
+        RuleForEach(x => x.Cities).MaximumLength(100);
+        RuleForEach(x => x.Events).MaximumLength(100);
+        RuleForEach(x => x.Tags).MaximumLength(100);
     }
 }
 
@@ -27,6 +65,25 @@ public class ArticleSearchRequestValidator : AbstractValidator<ArticleSearchRequ
     {
         RuleFor(x => x.Page).GreaterThan(0).WithMessage("Page must be greater than 0");
         RuleFor(x => x.PageSize).InclusiveBetween(1, 1000).WithMessage("PageSize must be between 1 and 1000");
+
+        RuleFor(x => x.Query)
+            .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
+            .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
+
+        RuleFor(x => x.FromDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("FromDate must be a valid date format");
+
+        RuleFor(x => x.ToDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("ToDate must be a valid date format");
+
+        RuleForEach(x => x.Companies).MaximumLength(100);
+        RuleForEach(x => x.Persons).MaximumLength(100);
+        RuleForEach(x => x.Countries).MaximumLength(100);
+        RuleForEach(x => x.Cities).MaximumLength(100);
+        RuleForEach(x => x.Events).MaximumLength(100);
+        RuleForEach(x => x.Tags).MaximumLength(100);
     }
 }
 
@@ -36,6 +93,24 @@ public class GetArticlesRequestValidator : AbstractValidator<GetArticlesRequest>
     {
         RuleFor(x => x.Page).GreaterThan(0).WithMessage("Page must be greater than 0");
         RuleFor(x => x.PageSize).InclusiveBetween(1, 1000).WithMessage("PageSize must be between 1 and 1000");
+
+        RuleFor(x => x.Query)
+            .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
+            .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
+
+        RuleFor(x => x.FromDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("FromDate must be a valid date format");
+
+        RuleFor(x => x.ToDate)
+            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
+            .WithMessage("ToDate must be a valid date format");
+
+        RuleForEach(x => x.Companies).MaximumLength(100);
+        RuleForEach(x => x.Persons).MaximumLength(100);
+        RuleForEach(x => x.Countries).MaximumLength(100);
+        RuleForEach(x => x.Cities).MaximumLength(100);
+        RuleForEach(x => x.Events).MaximumLength(100);
+        RuleForEach(x => x.Tags).MaximumLength(100);
     }
 }
-
