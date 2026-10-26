@@ -20,20 +20,14 @@ public class SearchDocument
     public DateTime? PublishedAt { get; set; }
     public DateTime CollectedAt { get; set; }
     public string? Status { get; set; }
-    public string[]? Companies { get; set; }
-    public string[]? Persons { get; set; }
-    public string[]? Countries { get; set; }
-    public string[]? Cities { get; set; }
-    public string[]? Events { get; set; }
-    public string[]? Tags { get; set; }
-    public string? EventDate { get; set; }
+    public SearchMetadata Metadata { get; set; } = new();
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
-    public string? MetadataJson { get; set; }
 }
 
 public class SearchRepository : ISearchRepository
 {
+    private static readonly JsonDocument s_emptyMetadataDoc = JsonDocument.Parse("{}");
     private readonly OpenSearchClient _client;
     private readonly string _indexName;
 
@@ -48,13 +42,17 @@ public class SearchRepository : ISearchRepository
     public async Task IndexAsync(Article article, CancellationToken ct = default)
     {
         var metadata = article.Metadata?.RootElement;
-        var companies = SplitJsonArray(metadata, "companies");
-        var persons = SplitJsonArray(metadata, "persons");
-        var countries = SplitJsonArray(metadata, "countries");
-        var cities = SplitJsonArray(metadata, "cities");
-        var events = SplitJsonArray(metadata, "events");
-        var tags = SplitJsonArray(metadata, "tags");
-        var eventDate = GetJsonProperty<string>(metadata, "event_date");
+
+        var searchMetadata = new SearchMetadata
+        {
+            Companies = SplitJsonArray(metadata, "companies"),
+            Persons = SplitJsonArray(metadata, "persons"),
+            Countries = SplitJsonArray(metadata, "countries"),
+            Cities = SplitJsonArray(metadata, "cities"),
+            Events = SplitJsonArray(metadata, "events"),
+            Tags = SplitJsonArray(metadata, "tags"),
+            EventDate = GetJsonProperty<string>(metadata, "event_date")
+        };
 
         var doc = new SearchDocument
         {
@@ -67,16 +65,9 @@ public class SearchRepository : ISearchRepository
             PublishedAt = article.PublishedAt,
             CollectedAt = article.CollectedAt,
             Status = article.Status,
-            Companies = companies,
-            Persons = persons,
-            Countries = countries,
-            Cities = cities,
-            Events = events,
-            Tags = tags,
-            EventDate = eventDate,
+            Metadata = searchMetadata,
             CreatedAt = article.CreatedAt,
-            UpdatedAt = article.UpdatedAt,
-            MetadataJson = metadata?.ToString()
+            UpdatedAt = article.UpdatedAt
         };
 
         var indexResponse = await _client.IndexAsync(
@@ -93,12 +84,15 @@ public class SearchRepository : ISearchRepository
 
     public async Task<Article?> GetByIdAsync(string id, CancellationToken ct = default)
     {
-        var getResponse = await _client.GetAsync<Article>(
+        var getResponse = await _client.GetAsync<SearchDocument>(
             id,
             g => g.Index(_indexName),
             ct);
 
-        return getResponse.Source;
+        if (!getResponse.IsValid || getResponse.Source == null)
+            return null;
+
+        return MapToArticle(getResponse.Source);
     }
 
     public async Task<SearchResult> SearchAsync(ArticleSearchQuery query, CancellationToken ct = default)
@@ -123,17 +117,17 @@ public class SearchRepository : ISearchRepository
 
                     // Keyword filters (exact match on keyword fields)
                     if (query.Companies != null && query.Companies.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Companies.Suffix("keyword")).Terms(query.Companies)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Companies.Suffix("keyword")).Terms(query.Companies)));
                     if (query.Persons != null && query.Persons.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Persons.Suffix("keyword")).Terms(query.Persons)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Persons.Suffix("keyword")).Terms(query.Persons)));
                     if (query.Countries != null && query.Countries.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Countries.Suffix("keyword")).Terms(query.Countries)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Countries.Suffix("keyword")).Terms(query.Countries)));
                     if (query.Cities != null && query.Cities.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Cities.Suffix("keyword")).Terms(query.Cities)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Cities.Suffix("keyword")).Terms(query.Cities)));
                     if (query.Events != null && query.Events.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Events.Suffix("keyword")).Terms(query.Events)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Events.Suffix("keyword")).Terms(query.Events)));
                     if (query.Tags != null && query.Tags.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Tags.Suffix("keyword")).Terms(query.Tags)));
+                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Tags.Suffix("keyword")).Terms(query.Tags)));
 
                     // Date range filter
                     if (!string.IsNullOrWhiteSpace(query.FromDate) && DateTime.TryParse(query.FromDate, out var from))
@@ -145,12 +139,12 @@ public class SearchRepository : ISearchRepository
                 }))
             .From((query.Page - 1) * query.PageSize)
             .Aggregations(a => a
-                .Terms("fac_companies", t => t.Field(f => f.Companies.Suffix("keyword")).Size(50))
-                .Terms("fac_persons", t => t.Field(f => f.Persons.Suffix("keyword")).Size(50))
-                .Terms("fac_countries", t => t.Field(f => f.Countries.Suffix("keyword")).Size(50))
-                .Terms("fac_cities", t => t.Field(f => f.Cities.Suffix("keyword")).Size(50))
-                .Terms("fac_events", t => t.Field(f => f.Events.Suffix("keyword")).Size(50))
-                .Terms("fac_tags", t => t.Field(f => f.Tags.Suffix("keyword")).Size(50))
+                .Terms("fac_companies", t => t.Field(f => f.Metadata.Companies.Suffix("keyword")).Size(50))
+                .Terms("fac_persons", t => t.Field(f => f.Metadata.Persons.Suffix("keyword")).Size(50))
+                .Terms("fac_countries", t => t.Field(f => f.Metadata.Countries.Suffix("keyword")).Size(50))
+                .Terms("fac_cities", t => t.Field(f => f.Metadata.Cities.Suffix("keyword")).Size(50))
+                .Terms("fac_events", t => t.Field(f => f.Metadata.Events.Suffix("keyword")).Size(50))
+                .Terms("fac_tags", t => t.Field(f => f.Metadata.Tags.Suffix("keyword")).Size(50))
             ));
 
         var hits = searchResponse.Documents.ToList();
@@ -170,10 +164,10 @@ public class SearchRepository : ISearchRepository
         return new SearchResult(articles, total, facets);
     }
 
-    private string[]? SplitJsonArray(JsonElement? element, string propertyName)
+    private static string[] SplitJsonArray(JsonElement? element, string propertyName)
     {
         if (element == null || !element.Value.TryGetProperty(propertyName, out var prop))
-            return null;
+            return [];
         if (prop.ValueKind != JsonValueKind.Array || prop.GetArrayLength() == 0)
             return [];
         return prop.EnumerateArray()
@@ -202,9 +196,10 @@ public class SearchRepository : ISearchRepository
 
     private static Article MapToArticle(SearchDocument doc)
     {
-        var metadata = doc.MetadataJson != null
-            ? JsonDocument.Parse(doc.MetadataJson)
-            : JsonDocument.Parse("{}");
+        // Directly serialize POCO to JsonDocument in-memory without string allocation
+        var metadata = doc.Metadata != null
+            ? JsonSerializer.SerializeToDocument(doc.Metadata)
+            : s_emptyMetadataDoc;
 
         return new Article(
             Id: doc.Id,

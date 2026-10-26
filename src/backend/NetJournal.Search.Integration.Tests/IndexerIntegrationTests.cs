@@ -113,13 +113,16 @@ public class IndexerIntegrationTests : IAsyncLifetime
             PublishedAt = article.PublishedAt,
             CollectedAt = article.CollectedAt,
             Status = article.Status,
-            Companies = ["TechCorp", "DataInc"],
-            Persons = ["Jane Smith"],
-            Countries = ["Germany"],
-            Cities = ["Berlin"],
-            Events = ["Performance"],
-            Tags = ["search", "performance"],
-            EventDate = null,
+            Metadata = new SearchMetadata
+            {
+                Companies = ["TechCorp", "DataInc"],
+                Persons = ["Jane Smith"],
+                Countries = ["Germany"],
+                Cities = ["Berlin"],
+                Events = ["Performance"],
+                Tags = ["search", "performance"],
+                EventDate = null
+            },
             CreatedAt = DateTime.UtcNow
         };
 

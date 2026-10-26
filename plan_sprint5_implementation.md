@@ -80,6 +80,11 @@ Déployer l'ensemble de la plateforme NetJournal sur un cluster Kubernetes local
 
 ---
 
+## ✅ BLOC A TERMINÉ — Commit + Push (2026-09-25)
+
+> **Commit** : `d5a2cb2` — `feat: Sprint 5 — manifests k8s, Dockerfiles CI/CD, pipeline Azure DevOps`
+> **Push** : `f1cd6cc..d5a2cb2 main -> main` → déclenche pipeline Azure automatiquement (trigger: `main`)
+
 ## 🔴 RESTE À FAIRE — Plan d'exécution Sprint 5
 
 ### Bloc A : Commit + Push (Mac) → **action immédiate nécessaire**

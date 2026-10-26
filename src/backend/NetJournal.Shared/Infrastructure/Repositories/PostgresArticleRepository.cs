@@ -42,48 +42,63 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         if (!articleList.Any())
             return [];
 
+        var distinctArticles = articleList.DistinctBy(a => a.UrlHash).ToList();
+
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
-        using var trans = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var newArticles = new List<Article>();
+        await using var trans = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
 
-            foreach (var article in articleList)
+        // 1. Create temporary table for bulk import within transaction
+        await using (var cmd = new NpgsqlCommand(@"
+            CREATE TEMP TABLE temp_articles (
+                id UUID, title TEXT, content TEXT, url TEXT, source_name TEXT, source_type TEXT,
+                published_at TIMESTAMPTZ, collected_at TIMESTAMPTZ, status TEXT, metadata JSONB,
+                created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, url_hash TEXT
+            ) ON COMMIT DROP;", conn, trans))
+        {
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        // 2. Use Binary COPY for maximum throughput
+        using (var writer = conn.BeginBinaryImport("COPY temp_articles FROM STDIN (FORMAT BINARY)"))
+        {
+            foreach (var article in distinctArticles)
             {
-                var row = await conn.QueryFirstOrDefaultAsync<ArticleRow>(
-                    InsertUniqueSql,
-                    new
-                    {
-                        article.Id,
-                        article.Title,
-                        article.Content,
-                        article.Url,
-                        article.SourceName,
-                        article.SourceType,
-                        PublishedAt = article.PublishedAt?.ToUniversalTime(),
-                        article.CollectedAt,
-                        article.Status,
-                        Metadata = article.Metadata.RootElement.GetRawText(),
-                        article.CreatedAt,
-                        article.UpdatedAt,
-                        article.UrlHash
-                    },
-                    trans).ConfigureAwait(false);
-
-                if (row is not null)
-                    newArticles.Add(MapFrom(row));
+                writer.StartRow();
+                writer.Write(article.Id, NpgsqlTypes.NpgsqlDbType.Uuid);
+                writer.Write(article.Title, NpgsqlTypes.NpgsqlDbType.Text);
+                writer.Write(article.Content, NpgsqlTypes.NpgsqlDbType.Text);
+                writer.Write(article.Url, NpgsqlTypes.NpgsqlDbType.Text);
+                writer.Write(article.SourceName, NpgsqlTypes.NpgsqlDbType.Text);
+                writer.Write(article.SourceType, NpgsqlTypes.NpgsqlDbType.Text);
+                if (article.PublishedAt.HasValue)
+                    writer.Write(article.PublishedAt.Value.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
+                else
+                    writer.WriteNull();
+                writer.Write(article.CollectedAt.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
+                writer.Write(article.Status, NpgsqlTypes.NpgsqlDbType.Text);
+                writer.Write(article.Metadata.RootElement.GetRawText(), NpgsqlTypes.NpgsqlDbType.Jsonb);
+                writer.Write(article.CreatedAt.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
+                writer.Write(article.UpdatedAt.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
+                writer.Write(article.UrlHash, NpgsqlTypes.NpgsqlDbType.Text);
             }
+            writer.Complete();
+        }
 
-            await trans.CommitAsync(ct).ConfigureAwait(false);
-            return newArticles;
-        }
-        catch
-        {
-            await trans.RollbackAsync(ct).ConfigureAwait(false);
-            throw;
-        }
+        // 3. Perform deduplicated merge into main table
+        const string mergeSql = @"
+            INSERT INTO articles (id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash)
+            SELECT id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash
+            FROM temp_articles
+            ON CONFLICT (url_hash) DO NOTHING
+            RETURNING id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at";
+
+        var resultRows = await conn.QueryAsync<ArticleRow>(mergeSql, transaction: trans).ConfigureAwait(false);
+
+        await trans.CommitAsync(ct).ConfigureAwait(false);
+
+        return resultRows.Select(MapFrom).ToList();
     }
 
     public async Task<Article?> GetByIdAsync(Guid id, CancellationToken ct = default)

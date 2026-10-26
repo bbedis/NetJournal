@@ -57,7 +57,7 @@ Déployer l'ensemble de la stack NetJournal sur un cluster Kubernetes multi-nœu
   - Build & Push des images Docker vers GHCR (`ghcr.io/bbedis/...`)
   - Déploiement automatique sur le cluster local via `kubectl apply -f k8s/`
 - [x] Valiser cohérences : model LLM (`llama3:8b`), nginx proxy `/api/`, env.prod `apiBaseUrl: ''`, Search.Dockerfile copies Shared, collector Deployment pattern
-- [ ] **Commit + push** → *BLOQUANT — avant pipeline*
+- [x] **Commit + push** → ✅ Fait (commit `d5a2cb2` — 20 fichiers, pipeline Azure déclenché automatiquement)
 
 ### 2. Configuration sur la VM Master (Agent Azure Pipelines) — ⬜ À faire
 - [ ] Vérifier les droits `docker` et `kubectl` pour l'utilisateur de l'agent.
