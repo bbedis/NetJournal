@@ -25,7 +25,7 @@ public class IndexerIntegrationTests : IAsyncLifetime
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();
-    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:3-management")
+    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:3.13-management")
         .Build();
 
     private string PostgresConnStr => _postgres.GetConnectionString();
@@ -34,6 +34,7 @@ public class IndexerIntegrationTests : IAsyncLifetime
     private PostgresArticleRepository? _articleRepo;
     private IContainer? _opensearch;
     private OpenSearchClient? _osClient;
+    private string _osUrl = string.Empty;
     private string _osIndexName = string.Empty;
 
     public async Task InitializeAsync()
@@ -41,11 +42,19 @@ public class IndexerIntegrationTests : IAsyncLifetime
         await _postgres.StartAsync();
         await _rabbitMq.StartAsync();
 
-        _opensearch = new ContainerBuilder("opensearchproject/opensearch:2")
+        // Host port is overridable so the test does not collide with a locally-running OpenSearch
+        // (a fixed 9200 binding fails with "Bind for 0.0.0.0:9200 failed: port is already
+        // allocated" on a dev box that already has OpenSearch on 9200). CI leaves it at the
+        // default 9200 (free there); locally set TEST_OPENSEARCH_HOST_PORT to a free port.
+        int osHostPort =
+            int.TryParse(Environment.GetEnvironmentVariable("TEST_OPENSEARCH_HOST_PORT"), out var p)
+                ? p : 9200;
+
+        _opensearch = new ContainerBuilder("opensearchproject/opensearch:2.17.0")
             .WithEnvironment("discovery.type", "single-node")
             .WithEnvironment("DISABLE_INSTALL_DEMO_CONFIG", "true")
             .WithEnvironment("DISABLE_SECURITY_PLUGIN", "true")
-            .WithPortBinding(9200, 9200)
+            .WithPortBinding(osHostPort, 9200)
             .WithWaitStrategy(
                 Wait.ForUnixContainer()
                     .UntilHttpRequestIsSucceeded(request =>
@@ -57,6 +66,7 @@ public class IndexerIntegrationTests : IAsyncLifetime
             $"http://{_opensearch.Hostname}:{_opensearch.GetMappedPublicPort(9200)}");
         var settings = new ConnectionSettings(uri);
         _osClient = new OpenSearchClient(settings);
+        _osUrl = uri.ToString();
 
         _osIndexName = $"netjournal-articles-{Guid.NewGuid():N}";
 
@@ -134,9 +144,10 @@ public class IndexerIntegrationTests : IAsyncLifetime
         // Give auto-refresh time to pick up the document
         await Task.Delay(1500);
 
-        // Act: search via handler
+        // Act: search via handler — point it at the SAME OpenSearch the doc was indexed into
+        // (the Testcontainers instance), not the default localhost:9200 dev endpoint.
         var options = Microsoft.Extensions.Options.Options.Create(new NetJournal.Search.Application.SearchOptions { IndexName = _osIndexName });
-        var handler = new SearchQueryHandler(new SearchRepository(options));
+        var handler = new SearchQueryHandler(new SearchRepository(options, _osUrl));
 
         var result = await handler.HandleAsync(new ArticleSearchQuery(
             Query: "search",
