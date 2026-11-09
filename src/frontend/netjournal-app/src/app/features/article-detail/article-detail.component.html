@@ -40,84 +40,84 @@
 
     <div class="article-content">{{ article()!.content }}</div>
 
-    @if (article()!.companies?.length) {
+    @if (article()!.metadata.Companies?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">business</span>
           Companies
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.companies; track item) {
+          @for (item of article()!.metadata.Companies; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>
       </div>
     }
 
-    @if (article()!.persons?.length) {
+    @if (article()!.metadata.Persons?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">person</span>
           Persons
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.persons; track item) {
+          @for (item of article()!.metadata.Persons; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>
       </div>
     }
 
-    @if (article()!.countries?.length) {
+    @if (article()!.metadata.Countries?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">public</span>
           Countries
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.countries; track item) {
+          @for (item of article()!.metadata.Countries; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>
       </div>
     }
 
-    @if (article()!.cities?.length) {
+    @if (article()!.metadata.Cities?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">location-city</span>
           Cities
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.cities; track item) {
+          @for (item of article()!.metadata.Cities; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>
       </div>
     }
 
-    @if (article()!.events?.length) {
+    @if (article()!.metadata.Events?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">event</span>
           Events
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.events; track item) {
+          @for (item of article()!.metadata.Events; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>
       </div>
     }
 
-    @if (article()!.tags?.length) {
+    @if (article()!.metadata.Tags?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
           <span class="material-icons">local_offer</span>
           Tags
         </div>
         <div class="metadata-chips">
-          @for (item of article()!.tags; track item) {
+          @for (item of article()!.metadata.Tags; track item) {
             <span class="metadata-chip">{{ item }}</span>
           }
         </div>

@@ -22,7 +22,7 @@ describe('SearchComponent', () => {
 
   const fakeResult: SearchResult = {
     hits: [{
-      id: '1',
+      id: '00000000-0000-0000-0000-000000000001',
       title: 'Test Article',
       content: 'Test content',
       url: 'http://example.com',
@@ -32,6 +32,8 @@ describe('SearchComponent', () => {
       collectedAt: '2026-06-01T01:00:00Z',
       status: 'indexed',
       metadata: {},
+      createdAt: '2026-06-01T01:00:00Z',
+      updatedAt: '2026-06-01T01:00:00Z',
     }],
     total: 1,
     facets: { companies: ['Apple'], persons: [], countries: [], cities: [], events: [], tags: [] }
@@ -126,7 +128,7 @@ describe('SearchComponent', () => {
     const navigateSpy = spyOn(TestBed.inject(Router), 'navigate');
 
     const article: Article = {
-      id: '42',
+      id: '00000000-0000-0000-0000-000000000042',
       title: 'Test',
       content: 'Content',
       url: 'http://example.com',
@@ -136,10 +138,12 @@ describe('SearchComponent', () => {
       collectedAt: '2026-06-01T01:00:00Z',
       status: 'indexed',
       metadata: {},
+      createdAt: '2026-06-01T01:00:00Z',
+      updatedAt: '2026-06-01T01:00:00Z',
     };
     component.viewArticle(article);
 
-    expect(navigateSpy).toHaveBeenCalledWith(['/article', '42']);
+    expect(navigateSpy).toHaveBeenCalledWith(['/article', '00000000-0000-0000-0000-000000000042']);
   });
 
   it('should clear all filters on clearFilters', () => {

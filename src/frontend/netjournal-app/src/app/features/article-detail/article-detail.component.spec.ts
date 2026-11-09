@@ -17,7 +17,7 @@ describe('ArticleDetailComponent', () => {
   let routerNavigateSpy: jasmine.Spy;
 
   const fakeArticle: Article = {
-    id: '42',
+    id: '00000000-0000-0000-0000-000000000042',
     title: 'Detail Article Title',
     content: 'This is the full content of the article.',
     url: 'http://example.com/article',
@@ -26,10 +26,9 @@ describe('ArticleDetailComponent', () => {
     publishedAt: '2026-06-01T00:00:00Z',
     collectedAt: '2026-06-01T01:00:00Z',
     status: 'indexed',
-    metadata: { companies: ['Apple'] },
-    companies: ['Apple'],
-    persons: ['John Doe'],
-    tags: ['tech', 'AI'],
+    metadata: { Companies: ['Apple'], Persons: ['John Doe'], Tags: ['tech', 'AI'] },
+    createdAt: '2026-06-01T01:00:00Z',
+    updatedAt: '2026-06-01T01:00:00Z',
   };
 
   beforeEach(async () => {
@@ -62,18 +61,18 @@ describe('ArticleDetailComponent', () => {
   });
 
   it('should load article on init with valid id', () => {
-    // Simulate route with id=42
+    // Simulate the GUID route used by the Search API.
     (component as any).route = {
-      snapshot: { paramMap: { get: (key: string) => key === 'id' ? '42' : null } },
+      snapshot: { paramMap: { get: (key: string) => key === 'id' ? '00000000-0000-0000-0000-000000000042' : null } },
     } as any;
 
     fixture.detectChanges();
 
-    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/42'));
+    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/00000000-0000-0000-0000-000000000042'));
     expect(req.request.method).toBe('GET');
     req.flush(fakeArticle);
 
-    expect(component.article()!.id).toBe('42');
+    expect(component.article()!.id).toBe('00000000-0000-0000-0000-000000000042');
     expect(component.article()!.title).toBe('Detail Article Title');
     expect(component.isLoading()).toBe(false);
   });
@@ -90,7 +89,7 @@ describe('ArticleDetailComponent', () => {
 
   it('should set loading state while fetching', () => {
     (component as any).route = {
-      snapshot: { paramMap: { get: (key: string) => key === 'id' ? '99' : null } },
+      snapshot: { paramMap: { get: (key: string) => key === 'id' ? '00000000-0000-0000-0000-000000000099' : null } },
     } as any;
 
     fixture.detectChanges();
@@ -98,7 +97,7 @@ describe('ArticleDetailComponent', () => {
     expect(component.isLoading()).toBe(true);
     expect(component.article()).toBeNull();
 
-    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/99'));
+    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/00000000-0000-0000-0000-000000000099'));
     req.flush(fakeArticle);
 
     expect(component.isLoading()).toBe(false);
@@ -106,12 +105,12 @@ describe('ArticleDetailComponent', () => {
 
   it('should redirect to search on fetch error', () => {
     (component as any).route = {
-      snapshot: { paramMap: { get: (key: string) => key === 'id' ? 'bad' : null } },
+      snapshot: { paramMap: { get: (key: string) => key === 'id' ? '00000000-0000-0000-0000-000000000098' : null } },
     } as any;
 
     fixture.detectChanges();
 
-    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/bad'));
+    const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/00000000-0000-0000-0000-000000000098'));
     req.flush({ error: 'Not found' }, { status: 404, statusText: 'Not Found' });
 
     expect(routerNavigateSpy).toHaveBeenCalledWith(['/search']);

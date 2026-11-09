@@ -5,16 +5,24 @@ export interface Article {
   url: string;
   sourceName: string;
   sourceType: string;
-  publishedAt: string;
+  publishedAt: string | null;
   collectedAt: string;
   status: string;
-  metadata: Record<string, unknown>;
-  companies?: string[];
-  persons?: string[];
-  countries?: string[];
-  cities?: string[];
-  events?: string[];
-  tags?: string[];
+  metadata: ArticleMetadata;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** JsonDocument payload returned by the Search API's Article entity. */
+export interface ArticleMetadata {
+  Companies?: string[];
+  Persons?: string[];
+  Countries?: string[];
+  Cities?: string[];
+  Events?: string[];
+  EventDate?: string | null;
+  Tags?: string[];
+  [key: string]: unknown;
 }
 
 export interface SearchResult {

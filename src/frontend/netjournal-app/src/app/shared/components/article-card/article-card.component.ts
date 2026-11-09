@@ -129,6 +129,6 @@ export class ArticleCardComponent {
 
   get tags(): string[] {
     const a = this.article();
-    return [...(a.tags ?? []), ...(a.companies ?? [])].slice(0, 4);
+    return [...(a.metadata.Tags ?? []), ...(a.metadata.Companies ?? [])].slice(0, 4);
   }
 }

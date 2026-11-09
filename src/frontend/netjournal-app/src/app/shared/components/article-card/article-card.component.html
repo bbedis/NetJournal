@@ -24,8 +24,8 @@
 
   <div class="card-footer">
     <span class="card-company">
-      @if (article().companies?.[0]) {
-        {{ article().companies?.[0] ?? '' }}
+      @if (article().metadata.Companies?.[0]) {
+        {{ article().metadata.Companies?.[0] ?? '' }}
       }
     </span>
     <a

@@ -5,7 +5,7 @@ import { Pipe, PipeTransform } from '@angular/core';
   standalone: true
 })
 export class RelativeDatePipe implements PipeTransform {
-  transform(value: string | Date): string {
+  transform(value: string | Date | null | undefined): string {
     if (!value) return '';
 
     const date = typeof value === 'string' ? new Date(value) : value;

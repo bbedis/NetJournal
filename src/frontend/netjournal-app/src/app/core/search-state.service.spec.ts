@@ -89,7 +89,7 @@ describe('SearchStateService', () => {
     it('should store search results', () => {
       const fakeResult: SearchResult = {
         hits: [{
-          id: '1',
+          id: '00000000-0000-0000-0000-000000000001',
           title: 'Test',
           content: 'Content',
           url: 'http://example.com',
@@ -99,6 +99,8 @@ describe('SearchStateService', () => {
           collectedAt: '2026-06-01T01:00:00Z',
           status: 'indexed',
           metadata: {},
+          createdAt: '2026-06-01T01:00:00Z',
+          updatedAt: '2026-06-01T01:00:00Z',
         }],
         total: 1,
         facets: { companies: [], persons: [], countries: [], cities: [], events: [], tags: [] }

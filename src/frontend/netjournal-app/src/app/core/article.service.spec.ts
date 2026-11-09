@@ -33,7 +33,7 @@ describe('ArticleService', () => {
   describe('search()', () => {
     const fakeResult: SearchResult = {
       hits: [{
-        id: '1',
+        id: '00000000-0000-0000-0000-000000000001',
         title: 'Test Article',
         content: 'Content',
         url: 'http://example.com',
@@ -42,14 +42,15 @@ describe('ArticleService', () => {
         publishedAt: '2026-06-01T00:00:00Z',
         collectedAt: '2026-06-01T01:00:00Z',
         status: 'indexed',
-        metadata: {},
-        tags: ['tag1'],
+        createdAt: '2026-06-01T01:00:00Z',
+        updatedAt: '2026-06-01T01:00:00Z',
+        metadata: { Tags: ['tag1'] },
       }],
       total: 1,
       facets: { companies: [], persons: [], countries: [], cities: [], events: [], tags: [] }
     };
 
-    it('should GET articles with query params', () => {
+    it('should POST the search request body', () => {
       const query: ArticleSearchQuery = { query: 'test', page: 1, pageSize: 20 };
 
       service.search(query).subscribe(result => {
@@ -57,39 +58,34 @@ describe('ArticleService', () => {
         expect(result.total).toBe(1);
       });
 
-      const req = httpMock.expectOne((request) => {
-        return request.url.includes('/api/articles') &&
-               request.params.get('query') === 'test' &&
-               request.params.get('page') === '1' &&
-               request.params.get('pageSize') === '20';
-      });
-      expect(req.request.method).toBe('GET');
+      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/search'));
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual(query);
       req.flush(fakeResult);
     });
 
-    it('should include company filter params when provided', () => {
+    it('should include company filters in the search body', () => {
       const query: ArticleSearchQuery = { companies: ['Apple', 'Google'], page: 1, pageSize: 20 };
 
       service.search(query).subscribe();
 
-      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles'));
-      expect(req.request.params.get('companies')).toBe('Apple,Google');
-      expect(req.request.params.get('query')).toBeNull();
+      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/search'));
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual(query);
       req.flush(fakeResult);
     });
 
-    it('should include date filter params when provided', () => {
+    it('should include date filters in the search body', () => {
       const query: ArticleSearchQuery = { fromDate: '2026-01-01', toDate: '2026-06-01', page: 1, pageSize: 20 };
 
       service.search(query).subscribe();
 
-      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles'));
-      expect(req.request.params.get('fromDate')).toBe('2026-01-01');
-      expect(req.request.params.get('toDate')).toBe('2026-06-01');
+      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/search'));
+      expect(req.request.body).toEqual(query);
       req.flush(fakeResult);
     });
 
-    it('should include all facet params when provided', () => {
+    it('should include all facet filters and paging in the search body', () => {
       const query: ArticleSearchQuery = {
         query: 'test',
         companies: ['Apple'],
@@ -104,35 +100,25 @@ describe('ArticleService', () => {
 
       service.search(query).subscribe();
 
-      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles'));
-      expect(req.request.params.get('query')).toBe('test');
-      expect(req.request.params.get('companies')).toBe('Apple');
-      expect(req.request.params.get('persons')).toBe('John');
-      expect(req.request.params.get('countries')).toBe('US');
-      expect(req.request.params.get('cities')).toBe('NYC');
-      expect(req.request.params.get('events')).toBe('Election');
-      expect(req.request.params.get('tags')).toBe('tech');
-      expect(req.request.params.get('page')).toBe('2');
-      expect(req.request.params.get('pageSize')).toBe('10');
+      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/search'));
+      expect(req.request.body).toEqual(query);
       req.flush(fakeResult);
     });
 
-    it('should exclude empty optional params', () => {
+    it('should send the backend paging defaults when no filters are set', () => {
       const query: ArticleSearchQuery = { page: 1, pageSize: 20 };
 
       service.search(query).subscribe();
 
-      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles'));
-      expect(req.request.params.get('query')).toBeNull();
-      expect(req.request.params.get('companies')).toBeNull();
-      expect(req.request.params.get('persons')).toBeNull();
+      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/search'));
+      expect(req.request.body).toEqual({ page: 1, pageSize: 20 });
       req.flush(fakeResult);
     });
   });
 
   describe('getById()', () => {
     const fakeArticle: Article = {
-      id: '42',
+      id: '00000000-0000-0000-0000-000000000042',
       title: 'Detail Article',
       content: 'Full content here',
       url: 'http://example.com/article',
@@ -142,15 +128,18 @@ describe('ArticleService', () => {
       collectedAt: '2026-06-01T01:00:00Z',
       status: 'indexed',
       metadata: {},
+      createdAt: '2026-06-01T01:00:00Z',
+      updatedAt: '2026-06-01T01:00:00Z',
     };
 
     it('should GET single article by id', () => {
-      service.getById('42').subscribe(article => {
-        expect(article.id).toBe('42');
+      const id = '00000000-0000-0000-0000-000000000042';
+      service.getById(id).subscribe(article => {
+        expect(article.id).toBe(id);
         expect(article.title).toBe('Detail Article');
       });
 
-      const req = httpMock.expectOne(r => r.url.endsWith('/api/articles/42'));
+      const req = httpMock.expectOne(r => r.url.endsWith(`/api/articles/${id}`));
       expect(req.request.method).toBe('GET');
       req.flush(fakeArticle);
     });

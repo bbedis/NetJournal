@@ -7,7 +7,7 @@ describe('ArticleCardComponent', () => {
   let fixture: ComponentFixture<ArticleCardComponent>;
 
   const fakeArticle: Article = {
-    id: '1',
+    id: '00000000-0000-0000-0000-000000000001',
     title: 'Test Article Title',
     content: 'This is a test article content for preview purposes.',
     url: 'http://example.com/article',
@@ -16,9 +16,9 @@ describe('ArticleCardComponent', () => {
     publishedAt: '2026-06-01T00:00:00Z',
     collectedAt: '2026-06-01T01:00:00Z',
     status: 'indexed',
-    metadata: {},
-    companies: ['Apple'],
-    tags: ['tech', 'AI'],
+    createdAt: '2026-06-01T01:00:00Z',
+    updatedAt: '2026-06-01T01:00:00Z',
+    metadata: { Companies: ['Apple'], Tags: ['tech', 'AI'] },
   };
 
   beforeEach(async () => {
@@ -57,8 +57,7 @@ describe('ArticleCardComponent', () => {
   it('should limit tags to 4', () => {
     fixture.componentRef.setInput('article', {
       ...fakeArticle,
-      tags: ['a', 'b', 'c', 'd', 'e'],
-      companies: ['f', 'g'],
+      metadata: { Tags: ['a', 'b', 'c', 'd', 'e'], Companies: ['f', 'g'] },
     } as Article);
     fixture.detectChanges();
     expect(component.tags.length).toBeLessThanOrEqual(4);
