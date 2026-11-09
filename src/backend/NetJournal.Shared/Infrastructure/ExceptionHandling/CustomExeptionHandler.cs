@@ -35,9 +35,15 @@ public class CustomExeptionHandler(
             HttpContext = httpContext,
             ProblemDetails = new ProblemDetails
             {
-                Title = exception.GetType().Name,
-                Detail = exception.Message,
-                Type = exception.GetType().Name,
+                Title = statusCode == StatusCodes.Status500InternalServerError
+                    ? "Internal Server Error"
+                    : exception.GetType().Name,
+                Detail = statusCode == StatusCodes.Status500InternalServerError
+                    ? "An unexpected error occurred. Please contact support."
+                    : exception.Message,
+                Type = statusCode == StatusCodes.Status500InternalServerError
+                    ? "about:blank"
+                    : exception.GetType().Name,
                 Status = statusCode,
                 Instance = httpContext.Request.Path
             },

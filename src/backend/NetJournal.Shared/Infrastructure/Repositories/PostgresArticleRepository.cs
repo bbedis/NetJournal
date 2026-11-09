@@ -127,6 +127,25 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         return row is null ? null : MapFrom(row);
     }
 
+    public async Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, CancellationToken ct = default)
+    {
+        if (limit <= 0)
+            return Array.Empty<Article>();
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        // Parameterized + idx_status; newest first so the export captures the freshest backlog.
+        const string sql = @"SELECT * FROM articles
+                              WHERE status = @Status
+                              ORDER BY updated_at DESC
+                              LIMIT @Limit";
+        var rows = await conn.QueryAsync<ArticleRow>(sql, new { Status = status, Limit = limit })
+            .ConfigureAwait(false);
+
+        return rows.Select(MapFrom).ToList();
+    }
+
     public async Task UpdateAsync(Article article, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(article);

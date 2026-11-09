@@ -19,21 +19,32 @@ try
 {
     var builder = Host.CreateApplicationBuilder(args);
     builder.Services.AddSerilog();
-    builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
-
+    var postgresConnStr = builder.Configuration.GetConnectionString("Postgres");
+    if (string.IsNullOrWhiteSpace(postgresConnStr))
+        postgresConnStr = builder.Environment.IsDevelopment()
+            ? "Host=localhost;Port=5432;Database=netjournal;Username=postgres;Password=postgres"
+            : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured");
     builder.Services.AddSingleton<IArticleRepository, PostgresArticleRepository>(
-        sp => new PostgresArticleRepository(
-            sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres") ?? throw new InvalidOperationException("Postgres connection string not configured")));
+        _ => new PostgresArticleRepository(postgresConnStr));
 
-    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
-        ?? (builder.Environment.IsDevelopment()
+    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
+        rabbitMqConnStr = builder.Environment.IsDevelopment()
             ? "amqp://guest:guest@localhost:5672/"
-            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured"));
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
+    // Readiness gate: the worker publishes a BusReadyProbe and waits until the
+    // BusReadyConsumer round-trips it through RabbitMQ, proving the publish path is
+    // live before the first collection cycle (so the first batch's ArticleCollected
+    // messages are not lost in the startup connect window).
+    builder.Services.AddSingleton<NetJournal.Collector.Application.Messaging.IBusReadyGate,
+        NetJournal.Collector.Application.Messaging.BusReadyGate>();
     builder.Services.AddMassTransit(x =>
     {
+        x.AddConsumer<NetJournal.Collector.Infrastructure.Messaging.BusReadyConsumer>();
         x.UsingRabbitMq((context, cfg) =>
         {
             cfg.Host(rabbitMqConnStr);
+            cfg.ConfigureEndpoints(context);
         });
     });
 
@@ -57,6 +68,7 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Host terminated unexpectedly");
+    Environment.ExitCode = 1;
 }
 finally
 {

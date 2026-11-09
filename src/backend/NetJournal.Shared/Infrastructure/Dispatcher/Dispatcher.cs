@@ -27,7 +27,7 @@ public interface IDispatcher
     Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default);
 }
 
-public class Dispatcher(IServiceProvider provider) : IDispatcher
+public class Dispatcher(IServiceScopeFactory scopeFactory) : IDispatcher
 {
     private delegate Task<TResult> HandlerExecutor<TResult>(
         object request, 
@@ -37,24 +37,26 @@ public class Dispatcher(IServiceProvider provider) : IDispatcher
     private static readonly ConcurrentDictionary<Type, object> _commandExecutors = new();
     private static readonly ConcurrentDictionary<Type, object> _queryExecutors = new();
 
-    public Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default)
+    public async Task<TResult> SendAsync<TResult>(ICommand<TResult> command, CancellationToken ct = default)
     {
         var commandType = command.GetType();
         var executor = (HandlerExecutor<TResult>)_commandExecutors.GetOrAdd(
             commandType,
             t => CreateCommandExecutor<TResult>(t));
 
-        return executor(command, provider, ct);
+        using var scope = scopeFactory.CreateScope();
+        return await executor(command, scope.ServiceProvider, ct);
     }
 
-    public Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default)
+    public async Task<TResult> QueryAsync<TResult>(IQuery<TResult> query, CancellationToken ct = default)
     {
         var queryType = query.GetType();
         var executor = (HandlerExecutor<TResult>)_queryExecutors.GetOrAdd(
             queryType,
             t => CreateQueryExecutor<TResult>(t));
 
-        return executor(query, provider, ct);
+        using var scope = scopeFactory.CreateScope();
+        return await executor(query, scope.ServiceProvider, ct);
     }
 
     private static object CreateCommandExecutor<TResult>(Type commandType)

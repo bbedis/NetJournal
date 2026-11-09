@@ -9,14 +9,15 @@ namespace NetJournal.Collector.Infrastructure.Sources;
 
 public sealed class RssReader(string url, string? sourceName, SourceConfig sourceConfig) : ISourceReader
 {
+    private const int MaxFeedBytes = 5 * 1024 * 1024;
+    private readonly ResiliencePipeline _pipeline = RateLimiterFactory.Create(sourceConfig);
     private static readonly HttpClient s_httpClient = new();
 
     static RssReader()
     {
         s_httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("NetJournal-Collector/1.0");
+        s_httpClient.Timeout = TimeSpan.FromSeconds(30);
     }
-
-    private readonly ResiliencePipeline _pipeline = RateLimiterFactory.Create(sourceConfig);
 
     public string SourceType => "rss";
 
@@ -24,29 +25,35 @@ public sealed class RssReader(string url, string? sourceName, SourceConfig sourc
     {
         DtdProcessing = DtdProcessing.Prohibit,
         XmlResolver = null,
-        MaxCharactersFromEntities = 1024
+        MaxCharactersFromEntities = 1024,
+        MaxCharactersInDocument = MaxFeedBytes
     };
 
     public async Task<IEnumerable<Article>> FetchAsync(int maxItems, CancellationToken ct = default)
     {
-        var xml = await _pipeline.ExecuteAsync(async token =>
-            await s_httpClient.GetStringAsync(url, token), ct);
+        byte[] contentBytes = await _pipeline.ExecuteAsync(async token =>
+        {
+            return await s_httpClient.GetByteArrayAsync(url, token);
+        }, ct);
 
-        using var stringReader = new System.IO.StringReader(xml);
-        using var reader = XmlReader.Create(stringReader, s_xmlSettings);
+        if (contentBytes.Length > MaxFeedBytes)
+            throw new InvalidDataException($"RSS feed exceeds the {MaxFeedBytes} byte limit.");
+
+        using var stream = new MemoryStream(contentBytes);
+        using var reader = XmlReader.Create(stream, s_xmlSettings);
         var feed = SyndicationFeed.Load(reader);
 
         return feed.Items
             .Take(maxItems)
             .Select(item =>
             {
-                var content = (item.Content as TextSyndicationContent)?.Text
+                var articleContent = (item.Content as TextSyndicationContent)?.Text
                     ?? item.Summary?.Text
                     ?? "";
 
                 return Article.New(
                     title: item.Title?.Text ?? "",
-                    content: content,
+                    content: articleContent,
                     url: item.Id ?? item.Links.FirstOrDefault()?.Uri?.ToString() ?? "",
                     sourceName: sourceName ?? new Uri(url).Host,
                     sourceType: "rss",

@@ -5,7 +5,9 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using OpenAI;
 using OpenAI.Chat;
+using NetJournal.Annotator.Application;
 using NetJournal.Shared.Domain.Entities;
+using Serilog;
 
 namespace NetJournal.Annotator.Infrastructure.LLM;
 
@@ -15,11 +17,16 @@ public class LlmClient : ILlmClient
 
     public LlmClient(IConfiguration config)
     {
-        var endpoint = config["Llm:Endpoint"] ?? "http://localhost:11434/v1";
-        var model = config["Llm:Model"] ?? "gpt-oss:20b";
+        // Defaults point at a local LM Studio (OpenAI-compatible, :1234/v1, gpt-oss-20b).
+        // Every deploy overrides these via Llm:Endpoint / Llm:Model / Llm:ApiKey
+        // (env vars / netjournal-secrets). Keep the model name in sync with the e2e
+        // compose default (gpt-oss-20b) so local runs and E2E-full agree.
+        var endpoint = config["Llm:Endpoint"] ?? "http://localhost:1234/v1";
+        var model = config["Llm:Model"] ?? "gpt-oss-20b";
+        var apiKey = config["Llm:ApiKey"] ?? "none";
 
         var options = new OpenAIClientOptions { Endpoint = new Uri(endpoint) };
-        var openAiClient = new OpenAIClient(new ApiKeyCredential("dummy-key"), options);
+        var openAiClient = new OpenAIClient(new ApiKeyCredential(apiKey), options);
         _chatClient = openAiClient.GetChatClient(model);
     }
 
@@ -95,8 +102,10 @@ public class LlmClient : ILlmClient
         var options = new ChatCompletionOptions
         {
             Temperature = 0f,
-            MaxOutputTokenCount = 1500, // Expanded token count for rich JSON output
-            ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat()
+            MaxOutputTokenCount = 1500 // Expanded token count for rich JSON output.
+            // Text mode: the gpt-oss-20b backend rejects response_format "json_object"
+            // (only "json_schema"/"text" are accepted), so the JSON shape is enforced by
+            // the system prompt, not by the API response_format field.
         };
 
         var response = await _chatClient.CompleteChatAsync(messages, options, ct);
@@ -105,19 +114,25 @@ public class LlmClient : ILlmClient
             return EntityMetadata.Empty;
 
         var rawJson = response.Value.Content[0].Text;
-        Console.WriteLine($"[DEBUG] Raw JSON: {rawJson}");
 
         if (string.IsNullOrWhiteSpace(rawJson))
             return EntityMetadata.Empty;
 
+        // Text mode: the model may wrap the JSON in markdown fences or surround it with
+        // prose. Isolate the first balanced top-level object so a wrapped-but-valid
+        // payload still parses (the API can't guarantee the shape in text mode).
+        var json = ExtractJsonObject(rawJson) ?? rawJson;
+
         RichMetadata? rich;
         try
         {
-            rich = JsonSerializer.Deserialize(rawJson, LlmJsonContext.Default.RichMetadata);
+            rich = JsonSerializer.Deserialize(json, LlmJsonContext.Default.RichMetadata);
         }
         catch (JsonException ex)
         {
-            Console.WriteLine($"[WARN] LLM returned invalid or malformed JSON, falling back to empty metadata: {ex.Message}");
+            // Structured via Serilog so a malformed-LLM-output fallback is visible +
+            // alertable (was Console.WriteLine, invisible in the structured pipeline).
+            Log.Warning("LLM returned invalid or malformed JSON, falling back to empty metadata: {Error}", ex.Message);
             return EntityMetadata.Empty;
         }
 
@@ -190,6 +205,19 @@ public class LlmClient : ILlmClient
             eventDate: eventDate,
             tags: tags
         );
+    }
+
+    // Pulls the first balanced top-level JSON object out of free-form model output.
+    // Text mode has no response_format contract, so a valid payload may arrive wrapped
+    // in ```json fences or padded with prose. Returning null lets the caller fall back
+    // to the raw text (which then fails to parse -> empty metadata, logged as a warning).
+    private static string? ExtractJsonObject(string raw)
+    {
+        var start = raw.IndexOf('{');
+        var end = raw.LastIndexOf('}');
+        if (start < 0 || end < 0 || end <= start)
+            return null;
+        return raw.Substring(start, end - start + 1);
     }
 
     // Temporary records matching the user's rich JSON schema format

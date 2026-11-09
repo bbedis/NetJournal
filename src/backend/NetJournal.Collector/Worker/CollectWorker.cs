@@ -1,20 +1,34 @@
+using MassTransit;
 using NetJournal.Collector.Application.Commands;
+using NetJournal.Collector.Application.Messaging;
 using NetJournal.Shared;
 
 namespace NetJournal.Collector.Worker;
 
 public class CollectWorker(
     ICommandHandler<CollectArticlesCommand, CollectResult> handler,
+    IPublishEndpoint publish,
+    IBusReadyGate busReady,
     IConfiguration config,
     ILogger<CollectWorker> logger)
     : BackgroundService
 {
+    // Bound the readiness wait so a slow broker can never hang the worker forever;
+    // on timeout we proceed (fail-open) and log, rather than stall the pipeline.
+    private static readonly TimeSpan BusReadyTimeout = TimeSpan.FromSeconds(60);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        var interval = config.GetValue<int>("Collector:PollingIntervalHours", 6);
+        var intervalHours = config.GetValue<int>("Collector:PollingIntervalHours", 6);
+        var intervalMinutes = config.GetValue<int>("Collector:PollingIntervalMinutes", 0);
         var maxArticles = config.GetValue<int>("Collector:MaxArticlesPerCycle", 2000);
+        var interval = ResolveInterval(intervalMinutes, intervalHours);
 
-        logger.LogInformation("Collector worker started. Interval: {Interval}h, MaxArticles: {Max}", interval, maxArticles);
+        logger.LogInformation(
+            "Collector worker started. Interval: {IntervalMinutes} min, MaxArticles: {Max}",
+            interval.TotalMinutes, maxArticles);
+
+        await WaitForBusReady(ct);
 
         while (!ct.IsCancellationRequested)
         {
@@ -30,9 +44,48 @@ public class CollectWorker(
                 logger.LogError(ex, "Error during article collection");
             }
 
-            await Task.Delay(TimeSpan.FromHours(interval), ct);
+            await Task.Delay(interval, ct);
         }
 
         logger.LogInformation("Collector worker stopping");
+    }
+
+    // Inter-cycle delay resolution. PollingIntervalMinutes takes precedence over the
+    // legacy PollingIntervalHours so a sub-hour cadence (the 10-minute E2E schedule)
+    // can be expressed exactly: a fractional hour would not survive GetValue<int>
+    // ("0.16" → 0) and turn the loop into a no-delay hot spin. When minutes is unset
+    // (0) the hours value is used, so production (6h) is unchanged.
+    internal static TimeSpan ResolveInterval(int pollingIntervalMinutes, int pollingIntervalHours)
+        => pollingIntervalMinutes > 0
+            ? TimeSpan.FromMinutes(pollingIntervalMinutes)
+            : TimeSpan.FromHours(pollingIntervalHours);
+
+    // Poll-pub a probe until the consumer round-trips it (gate flips ready), so the first
+    // real collection publishes into a live broker instead of a not-yet-connected one.
+    // A dropped probe during the connect window is harmless: we re-pub each tick, and the
+    // gate fires the moment the broker accepts. Bounded by BusReadyTimeout (fail-open).
+    private async Task WaitForBusReady(CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.Add(BusReadyTimeout);
+        while (!busReady.IsReady && DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                await publish.Publish(new BusReadyProbe(), ct);
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "BusReadyProbe publish failed; broker not ready yet");
+            }
+
+            await Task.Delay(250, ct);
+        }
+
+        if (busReady.IsReady)
+            logger.LogInformation("Bus readiness confirmed — starting first collection cycle");
+        else
+            logger.LogWarning(
+                "Bus readiness gate timed out after {Seconds}s — proceeding, early publishes may be lost",
+                BusReadyTimeout.TotalSeconds);
     }
 }

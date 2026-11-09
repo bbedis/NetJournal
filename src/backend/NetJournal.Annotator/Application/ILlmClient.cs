@@ -1,6 +1,6 @@
 using NetJournal.Shared.Domain.Entities;
 
-namespace NetJournal.Annotator.Infrastructure.LLM;
+namespace NetJournal.Annotator.Application;
 
 public interface ILlmClient
 {

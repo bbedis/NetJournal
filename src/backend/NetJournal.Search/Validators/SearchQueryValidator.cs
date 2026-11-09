@@ -28,6 +28,12 @@ public class SearchQueryValidator : AbstractValidator<ArticleSearchQuery>
         RuleForEach(x => x.Cities).MaximumLength(100);
         RuleForEach(x => x.Events).MaximumLength(100);
         RuleForEach(x => x.Tags).MaximumLength(100);
+        RuleFor(x => x.Companies).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Persons).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Countries).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
     }
 }
 
@@ -56,6 +62,12 @@ public class GetAllArticlesQueryValidator : AbstractValidator<GetAllArticlesQuer
         RuleForEach(x => x.Cities).MaximumLength(100);
         RuleForEach(x => x.Events).MaximumLength(100);
         RuleForEach(x => x.Tags).MaximumLength(100);
+        RuleFor(x => x.Companies).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Persons).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Countries).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
     }
 }
 
@@ -84,6 +96,12 @@ public class ArticleSearchRequestValidator : AbstractValidator<ArticleSearchRequ
         RuleForEach(x => x.Cities).MaximumLength(100);
         RuleForEach(x => x.Events).MaximumLength(100);
         RuleForEach(x => x.Tags).MaximumLength(100);
+        RuleFor(x => x.Companies).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Persons).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Countries).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
     }
 }
 
@@ -112,5 +130,16 @@ public class GetArticlesRequestValidator : AbstractValidator<GetArticlesRequest>
         RuleForEach(x => x.Cities).MaximumLength(100);
         RuleForEach(x => x.Events).MaximumLength(100);
         RuleForEach(x => x.Tags).MaximumLength(100);
+        RuleFor(x => x.Companies).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Persons).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Countries).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
+        RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
     }
+}
+
+internal static class SearchValidationLimits
+{
+    public static bool HaveAtMost50Values(string[]? values) => values is null || values.Length <= 50;
 }

@@ -2,7 +2,6 @@ using MassTransit;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Annotator.Infrastructure.Messaging;
-using NetJournal.Annotator.Infrastructure.Repositories;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
@@ -10,47 +9,60 @@ using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
+    .WriteTo.Console()
     .ReadFrom.Configuration(new ConfigurationBuilder()
         .AddJsonFile("appsettings.json")
+        .AddEnvironmentVariables()
         .Build())
     .CreateLogger();
-
-Dapper.SqlMapper.AddTypeHandler(new NetJournal.Annotator.Infrastructure.Repositories.JsonbTypeHandler<NetJournal.Shared.Domain.Entities.EntityMetadata>());
 
 try
 {
     var builder = Host.CreateApplicationBuilder(args);
     builder.Services.AddSerilog();
-    builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
 
-    // Postgres
-    builder.Services.AddSingleton<AnnotatorPostgresRepository>(
-        sp => new AnnotatorPostgresRepository(
-            sp.GetRequiredService<IConfiguration>().GetConnectionString("Postgres")
-            ?? throw new InvalidOperationException("Postgres connection string not configured")));
-    builder.Services.AddSingleton<IArticleRepository>(sp => sp.GetRequiredService<AnnotatorPostgresRepository>());
+    // Postgres via Shared repository wrapper
+    var postgresConnStr = builder.Configuration.GetConnectionString("Postgres");
+    if (string.IsNullOrWhiteSpace(postgresConnStr))
+        postgresConnStr = builder.Environment.IsDevelopment()
+            ? "Host=localhost;Port=5432;Database=netjournal;Username=postgres;Password=postgres"
+            : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured");
+    builder.Services.AddSingleton<IArticleRepository>(
+        _ => new PostgresArticleRepository(postgresConnStr));
 
     // LLM Client
     builder.Services.AddSingleton<ILlmClient, LlmClient>();
 
     // MassTransit RabbitMQ
-    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
-        ?? (builder.Environment.IsDevelopment()
+    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
+        rabbitMqConnStr = builder.Environment.IsDevelopment()
             ? "amqp://guest:guest@localhost:5672/"
-            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured"));
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
     builder.Services.AddMassTransit(x =>
     {
         x.AddConsumer<AnnotateConsumer>();
         x.UsingRabbitMq((context, cfg) =>
         {
             cfg.Host(rabbitMqConnStr);
-            cfg.ConfigureEndpoints(context);
+            // Serialize LLM calls: a single local 20B model cannot serve parallel
+            // full-article generations — concurrent calls starve past the ~100s
+            // per-call timeout, every extraction degrades to empty metadata, and the
+            // e2e "Business" facet gate fails. One at a time each finishes in seconds.
+            // MassTransit 8.3.6 exposes this as IConsumerConfigurator.ConcurrentMessageLimit
+            // (there is no SetConsumerConcurrency in this version); 1 = strictly sequential.
+            cfg.ReceiveEndpoint("annotator", e =>
+                e.ConfigureConsumer<AnnotateConsumer>(context, c =>
+                {
+                    c.ConcurrentMessageLimit = 1;
+                }));
         });
     });
 
     // CQRS
     builder.Services.AddCQRS(typeof(Program).Assembly);
 
+    builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();
 
     var host = builder.Build();
@@ -59,6 +71,7 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Host terminated unexpectedly");
+    Environment.ExitCode = 1;
 }
 finally
 {

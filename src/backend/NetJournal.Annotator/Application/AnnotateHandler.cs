@@ -1,11 +1,10 @@
 using MassTransit;
-using NetJournal.Annotator.Infrastructure.LLM;
-using NetJournal.Annotator.Infrastructure.Repositories;
 using NetJournal.Shared;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure;
 using NetJournal.Shared.Infrastructure.Repositories;
+using Serilog;
 
 namespace NetJournal.Annotator.Application;
 
@@ -20,9 +19,23 @@ public class AnnotateHandler(
         var article = await repo.GetByIdAsync(cmd.ArticleId, ct)
             ?? throw new NotFoundException($"Article {cmd.ArticleId} not found");
 
-        var metadata = await llm.ExtractAsync(article.Content, ct);
+        EntityMetadata metadata;
+        try
+        {
+            metadata = await llm.ExtractAsync(article.Content, ct);
+        }
+        catch (Exception ex)
+        {
+            // LLM endpoint unreachable / misconfigured / timed out: do NOT block
+            // indexing. Log loudly and fall back to empty metadata so the article is
+            // still marked annotated and indexed downstream (decouples enrichment from
+            // pipeline liveness — e.g. when the external endpoint is down in E2E).
+            // Structured via Serilog so it is visible + alertable (was Console.WriteLine).
+            Log.Warning("LLM extraction failed for article {ArticleId}, falling back to empty metadata: {Error}", cmd.ArticleId, ex.Message);
+            metadata = EntityMetadata.Empty;
+        }
 
-        article = article with { Status = "annotated", Metadata = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(metadata, LlmJsonContext.Default.EntityMetadata))! };
+        article = article with { Status = "annotated", Metadata = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(metadata))! };
         await repo.UpdateAsync(article, ct);
 
         await publishEndpoint.Publish(

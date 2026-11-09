@@ -13,8 +13,8 @@ public static class DependencyInjection
         services.AddSingleton<IDispatcher, Dispatcher>();
 
         // Register generic behaviors in order of execution
-        services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
-        services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
+        services.AddScoped(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
+        services.AddScoped(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
 
         // Scan assembly for command and query handlers
         var types = assembly.GetTypes()
@@ -29,7 +29,7 @@ public static class DependencyInjection
 
                 foreach (var @interface in interfaces)
                 {
-                    services.AddSingleton(@interface, type);
+                    services.AddScoped(@interface, type);
                 }
             }
 

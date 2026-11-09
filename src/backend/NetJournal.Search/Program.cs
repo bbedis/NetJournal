@@ -14,8 +14,10 @@ using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
+    .WriteTo.Console()
     .ReadFrom.Configuration(new ConfigurationBuilder()
         .AddJsonFile("appsettings.json")
+        .AddEnvironmentVariables()
         .Build())
     .CreateLogger();
 
@@ -24,13 +26,18 @@ try
     var builder = WebApplication.CreateBuilder(args);
     builder.Host.UseSerilog();
     builder.Services.AddSerilog();
-    builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
+
+    // Never start a production API without its server-side authentication key.
+    var apiKey = builder.Configuration["Authentication:ApiKey"];
+    if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(apiKey))
+        throw new InvalidOperationException("Authentication:ApiKey must be configured outside Development.");
 
     // OpenSearch — IOptions pattern
-    var osUrl = builder.Configuration.GetConnectionString("OpenSearch")
-        ?? (builder.Environment.IsDevelopment()
+    var osUrl = builder.Configuration.GetConnectionString("OpenSearch");
+    if (string.IsNullOrWhiteSpace(osUrl))
+        osUrl = builder.Environment.IsDevelopment()
             ? "http://localhost:9200"
-            : throw new InvalidOperationException("ConnectionStrings:OpenSearch is not configured"));
+            : throw new InvalidOperationException("ConnectionStrings:OpenSearch is not configured");
     var osIndexName = builder.Configuration["OpenSearch:IndexName"] ?? "netjournal-articles";
     builder.Services.Configure<SearchOptions>(opt => opt.IndexName = osIndexName);
     builder.Services.AddSingleton<ISearchRepository>(sp =>
@@ -39,18 +46,20 @@ try
             osUrl));
 
     // Postgres
-    var postgresConnStr = builder.Configuration.GetConnectionString("Postgres")
-        ?? (builder.Environment.IsDevelopment()
+    var postgresConnStr = builder.Configuration.GetConnectionString("Postgres");
+    if (string.IsNullOrWhiteSpace(postgresConnStr))
+        postgresConnStr = builder.Environment.IsDevelopment()
             ? "Host=localhost;Database=netjournal;Username=netjournal;Password=netjournal"
-            : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured"));
+            : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured");
     builder.Services.AddSingleton<IArticleRepository>(sp =>
         new PostgresArticleRepository(postgresConnStr));
 
     // MassTransit RabbitMQ
-    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ")
-        ?? (builder.Environment.IsDevelopment()
+    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
+        rabbitMqConnStr = builder.Environment.IsDevelopment()
             ? "amqp://guest:guest@localhost:5672/"
-            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured"));
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
     builder.Services.AddMassTransit(x =>
     {
         x.AddConsumer<IndexerConsumer>();
@@ -80,8 +89,23 @@ try
     // Validation
     builder.Services.AddValidatorsFromAssembly(typeof(SearchQueryValidator).Assembly);
 
-    // Exception handler
+    // Exception handler. AddProblemDetails registers IProblemDetailsService, which
+    // CustomExeptionHandler's constructor depends on; without it the host fails to
+    // build the DI container at startup (see the silent ExitCode=1 crash it caused).
+    builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();
+
+    // Backs the dev-only Swagger middleware/UI below (app.UseSwagger/UseSwaggerUI).
+    // Without AddSwaggerGen the ISwaggerProvider is unregistered and the middleware
+    // throws 500 on every request, including the /api/* routes the frontend proxies.
+    //
+    // Minimal APIs never register IApiExplorer / IApiDescriptionProvider, which
+    // Swashbuckle's SwaggerGenerator constructor requires; without it builder.Build()
+    // throws "No constructor for type 'SwaggerGenerator' can be instantiated" and the
+    // host dies at startup. AddControllers() registers them (MVC infra only — no
+    // controllers or endpoints are added, so the minimal-API surface is unchanged).
+    builder.Services.AddControllers();
+    builder.Services.AddSwaggerGen();
 
     var app = builder.Build();
 
@@ -97,6 +121,33 @@ try
 
     app.UseHttpsRedirection();
 
+    // Require a server-side API key in production. Development may run locally
+    // without it, but still enforces it when one is explicitly configured.
+    if (!string.IsNullOrWhiteSpace(apiKey))
+    {
+        app.Use(async (context, next) =>
+        {
+            if (!context.Request.Path.StartsWithSegments("/api"))
+            {
+                await next();
+                return;
+            }
+
+            var suppliedKeys = context.Request.Headers["X-API-Key"];
+            var suppliedKey = suppliedKeys.Count == 1 ? suppliedKeys[0] : null;
+            var valid = suppliedKey is not null &&
+                System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(suppliedKey),
+                    System.Text.Encoding.UTF8.GetBytes(apiKey));
+            if (!valid)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsync("Unauthorized.");
+                return;
+            }
+            await next();
+        });
+    }
     // Domain endpoint
     app.MapGet("/", () => "NetJournal Search API v1 - Running");
 
@@ -143,6 +194,7 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Host terminated unexpectedly");
+    Environment.ExitCode = 1;
 }
 finally
 {
