@@ -11,14 +11,31 @@ namespace NetJournal.Annotator.Integration.Tests;
 
 public class LlmClientRealIntegrationTests
 {
+    /// <summary>
+    /// The LLM contract (LlmClient system prompt) asks for ISO 3166-1 alpha-2 country codes
+    /// ("US", "FR", "CN"…), but a given model may return full names instead. Accept EITHER the
+    /// code OR the name so the assertion tracks the contract and stays robust across models.
+    /// </summary>
+    private static bool CountryMatches(string country, params string[] aliases)
+    {
+        foreach (var alias in aliases)
+            if (country.Contains(alias, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
     [Fact]
     public async Task ExtractAsync_ShouldCallRealLlm_AndExtractCorrectEntities()
     {
         // Arrange
         var inMemorySettings = new Dictionary<string, string?>
         {
-            {"Llm:Endpoint", "http://localhost:11434/v1"},
-            {"Llm:Model", "llama3-fast:latest"}
+            // Default model is gpt-oss-20b served by local LM Studio (:1234/v1), which is
+            // what the Annotator + e2e-full use. The old llama3-fast:latest @ :11434 (Ollama)
+            // does not exist on this host, so every call threw and was swallowed below.
+            {"Llm:Endpoint", "http://localhost:1234/v1"},
+            {"Llm:Model", "gpt-oss-20b"},
+            {"Llm:ApiKey", "none"}
         };
 
         IConfiguration configuration = new ConfigurationBuilder()
@@ -37,13 +54,16 @@ public class LlmClientRealIntegrationTests
             // Assert
             result.Should().NotBeNull();
             result.Companies.Should().Contain(c => c.Contains("Google", StringComparison.OrdinalIgnoreCase));
-            result.Countries.Should().Contain(c => c.Contains("USA", StringComparison.OrdinalIgnoreCase) || c.Contains("United States", StringComparison.OrdinalIgnoreCase));
+            result.Countries.Should().Contain(c => CountryMatches(c, "US", "USA", "United States"));
             result.Cities.Should().Contain(c => c.Contains("Mountain View", StringComparison.OrdinalIgnoreCase));
             result.EventDate.Should().Be("2026-06-10");
         }
-        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+        // Skip ONLY on genuine transport/LLM-unreachable errors. Assertion failures
+        // (FluentAssertions) are NOT a XunitException, so they used to be swallowed here —
+        // masking empty metadata. Exclude them so empty metadata fails the test loudly.
+        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException && ex is not FluentAssertions.Execution.AssertionFailedException)
         {
-            Console.WriteLine($"Skipping real LLM test: local Ollama request failed. Error: {ex.Message}");
+            Console.WriteLine($"Skipping real LLM test: local LLM (gpt-oss-20b @ :1234) request failed. Error: {ex.Message}");
         }
     }
 
@@ -53,8 +73,12 @@ public class LlmClientRealIntegrationTests
         // Arrange
         var inMemorySettings = new Dictionary<string, string?>
         {
-            {"Llm:Endpoint", "http://localhost:11434/v1"},
-            {"Llm:Model", "llama3-fast:latest"}
+            // Default model is gpt-oss-20b served by local LM Studio (:1234/v1), which is
+            // what the Annotator + e2e-full use. The old llama3-fast:latest @ :11434 (Ollama)
+            // does not exist on this host, so every call threw and was swallowed below.
+            {"Llm:Endpoint", "http://localhost:1234/v1"},
+            {"Llm:Model", "gpt-oss-20b"},
+            {"Llm:ApiKey", "none"}
         };
 
         IConfiguration configuration = new ConfigurationBuilder()
@@ -141,12 +165,15 @@ Dans notre scénario central (une normalisation graduelle de la situation au Moy
 
             // Assert
             result.Should().NotBeNull();
-            result.Countries.Should().Contain(c => c.Contains("Chine", StringComparison.OrdinalIgnoreCase) || c.Contains("China", StringComparison.OrdinalIgnoreCase));
-            result.Countries.Should().Contain(c => c.Contains("Japon", StringComparison.OrdinalIgnoreCase) || c.Contains("Japan", StringComparison.OrdinalIgnoreCase));
+            result.Countries.Should().Contain(c => CountryMatches(c, "CN", "Chine", "China"));
+            result.Countries.Should().Contain(c => CountryMatches(c, "JP", "Japon", "Japan"));
         }
-        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+        // Skip ONLY on genuine transport/LLM-unreachable errors. Assertion failures
+        // (FluentAssertions) are NOT a XunitException, so they used to be swallowed here —
+        // masking empty metadata. Exclude them so empty metadata fails the test loudly.
+        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException && ex is not FluentAssertions.Execution.AssertionFailedException)
         {
-            Console.WriteLine($"Skipping real LLM test: local Ollama request failed. Error: {ex.Message}");
+            Console.WriteLine($"Skipping real LLM test: local LLM (gpt-oss-20b @ :1234) request failed. Error: {ex.Message}");
         }
     }
 
@@ -156,8 +183,12 @@ Dans notre scénario central (une normalisation graduelle de la situation au Moy
         // Arrange
         var inMemorySettings = new Dictionary<string, string?>
         {
-            {"Llm:Endpoint", "http://localhost:11434/v1"},
-            {"Llm:Model", "llama3-fast:latest"}
+            // Default model is gpt-oss-20b served by local LM Studio (:1234/v1), which is
+            // what the Annotator + e2e-full use. The old llama3-fast:latest @ :11434 (Ollama)
+            // does not exist on this host, so every call threw and was swallowed below.
+            {"Llm:Endpoint", "http://localhost:1234/v1"},
+            {"Llm:Model", "gpt-oss-20b"},
+            {"Llm:ApiKey", "none"}
         };
 
         IConfiguration configuration = new ConfigurationBuilder()
@@ -215,11 +246,14 @@ celine.choulet@bnpparibas.com
 
             // Assert
             result.Should().NotBeNull();
-            result.Countries.Should().Contain(c => c.Contains("ÉTATS-UNIS", StringComparison.OrdinalIgnoreCase) || c.Contains("ÉTATS-UNIS", StringComparison.OrdinalIgnoreCase));
+            result.Countries.Should().Contain(c => CountryMatches(c, "US", "USA", "United States", "ÉTATS-UNIS"));
         }
-        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+        // Skip ONLY on genuine transport/LLM-unreachable errors. Assertion failures
+        // (FluentAssertions) are NOT a XunitException, so they used to be swallowed here —
+        // masking empty metadata. Exclude them so empty metadata fails the test loudly.
+        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException && ex is not FluentAssertions.Execution.AssertionFailedException)
         {
-            Console.WriteLine($"Skipping real LLM test: local Ollama request failed. Error: {ex.Message}");
+            Console.WriteLine($"Skipping real LLM test: local LLM (gpt-oss-20b @ :1234) request failed. Error: {ex.Message}");
         }
     }
 }

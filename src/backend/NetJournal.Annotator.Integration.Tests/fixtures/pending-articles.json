@@ -1,0 +1,62 @@
+[
+  {
+    "Id": "a0000000-0000-0000-0000-000000000001",
+    "Title": "ACME Corp announced a major expansion in Paris, France on 2026-01-15",
+    "Content": "ACME Corp announced on 2026-01-15 a major expansion in Paris, France, opening a new European headquarters in the city and creating several hundred jobs in the technology and business sectors.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000002",
+    "Title": "On 2026-06-10 Google LLC announced a major AI upgrade at Mountain View",
+    "Content": "On 2026-06-10, Google LLC announced a major AI upgrade at its headquarters in Mountain View, California, USA. The company presented a new model intended to accelerate productivity across its cloud and search businesses.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000003",
+    "Title": "BNP Paribas Nowcasts and economic forecasts",
+    "Content": "Weekly tracking of several forecasts: growth and inflation (USA, Japan, UK, euro zone, China), exchange rates, interest rates. The Chinese economic growth accelerated. The Bank of Japan began a cycle of reducing the accommodative character of its monetary policy.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000004",
+    "Title": "Apple unveils new chip at Cupertino 2026",
+    "Content": "Apple Inc unveiled a new chip at its campus in Cupertino, California, USA, promising faster performance for its phones and laptops.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000005",
+    "Title": "The European Central Bank cuts interest rates",
+    "Content": "The European Central Bank in Frankfurt, Germany cut interest rates on Monday, signalling a slowdown in euro-zone inflation.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000006",
+    "Title": "Toyota launches electric vehicle in Tokyo",
+    "Content": "Toyota Motor Corporation launched a new electric vehicle in Tokyo, Japan, aiming to expand its electric vehicle lineup.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000007",
+    "Title": "Microsoft expands cloud data center in Seattle",
+    "Content": "Microsoft Corporation expanded its cloud data center in Seattle, Washington, USA, adding capacity for its Azure services.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000008",
+    "Title": "Nvidia reports record quarterly revenue",
+    "Content": "Nvidia Corporation reported a record quarterly revenue driven by strong demand for its graphics processing units.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000009",
+    "Title": "The Bank of Japan holds rates steady",
+    "Content": "The Bank of Japan in Tokyo held its interest rates steady, maintaining its negative rate policy.",
+    "Status": "pending_annotation"
+  },
+  {
+    "Id": "a0000000-0000-0000-0000-000000000010",
+    "Title": "Samsung unveils foldable phone in Seoul",
+    "Content": "Samsung Electronics unveiled a new foldable phone in Seoul, South Korea, at its annual developer conference.",
+    "Status": "pending_annotation"
+  }
+]

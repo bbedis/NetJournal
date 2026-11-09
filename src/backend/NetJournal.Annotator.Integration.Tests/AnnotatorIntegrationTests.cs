@@ -4,7 +4,6 @@ using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
-using NetJournal.Annotator.Infrastructure.Repositories;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared;
 using NSubstitute;
@@ -17,11 +16,11 @@ namespace NetJournal.Annotator.Integration.Tests;
 
 public class AnnotatorIntegrationTests : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:15")
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();
-    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:3-management")
+    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:3.13-management")
         .Build();
     private string PostgresConnStr => _postgres.GetConnectionString();
     private string RabbitMqConnStr => _rabbitMq.GetConnectionString()!;
@@ -32,8 +31,6 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
     {
         await _postgres.StartAsync();
         await _rabbitMq.StartAsync();
-
-        Dapper.SqlMapper.AddTypeHandler(new NetJournal.Annotator.Infrastructure.Repositories.JsonbTypeHandler<NetJournal.Shared.Domain.Entities.EntityMetadata>());
 
         _collectorRepo = new PostgresArticleRepository(PostgresConnStr);
 
@@ -80,7 +77,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
 
         var bus = Substitute.For<IPublishEndpoint>();
         var handler = new AnnotateHandler(
-            new AnnotatorPostgresRepository(PostgresConnStr),
+            new PostgresArticleRepository(PostgresConnStr),
             llm,
             bus);
 

@@ -11,7 +11,7 @@ namespace NetJournal.Shared.Integration.Tests;
 
 public class PostgresRepositoryTests : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:15")
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:17")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();

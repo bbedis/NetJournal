@@ -19,7 +19,7 @@ public class DispatcherTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<IDispatcher, Dispatcher>();
-        services.AddSingleton<ICommandHandler<GetHelloCommand, string>, GetHelloHandler>();
+        services.AddScoped<ICommandHandler<GetHelloCommand, string>, GetHelloHandler>();
         var provider = services.BuildServiceProvider();
         var dispatcher = provider.GetRequiredService<IDispatcher>();
 

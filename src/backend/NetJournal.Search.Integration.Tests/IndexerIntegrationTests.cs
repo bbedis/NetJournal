@@ -42,13 +42,14 @@ public class IndexerIntegrationTests : IAsyncLifetime
         await _postgres.StartAsync();
         await _rabbitMq.StartAsync();
 
-        // Host port is overridable so the test does not collide with a locally-running OpenSearch
-        // (a fixed 9200 binding fails with "Bind for 0.0.0.0:9200 failed: port is already
-        // allocated" on a dev box that already has OpenSearch on 9200). CI leaves it at the
-        // default 9200 (free there); locally set TEST_OPENSEARCH_HOST_PORT to a free port.
+        // Default to a random free host port (0 => Testcontainers picks one) so the test never
+        // collides with a locally-running OpenSearch on 9200 ("Bind for 0.0.0.0:9200 failed:
+        // port is already allocated"). CI also gets a free ephemeral port. Override with
+        // TEST_OPENSEARCH_HOST_PORT to pin a specific port. The client URL below resolves the
+        // actual mapped port via GetMappedPublicPort, so a random host port is transparent.
         int osHostPort =
             int.TryParse(Environment.GetEnvironmentVariable("TEST_OPENSEARCH_HOST_PORT"), out var p)
-                ? p : 9200;
+                ? p : 0;
 
         _opensearch = new ContainerBuilder("opensearchproject/opensearch:2.17.0")
             .WithEnvironment("discovery.type", "single-node")

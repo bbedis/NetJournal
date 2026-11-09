@@ -1,7 +1,7 @@
 using FluentAssertions;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
-using NetJournal.Annotator.Infrastructure.Repositories;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure;
