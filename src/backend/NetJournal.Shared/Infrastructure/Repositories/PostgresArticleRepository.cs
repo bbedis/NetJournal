@@ -127,7 +127,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         return row is null ? null : MapFrom(row);
     }
 
-    public async Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, CancellationToken ct = default)
+    public async Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, DateTime? olderThanUtc = null, CancellationToken ct = default)
     {
         if (limit <= 0)
             return Array.Empty<Article>();
@@ -136,11 +136,22 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
         // Parameterized + idx_status; newest first so the export captures the freshest backlog.
-        const string sql = @"SELECT * FROM articles
-                              WHERE status = @Status
-                              ORDER BY updated_at DESC
-                              LIMIT @Limit";
-        var rows = await conn.QueryAsync<ArticleRow>(sql, new { Status = status, Limit = limit })
+        // Dapper does not inline text params, so the age gate is a second SQL variant rather than
+        // an interpolated token: when olderThanUtc is set we drain only STALE rows, not freshly
+        // updated ones — the natural backoff between retries for the retry worker.
+        const string sqlNoAge = @"SELECT * FROM articles
+                                   WHERE status = @Status
+                                   ORDER BY updated_at DESC
+                                   LIMIT @Limit";
+        const string sqlAge = @"SELECT * FROM articles
+                                 WHERE status = @Status
+                                 AND updated_at < @Cutoff
+                                 ORDER BY updated_at DESC
+                                 LIMIT @Limit";
+        object? args = olderThanUtc is null
+            ? new { Status = status, Limit = limit }
+            : new { Status = status, Cutoff = olderThanUtc.Value, Limit = limit };
+        var rows = await conn.QueryAsync<ArticleRow>(olderThanUtc is null ? sqlNoAge : sqlAge, args)
             .ConfigureAwait(false);
 
         return rows.Select(MapFrom).ToList();

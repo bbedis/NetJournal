@@ -17,5 +17,11 @@ public interface IArticleQuery
     /// backlog" — the Annotator's own intake and the annotation test fixture export both use it,
     /// so no caller reaches into raw SQL / Dapper.
     /// </summary>
-    Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, CancellationToken ct = default);
+    /// <param name="olderThanUtc">
+    /// Optional age gate: when non-null, only rows whose <c>updated_at</c> is strictly before this
+    /// instant are returned. This is what lets the retry worker pick *stale* backlog (a pending
+    /// article whose <c>ArticleCollected</c> message was lost, or a <c>failed</c> article worth a
+    /// retry) without re-draining freshly-annotated rows every tick. Default null = no age filter.
+    /// </param>
+    Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, DateTime? olderThanUtc = null, CancellationToken ct = default);
 }

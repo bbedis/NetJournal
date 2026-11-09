@@ -11,9 +11,10 @@ import { test, expect } from '@playwright/test';
 // (see memory e2e-full-production-simulation): a broken link in the chain — broker,
 // LLM, indexer — surfaces here, not as a silent pass.
 //
-// Because the Annotator degrades to empty metadata when the LLM is unreachable, the
-// gate additionally asserts at least one non-empty facet, so a silently-degraded LLM
-// fails the e2e instead of passing on hollow data.
+// When the LLM is unreachable the Annotator now marks the article `failed` (not indexed,
+// not empty-metadata) so the retry worker can re-annotate it later. The gate therefore still
+// asserts at least one non-empty facet: a down/degraded LLM yields no enriched GATE_QUERY
+// article, so the readiness poll times out and the e2e fails instead of passing on hollow data.
 //
 // E2E_GATE_QUERY is env-configurable so the same spec serves two runs:
 //   - full production sim (default): GATE_QUERY="Business", fed by the live pipeline.

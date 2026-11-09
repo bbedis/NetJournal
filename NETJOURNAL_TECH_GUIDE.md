@@ -22,7 +22,7 @@ Frontend Angular 21 + Angular Material.
 | Service | Rôle |
 |---------|------|
 | `NetJournal.Collector` | Récupère les articles, stocke en PostgreSQL, publie dans RabbitMQ (`collector.ready`) |
-| `NetJournal.Annotator` | Consomme `collector.ready` → appelle le LLM externe (Llm:Endpoint) → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done` |
+| `NetJournal.Annotator` | Consomme `collector.ready` → appelle le LLM externe (Llm:Endpoint) → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done`. Sur échec LLM après réessai : status=`failed` (non indexé), et le `RetryAnnotateWorker` re-publie `collector.ready` pour les `failed` / `pending_annotation` périmés. |
 | `NetJournal.Indexer` | *N'a pas de projet dédié* — c'est le consumer `IndexerConsumer` (MassTransit `IConsumer<AnnotatorDoneMessage>`) **à l'intérieur de `NetJournal.Search`** : consomme `annotator.done` → indexe dans OpenSearch. |
 | `NetJournal.Search` | API REST pour la recherche (OpenSearch) **et** héberge `IndexerConsumer` (indexation). Pas de service `Indexer` séparé. |
 | `NetJournal.Shared` | Bibliothèque partagée (abstractions CQRS, Dispatcher, DTOs, exceptions) |
@@ -118,7 +118,7 @@ CREATE TABLE articles (
     source_name TEXT,
     published_at TIMESTAMP,
     collected_at TIMESTAMP DEFAULT NOW(),
-    status TEXT DEFAULT 'pending_annotation', -- pending_annotation, annotated, indexed
+    status TEXT DEFAULT 'pending_annotation', -- pending_annotation, annotated, indexed, failed
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMP DEFAULT NOW(),
     updated_at TIMESTAMP
@@ -146,6 +146,54 @@ CREATE INDEX idx_metadata_gin ON articles USING GIN (metadata);
     }
   }
 }
+
+6b. Cas des métadonnées (bug corrigé 2026-11-09)
+`AnnotateHandler` écrit la métadonnée en Postgres via `JsonSerializer.Serialize(metadata)`
+(défaut `System.Text.Json` → clés **PascalCase** : `Companies`, `Persons`, `Countries`,
+`Cities`, `Events`, `Tags`, `EventDate`). `IndexerConsumer` ré-lit l'article en BDD puis
+`SearchRepository.IndexAsync` extraït les facettes. Avant la correction, `IndexAsync` cherchait
+les clés en **minuscule** (`"companies"`, …) via `JsonElement.TryGetProperty`, qui est
+**sensibles à la casse** : chaque lookup manquait → toutes les facettes indexées vides →
+`fac_companies`/… = 0 buckets → la recherche et l'UI montraient des facettes vides malgré des
+métadonnées riches en BDD.
+
+Correction : la lecture côté index est désormais **tolérante à la casse** (`TryGetProp` :
+essai exact puis balisage insensible à la casse), et le test de régression
+`IndexerIntegrationTests.IndexAsync_ShouldPopulateFacets_FromPascalCaseDbMetadata` alimente
+`IndexAsync` avec du JSON PascalCase (forme réelle de la BDD) et exige des facettes non vides —
+il échoue sur l'ancien code minuscule, passe sur le code corrigé.
+
+⚠️ La BDD reste la source de vérité en PascalCase. Le client OpenSearch serialise en
+camelCase côté index, d'où l'apparente incohérence « Postgres PascalCase / OpenSearch minuscule » :
+c'est le *reader* qui était cassé, pas l'écriture.
+
+6c. Retry worker + statut `failed` (ajout 2026-11-09)
+
+`LlmClient.ExtractAsync` réessaie la sortie vide/tronquée/transitoire du LLM
+(`Llm:MaxAttempts` défaut 3, `Llm:RetryDelayMs` défaut 1500 ms). Après épuisement,
+il lève `LlmExtractionException` au lieu de renvoyer des métadonnées vides — un payload
+ parsé (même sans entités) est un résultat réel et ne relance pas l'appel.
+
+`AnnotateHandler` traduit l'échec en status `failed` **sans** publier `annotator.done` :
+un article `failed` n'est donc jamais indexé (pas de facettes creuses) tant qu'un réessai
+ne réussit pas. La réussite marque `annotated` + publie `annotator.done` (inchangé).
+
+`RetryAnnotateWorker` (`BackgroundService`, `NetJournal.Annotator/Worker/`) balaye
+périodiquement les statuts `pending_annotation` et `failed` dont `updated_at` remonte
+plus de `Retry:StaleMinutes` (défaut 15 min) — la fenêtre d'âge sert de back-off naturel
+(un `failed` rafraîchit `updated_at` à chaque échec) — et re-publie `collector.ready`
+pour chaque article périmé via le pipeline d'annotation existant (`AnnotateConsumer` →
+`AnnotateHandler`) ; sérialisé par la limite de concurrence = 1 de l'endpoint annotator.
+
+Config (env, optionnels) : `Retry:IntervalMinutes`=5, `Retry:StaleMinutes`=15, `Retry:BatchSize`=50.
+
+⚠️ Découplage LLM-index désormais *conditionnel* : avant, LLM hors-ligne dégradait vers des
+métadonnées vides mais indexées (l'article restait searchable). Maintenant, LLM hors-ligne =
+`failed` + non indexé jusqu'au rétablissement. La porte e2e « Business » n'est pas affectée,
+car le LLM est actif en e2e-full (extraction réussie → `annotated` indexé).
+
+⚠️ Limite connue : pas de plafond d'essai / TTL — un article non-extractable tourne en boucle
+toutes les `StaleMinutes`. Ajouter un `retry_count`/TTL si ça pose problème.
 
 7. LLM externe (serveur compatible OpenAI)
 

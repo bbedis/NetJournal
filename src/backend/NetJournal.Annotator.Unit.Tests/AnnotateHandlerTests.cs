@@ -80,4 +80,46 @@ public class AnnotateHandlerTests
 
         await act.Should().ThrowAsync<NotFoundException>();
     }
+
+    [Fact]
+    public async Task HandleAsync_ShouldMark_Failed_AndNotPublish_WhenLlmThrows()
+    {
+        var articleId = Guid.NewGuid();
+        var article = new Article(
+            Id: articleId,
+            Title: "Test Article",
+            Content: "Some content that the LLM cannot parse",
+            Url: "https://example.com",
+            SourceName: "Test",
+            SourceType: "rss",
+            PublishedAt: null,
+            CollectedAt: DateTime.UtcNow,
+            Status: "pending_annotation",
+            Metadata: System.Text.Json.JsonDocument.Parse("{}"),
+            CreatedAt: DateTime.UtcNow,
+            UpdatedAt: DateTime.UtcNow);
+
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
+
+        var llm = Substitute.For<ILlmClient>();
+        // LLM exhausted all retries -> LlmClient throws -> handler must mark `failed`.
+        llm.When(x => x.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()))
+            .Throws(new LlmExtractionException("simulated LLM extraction failure"));
+
+        var bus = Substitute.For<IPublishEndpoint>();
+
+        var handler = new AnnotateHandler(repo, llm, bus);
+
+        var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
+
+        result.ArticleId.Should().Be(articleId);
+        result.Metadata.IsEmpty.Should().BeTrue();
+
+        // A failed extraction is left unindexed: status `failed`, no downstream publish.
+        await repo.Received(1).UpdateAsync(
+            Arg.Is<Article>(a => a.Status == "failed"), Arg.Any<CancellationToken>());
+        await bus.DidNotReceive()
+            .Publish(Arg.Any<AnnotatorDoneMessage>(), Arg.Any<CancellationToken>());
+    }
 }

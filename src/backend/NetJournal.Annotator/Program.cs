@@ -62,6 +62,10 @@ try
     // CQRS
     builder.Services.AddCQRS(typeof(Program).Assembly);
 
+    // Retry-annotate worker: re-drives `failed` / stale `pending_annotation` articles through the
+    // normal annotation pipeline. Registered after MassTransit so it can resolve IPublishEndpoint.
+    builder.Services.AddHostedService<NetJournal.Annotator.Worker.RetryAnnotateWorker>();
+
     builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();
 

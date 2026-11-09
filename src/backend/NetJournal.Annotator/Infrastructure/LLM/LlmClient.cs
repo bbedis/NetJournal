@@ -14,6 +14,8 @@ namespace NetJournal.Annotator.Infrastructure.LLM;
 public class LlmClient : ILlmClient
 {
     private readonly ChatClient _chatClient;
+    private readonly int _maxAttempts;
+    private readonly int _retryDelayMs;
 
     public LlmClient(IConfiguration config)
     {
@@ -24,6 +26,12 @@ public class LlmClient : ILlmClient
         var endpoint = config["Llm:Endpoint"] ?? "http://localhost:1234/v1";
         var model = config["Llm:Model"] ?? "gpt-oss-20b";
         var apiKey = config["Llm:ApiKey"] ?? "none";
+
+        // Retry the transient empty-output case: a local 20B model on cold start can answer
+        // with empty/whitespace content or a truncated JSON before it warms up. Llm:MaxAttempts
+        // (default 3) and Llm:RetryDelayMs (default 1500) make the tolerance tunable per deploy.
+        _maxAttempts = (int.TryParse(config["Llm:MaxAttempts"], out var ma) && ma > 0) ? ma : 3;
+        _retryDelayMs = (int.TryParse(config["Llm:RetryDelayMs"], out var rd) && rd > 0) ? rd : 1500;
 
         var options = new OpenAIClientOptions { Endpoint = new Uri(endpoint) };
         var openAiClient = new OpenAIClient(new ApiKeyCredential(apiKey), options);
@@ -108,36 +116,72 @@ public class LlmClient : ILlmClient
             // the system prompt, not by the API response_format field.
         };
 
-        var response = await _chatClient.CompleteChatAsync(messages, options, ct);
-        
-        if (response?.Value?.Content == null || response.Value.Content.Count == 0)
-            return EntityMetadata.Empty;
-
-        var rawJson = response.Value.Content[0].Text;
-
-        if (string.IsNullOrWhiteSpace(rawJson))
-            return EntityMetadata.Empty;
-
-        // Text mode: the model may wrap the JSON in markdown fences or surround it with
-        // prose. Isolate the first balanced top-level object so a wrapped-but-valid
-        // payload still parses (the API can't guarantee the shape in text mode).
-        var json = ExtractJsonObject(rawJson) ?? rawJson;
-
-        RichMetadata? rich;
-        try
+        // Retry the transient empty-output case: a local 20B model on cold start can answer
+        // with empty/whitespace content or a truncated/invalid JSON before it warms up. Those
+        // empties used to be swallowed into empty metadata (the exact failure mode the e2e
+        // LLM-enrichment gate exists to catch). A parsed payload — even with no entities — is a
+        // terminal, real answer for that input, so only empty/failed responses are retried.
+        RichMetadata? rich = null;
+        var lastError = "no attempt ran";
+        for (var attempt = 1; attempt <= _maxAttempts; attempt++)
         {
-            rich = JsonSerializer.Deserialize(json, LlmJsonContext.Default.RichMetadata);
-        }
-        catch (JsonException ex)
-        {
-            // Structured via Serilog so a malformed-LLM-output fallback is visible +
-            // alertable (was Console.WriteLine, invisible in the structured pipeline).
-            Log.Warning("LLM returned invalid or malformed JSON, falling back to empty metadata: {Error}", ex.Message);
-            return EntityMetadata.Empty;
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var response = await _chatClient.CompleteChatAsync(messages, options, ct);
+
+                // Text mode: the gpt-oss-20b backend rejects response_format json_object, so the
+                // JSON shape is enforced by the prompt. The model may wrap the JSON in markdown
+                // fences or pad it with prose — isolate the first balanced top-level object.
+                var rawJson = response?.Value?.Content is { Count: > 0 } c ? c[0].Text : null;
+                if (string.IsNullOrWhiteSpace(rawJson))
+                {
+                    lastError = $"empty LLM content (attempt {attempt}/{_maxAttempts})";
+                    continue;
+                }
+
+                var json = ExtractJsonObject(rawJson) ?? rawJson;
+                try
+                {
+                    rich = JsonSerializer.Deserialize(json, LlmJsonContext.Default.RichMetadata);
+                }
+                catch (JsonException ex)
+                {
+                    lastError = $"malformed JSON (attempt {attempt}/{_maxAttempts}): {ex.Message}";
+                    rich = null;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Transient transport/endpoint error — retry before giving up.
+                lastError = $"{ex.GetType().Name} (attempt {attempt}/{_maxAttempts}): {ex.Message}";
+                rich = null;
+            }
+
+            // A parsed payload (rich != null) is terminal — break so we don't re-run a real
+            // entity-free article. Empty/failed attempts back off and retry.
+            if (rich is not null)
+                break;
+
+            if (attempt < _maxAttempts)
+                await Task.Delay(_retryDelayMs, ct);
         }
 
-        if (rich == null)
-            return EntityMetadata.Empty;
+        if (rich is null)
+        {
+            // Every attempt failed (empty/truncated/invalid output or transport error): a
+            // silently-degraded LLM. Throw instead of returning hollow metadata so the handler
+            // marks the article `failed` (for the retry worker) rather than indexing it empty.
+            var err = new LlmExtractionException(
+                $"LLM extraction failed after {_maxAttempts} attempt(s); content_len={content.Length} " +
+                $"snippet='{content[..Math.Min(120, content.Length)]}' — last: {lastError}");
+            Log.Warning(err.Message);
+            throw err;
+        }
 
         var companiesList = new List<string>();
         if (rich.EntitesNommees?.Organisations != null)

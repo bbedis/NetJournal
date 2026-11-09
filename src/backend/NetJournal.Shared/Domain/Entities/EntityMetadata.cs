@@ -29,4 +29,11 @@ public record EntityMetadata
     }
 
     public static EntityMetadata Empty => new();
+
+    // True when every facet is empty — used by LlmClient to treat a fully-empty extraction
+    // as a transient (cold-start / truncated LLM response) worth retrying, rather than a real
+    // "article has no entities" result (news is essentially never entity-free).
+    public bool IsEmpty =>
+        Companies.Length == 0 && Persons.Length == 0 && Countries.Length == 0 &&
+        Cities.Length == 0 && Events.Length == 0 && Tags.Length == 0 && EventDate is null;
 }

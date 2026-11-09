@@ -20,26 +20,32 @@ public class AnnotateHandler(
             ?? throw new NotFoundException($"Article {cmd.ArticleId} not found");
 
         EntityMetadata metadata;
+        bool failed;
         try
         {
             metadata = await llm.ExtractAsync(article.Content, ct);
+            failed = false;
         }
         catch (Exception ex)
         {
-            // LLM endpoint unreachable / misconfigured / timed out: do NOT block
-            // indexing. Log loudly and fall back to empty metadata so the article is
-            // still marked annotated and indexed downstream (decouples enrichment from
-            // pipeline liveness — e.g. when the external endpoint is down in E2E).
-            // Structured via Serilog so it is visible + alertable (was Console.WriteLine).
-            Log.Warning("LLM extraction failed for article {ArticleId}, falling back to empty metadata: {Error}", cmd.ArticleId, ex.Message);
+            // LLM extraction failed after all retries (endpoint down / misconfigured / timed
+            // out / truncated output). Mark the article `failed` — NOT `annotated` — so the
+            // retry worker re-annotates it later instead of indexing hollow metadata. Structured
+            // via Serilog so it is visible + alertable (was Console.WriteLine).
+            Log.Warning("LLM extraction failed for article {ArticleId}, marking 'failed' for retry: {Error}", cmd.ArticleId, ex.Message);
             metadata = EntityMetadata.Empty;
+            failed = true;
         }
 
-        article = article with { Status = "annotated", Metadata = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(metadata))! };
+        // A failed extraction is left unindexed: publish downstream only on success, so a `failed`
+        // article never pollutes the search index until a retry succeeds.
+        var status = failed ? "failed" : "annotated";
+        article = article with { Status = status, Metadata = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(metadata))! };
         await repo.UpdateAsync(article, ct);
 
-        await publishEndpoint.Publish(
-            new AnnotatorDoneMessage(article.Id, metadata), ct);
+        if (!failed)
+            await publishEndpoint.Publish(
+                new AnnotatorDoneMessage(article.Id, metadata), ct);
 
         return new AnnotateResult(article.Id, metadata);
     }
