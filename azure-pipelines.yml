@@ -32,6 +32,64 @@ stages:
               npm run test:unit
             displayName: "npm ci + test:unit"
 
+      # E2E Cypress — headless via bundled Electron, no Chrome/display needed.
+      # Specs mock /api, so no backend services are started. Docker is on the pool.
+      - job: E2E
+        displayName: "E2E Cypress (headless)"
+        steps:
+          - script: |
+              set -e
+              # Support both Compose v2 (plugin) and v1 (standalone binary).
+              if docker compose version >/dev/null 2>&1; then
+                COMPOSE="docker compose"
+              elif command -v docker-compose >/dev/null 2>&1; then
+                COMPOSE="docker-compose"
+              else
+                echo "ERROR: no docker compose / docker-compose on agent"
+                exit 1
+              fi
+              $COMPOSE -f docker-compose.e2e.yml run --rm cypress
+            displayName: "cypress e2e (bundled Electron)"
+            timeoutInMinutes: 30
+          - script: |
+              docker compose -f docker-compose.e2e.yml down 2>/dev/null \
+                || docker-compose -f docker-compose.e2e.yml down 2>/dev/null \
+                || true
+            displayName: "cleanup frontend container"
+            condition: always()
+
+      # E2E full — back-to-front: collector -> RabbitMQ -> annotator(external LLM) ->
+      # OpenSearch -> search API -> Angular UI. Drives the REAL stack, no mocks.
+      # The annotator points Llm:Endpoint at a public OpenAI-compatible server
+      # (Ollama/LM Studio/GPT) supplied via LLM_ENDPOINT / LLM_MODEL / LLM_API_KEY;
+      # if unset it degrades to empty metadata. Resource-heavy (runs the whole
+      # pipeline, live RSS of up to ~3000 articles), so it has a long timeout and
+      # must run on a docker-capable agent with enough CPU.
+      - job: E2E-Full
+        displayName: "E2E Full (back-to-front, Playwright)"
+        steps:
+          - script: |
+              set -e
+              # Fail fast if @playwright/test drifted from the runner image tag:
+              # a mismatch makes the run die with "Executable doesn't exist".
+              bash scripts/verify-playwright-version.sh
+            displayName: "verify Playwright version alignment"
+          - script: |
+              set -e
+              COMPOSE="docker compose"
+              if ! docker compose version >/dev/null 2>&1 && command -v docker-compose >/dev/null 2>&1; then
+                COMPOSE="docker-compose"
+              fi
+              $COMPOSE -f docker-compose.e2e.full.yml run --rm e2e-tests
+            displayName: "full e2e (real stack)"
+            timeoutInMinutes: 30
+          - script: |
+              docker compose -f docker-compose.e2e.full.yml down 2>/dev/null \
+                || docker-compose -f docker-compose.e2e.full.yml down 2>/dev/null \
+                || true
+            displayName: "cleanup full stack"
+            condition: always()
+
   # ─────────────────────── Stage 2 : Build & Push ────────────────────────
   - stage: Build
     displayName: "Build & Push Images (GHCR)"
@@ -73,6 +131,13 @@ stages:
         steps:
           - script: |
               set -e
+              kubectl -n netjournal get secret netjournal-secrets >/dev/null
+              for key in API_KEY Authentication__ApiKey CONNECTIONSTRINGS__POSTGRES CONNECTIONSTRINGS__RABBITMQ POSTGRES_PASSWORD RABBITMQ_DEFAULT_USER RABBITMQ_DEFAULT_PASS LLM__ENDPOINT LLM__MODEL; do
+                if ! kubectl -n netjournal get secret netjournal-secrets -o "jsonpath={.data.${key}}" | grep -q .; then
+                  echo "Required key ${key} is missing from netjournal-secrets. Provision secrets before deployment."
+                  exit 1
+                fi
+              done
               TAG="$(Build.BuildId)"
               # Pinned tag per image → évite le cache "latest" stales des nœuds
               sed -i "s|netjournal-collector:latest|netjournal-collector:${TAG}|" k8s/22-collector.yaml

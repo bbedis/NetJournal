@@ -11,6 +11,8 @@ data:
   COLLECTOR__POLLINGINTERVALHOURS: "6"
   # OpenSearch
   OPENSEARCH__INDEXNAME: "netjournal-articles"
-  # LLM (Ollama) — clés lues par LlmClient (config["Llm:Endpoint"] / config["Llm:Model"])
-  LLM__ENDPOINT: "http://ollama:11434/v1"
-  LLM__MODEL: "llama3:8b"
+  CONNECTIONSTRINGS__OPENSEARCH: "http://opensearch:9200"
+  # LLM is external + per-env. LLM__ENDPOINT / LLM__MODEL / LLM__APIKEY live in the
+  # netjournal-secrets Secret (provisioned by scripts/provision-k8s-secrets.sh), not
+  # here: the annotator points LlmClient at any OpenAI-compatible server (Ollama,
+  # LM Studio, GPT ...). No in-cluster inference runtime is deployed.

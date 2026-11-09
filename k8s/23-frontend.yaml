@@ -39,6 +39,12 @@ spec:
           ports:
             - containerPort: 80
               name: http
+          env:
+            - name: API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: netjournal-secrets
+                  key: API_KEY
           readinessProbe:
             httpGet:
               path: /

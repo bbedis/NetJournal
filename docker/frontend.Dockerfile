@@ -8,7 +8,9 @@ RUN npm run build
 
 # Production serving
 FROM nginx:alpine
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
+COPY docker/frontend-entrypoint.sh /usr/local/bin/frontend-entrypoint.sh
 COPY --from=build /app/dist/netjournal-app/browser /usr/share/nginx/html
-EXPOSE 80
+ENTRYPOINT ["/usr/local/bin/frontend-entrypoint.sh"]
 CMD ["nginx", "-g", "daemon off;"]
+EXPOSE 80

@@ -2,6 +2,8 @@ version: "3.8"
 services:
   postgres:
     image: postgres:15
+    ports:
+      - "5432:5432"
     environment:
       POSTGRES_USER: netjournal
       POSTGRES_PASSWORD: netjournal
@@ -18,7 +20,7 @@ services:
       - discovery.type=single-node
       - DISABLE_INSTALL_DEMO_CONFIG=true
       - DISABLE_SECURITY_PLUGIN=true
-      - "java.opts=-Xms512m -Xmx512m"
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
     ports:
       - "9200:9200"
   opensearch-dashboards:
