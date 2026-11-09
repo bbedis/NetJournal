@@ -9,7 +9,7 @@
 ## 1. Contexte technique résumé
 
 NetJournal est une application de veille actualitaire/finance qui collecte ~2000 articles depuis des sources gratuites (RSS, APIs, scraping).  
-Chaque article est enrichi par un LLM local (Ollama) pour extraire des métadonnées structurées (entreprises, personnes, lieux, événements, dates, tags).  
+Chaque article est enrichi par un LLM externe (serveur compatible OpenAI, ex. Ollama / LM Studio / GPT, configuré via Llm:Endpoint) pour extraire des métadonnées structurées (entreprises, personnes, lieux, événements, dates, tags).  
 Stockage PostgreSQL + indexation OpenSearch pour recherche avancée par facettes.  
 Orchestration Kubernetes (CronJob pour collecteur, workers RabbitMQ).  
 Backend .NET 10 / C# 14 – microservices, Clean Architecture, **sans MediatR** (Dispatcher maison).  
@@ -22,9 +22,9 @@ Frontend Angular 21 + Angular Material.
 | Service | Rôle |
 |---------|------|
 | `NetJournal.Collector` | Récupère les articles, stocke en PostgreSQL, publie dans RabbitMQ (`collector.ready`) |
-| `NetJournal.Annotator` | Consomme `collector.ready` → appelle Ollama → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done` |
-| `NetJournal.Indexer` | Consomme `annotator.done` → indexe dans OpenSearch |
-| `NetJournal.Search` | API REST pour la recherche (OpenSearch) |
+| `NetJournal.Annotator` | Consomme `collector.ready` → appelle le LLM externe (Llm:Endpoint) → met à jour PostgreSQL (`metadata`, status=`annotated`) → publie `annotator.done` |
+| `NetJournal.Indexer` | *N'a pas de projet dédié* — c'est le consumer `IndexerConsumer` (MassTransit `IConsumer<AnnotatorDoneMessage>`) **à l'intérieur de `NetJournal.Search`** : consomme `annotator.done` → indexe dans OpenSearch. |
+| `NetJournal.Search` | API REST pour la recherche (OpenSearch) **et** héberge `IndexerConsumer` (indexation). Pas de service `Indexer` séparé. |
 | `NetJournal.Shared` | Bibliothèque partagée (abstractions CQRS, Dispatcher, DTOs, exceptions) |
 
 **Communication** : RabbitMQ – exchange `topic:netjournal.events`  
@@ -147,10 +147,22 @@ CREATE INDEX idx_metadata_gin ON articles USING GIN (metadata);
   }
 }
 
-7. LLM local (Ollama)
+7. LLM externe (serveur compatible OpenAI)
 
-Modèle recommandé : mistral:7b-instruct ou llama3:8b
-Endpoint HTTP : http://ollama:11434/api/generate
+Modèle par défaut : gpt-oss-20b (configurable, ex. gpt-4o-mini, llama3, qwen3)
+Endpoint : Llm:Endpoint — URL OpenAI-compatible. Localement = LM Studio `http://localhost:1234/v1`
+(dans un conteneur : `http://host.docker.internal:1234/v1`) ; Ollama `http://host:11434/v1` ;
+GPT `https://api.openai.com/v1`. L'API key est ignorée par LM Studio/Ollama (placeholder `none`).
+Configuré par environnement via LLM__ENDPOINT / LLM__MODEL / LLM__APIKEY dans netjournal-secrets.
+En E2E-full (`docker-compose.e2e.full.yml`) le défaut pointe vers `http://host.docker.internal:1234/v1`
++ `gpt-oss-20b` (le LM Studio local de l'hôte) ; override via `LLM_ENDPOINT`/`LLM_MODEL`/`LLM_API_KEY`.
+
+Le runner Playwright (`docker/e2e.runner.Dockerfile`) exige que `@playwright/test` (`tests/e2e/package.json`,
+pin exact) et l'image `mcr.microsoft.com/playwright:vX-noble` soient à la même version, sinon le run échoue
+avec « Executable doesn't exist ». La version est un ARG unique (`PLAYWRIGHT_VERSION`) qui pilote l'étiquette
+d'image, avec un garde-fou au build (échec si le package résolu diffère) et `scripts/verify-playwright-version.sh`
+en pré-fight CI : un futur bump de `@playwright/test` sur npm ne peut donc plus casser la suite en silence.
+Pour mettre à jour : incrémenter `PLAYWRIGHT_VERSION` ET `@playwright/test` (+ le lockfile) ensemble.
 Prompt type (avec format JSON) :
 {
   "model": "mistral",
@@ -424,7 +436,7 @@ Backend .NET
 Async suffix : toutes les méthodes asynchrones doivent se terminer par Async.
 Injection de dépendances : par constructeur, jamais de ServiceLocator.
 Logs : utiliser ILogger<T> avec Serilog – niveau Info en production, Debug en dev.
-Tests : xUnit + Moq + Testcontainers (Postgres, RabbitMQ). In‑memory est interdit sauf dans les tests TDD/BDD (règle issue de claude.md).
+Tests : xUnit + NSubstitute + Bogus + FluentAssertions + Testcontainers (Postgres, RabbitMQ). In‑memory est interdit sauf dans les tests TDD/BDD (règle issue de claude.md).
 Gestion des rate limits : utiliser Polly (Retry, Circuit Breaker, RateLimiter) par source.
 
 
@@ -584,35 +596,48 @@ spec:
                 name: netjournal-secrets
           restartPolicy: OnFailure
 
-StatefulSet pour Ollama
+LLM (annotation) — serveur externe, aucune image déployée
 
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: ollama
-  namespace: netjournal
-spec:
-  serviceName: ollama
-  replicas: 1
-  template:
-    spec:
-      containers:
-      - name: ollama
-        image: ollama/ollama:latest
-        volumeMounts:
-        - name: ollama-models
-          mountPath: /root/.ollama
-        ports:
-        - containerPort: 11434
-  volumeClaimTemplates:
-  - metadata:
-      name: ollama-models
-    spec:
-      accessModes: [ "ReadWriteOnce" ]
-      resources:
-        requests:
-          storage: 50Gi
+Le LLM n'est plus un runtime d'inférence dans le cluster. L'annotateur appelle
+n'importe quel serveur compatible OpenAI via `Llm:Endpoint` (Ollama `/v1`,
+LM Studio, GPT, …). L'URL et le modèle sont un input par environnement, écrits
+dans le Secret `netjournal-secrets` par `scripts/provision-k8s-secrets.sh` :
 
+  LLM__ENDPOINT   http://host.docker.internal:1234/v1   (LM Studio, défaut E2E/dev local)
+                  http://host:11434/v1                  (Ollama)
+                  https://api.openai.com/v1             (GPT)
+  LLM__MODEL      gpt-oss-20b (défaut) / gpt-4o-mini / qwen3
+  LLM__APIKEY     clé requise pour GPT ; vide/« none » pour Ollama/LM Studio
+
+Aucun StatefulSet/PVC Ollama n'est requis. L'image annotator reste légère et ne
+contient aucun modèle. En E2E, `docker-compose.e2e.full.yml` ne déploie plus de
+conteneur `ollama` : l'annotateur pointe `Llm:Endpoint` vers un serveur
+OpenAI-compatible public (Ollama/LM Studio/GPT) fourni via `LLM_ENDPOINT`/
+`LLM_MODEL`/`LLM_API_KEY`, et dégrade vers des métadonnées vides si l'endpoint
+est absent.
+
+`docker-compose.e2e.full.yml` simule la production bout-en-bout, **sans seed ni
+mock**, en réutilisant les **mêmes images que le k8s prod** (`ghcr.io/bbedis/
+netjournal-{collector,annotator,search,frontend}:latest`, cf. `k8s/20-23`) et les
+versions d'infra de `k8s/10-12` (`postgres:17`, `rabbitmq:3.13-management`,
+`opensearch:2.17.0`). La chaîne réelle tourne :
+`Collector → RabbitMQ → Annotator (LLM réel) → Postgres → RabbitMQ → Search
+(IndexerConsumer) → OpenSearch → API HTTP → Frontend`. `pull_policy: if_not_present`
+utilise l'image poussée/cachée sinon reconstruit localement (même Dockerfile) ;
+pour forcer l'image **déployée**, passer `pull_policy: always` (image à pousser sur ghcr).
+
+La *readiness gate* est live-strict : elle attend que le pipeline produise,
+annotate et indexe ≥1 article pour `E2E_GATE_QUERY` (défaut `"Business"`, piloté
+par le feed Business réel, `Collector__Sources__Count=1`, `MaxArticlesPerCycle=8`).
+Elle ne se contente plus de `total > 0` : elle exige **au moins un facet non vide**
+(companies/persons/countries/cities/events/tags), car un LLM qui tombe en panne
+dégrade vers des métadonnées vides — sans cette assertion, le test passerait sur
+des données creuses. Un LLM silencieux en panne fait donc échouer la suite.
+
+Runner : `docker/e2e.full.Dockerfile` (lance `llm-smoke` + `full-flow`), one-shot
+`scripts/run-e2e-full.sh`. Prérequis : LM Studio (ou serveur OpenAI compatible)
+avec `LLM_MODEL` chargé sur l'hôte + egress internet pour le RSS. Le smoke rapide
+au fixture (`docker-compose.e2e.yml`) partage la même spec via `E2E_GATE_QUERY=Angular`.
 
 Configuration (ConfigMap)
 
@@ -625,7 +650,8 @@ data:
   POSTGRES_HOST: "postgres-service"
   RABBITMQ_HOST: "rabbitmq-service"
   OPENSEARCH_HOST: "opensearch-service"
-  OLLAMA_HOST: "ollama-service"
+  # LLM__ENDPOINT / LLM__MODEL / LLM__APIKEY ne sont PAS ici : serveur externe,
+  # fournis via netjournal-secrets (voir scripts/provision-k8s-secrets.sh).
   COLLECTOR_SOURCES: "[{\"type\":\"rss\",\"url\":\"http://rss.lemonde.fr\",\"rateLimit\":10}, ...]"
 
 
@@ -646,9 +672,9 @@ Infrastructure Docker Compose (développement local)
 docker-compose -f docker-compose.dev.yml up -d
 
 Kubernetes
-kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/configmap.yaml
-kubectl apply -f k8s/secrets.yaml
+kubectl apply -f k8s/00-namespace.yaml
+kubectl apply -f k8s/01-configmap.yaml
+scripts/provision-k8s-secrets.sh
 kubectl apply -f k8s/
 
 13. Rappel des règles d’intégrité (extraites de claude.md)

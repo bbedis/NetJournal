@@ -1,0 +1,197 @@
+# docker-compose.e2e.full.yml — FULL production simulation (pre-deploy gate)
+#
+# Runs the REAL pipeline end-to-end with NO seed and NO mocks, using the SAME
+# container images as the production k8s manifests (k8s/20-23):
+#   Collector ──▶ RabbitMQ ──▶ Annotator (real LLM) ──▶ Postgres ──▶
+#   RabbitMQ ──▶ Search (IndexerConsumer) ──▶ OpenSearch ──▶ Search HTTP API ──▶ Frontend (UI)
+#
+# App services reference the PROD ghcr images (as in k8s) so the e2e exercises the
+# exact artefact that ships. `pull_policy: if_not_present` uses a cached/pushed image
+# when available and falls back to a local `build:` (same Dockerfiles as prod) so the
+# suite still runs offline. To force testing the DEPLOYED image, set
+# `pull_policy: always` (and drop the `build:` block) — the image must be pushed to ghcr.
+#
+# Infra versions mirror k8s/10-12 (postgres:17, rabbitmq:3.13-management, opensearch:2.17.0).
+#
+# The Annotator enriches every article through a REAL local LLM (LM Studio, OpenAI
+# compatible, on the Docker host at :1234). If the LLM is down the Annotator degrades
+# to empty metadata, so the e2e readiness gate additionally asserts >=1 non-empty facet —
+# a silently-degraded LLM fails the gate instead of passing on hollow data.
+#
+# Usage (LLM must be running on the host):
+#   LLM_MODEL=gpt-oss-20b docker compose -f docker-compose.e2e.full.yml up --build \
+#     --abort-on-container-exit --exit-code-from e2e-tests
+#   docker compose -f docker-compose.e2e.full.yml down -v
+#
+# Precondition: the host runs LM Studio (or any OpenAI-compatible server) with LLM_MODEL
+# loaded, and the collector container has internet egress to fetch real RSS.
+
+services:
+  # ── Infrastructure (versions mirror k8s/10-12) ──
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: netjournal
+      POSTGRES_PASSWORD: netjournal
+      POSTGRES_DB: netjournal
+    volumes:
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - e2e
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+    networks:
+      - e2e
+
+  opensearch:
+    image: opensearchproject/opensearch:2.17.0
+    environment:
+      - discovery.type=single-node
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      - DISABLE_SECURITY_PLUGIN=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms256m -Xmx256m"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    networks:
+      - e2e
+
+  # ── Collector: fetches REAL RSS, persists to Postgres, publishes ArticleCollected ──
+  # Bounded to a single business feed + a small per-cycle cap so a handful of real
+  # articles flow through the pipeline (serial LLM), keeping the run finite.
+  collector:
+    image: ghcr.io/bbedis/netjournal-collector:latest
+    build:
+      context: .
+      dockerfile: docker/Collector.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      # Restrict to the business feed (single element via __Count) so the "Business"
+      # gate has live material, and keep the cycle finite.
+      - "Collector__Sources__Count=1"
+      - "Collector__Sources__0__Type=rss"
+      - "Collector__Sources__0__Url=https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"
+      - "Collector__Sources__0__RateLimit=10"
+      - "Collector__MaxArticlesPerCycle=8"
+      - "Collector__PollingIntervalMinutes=10"
+    networks:
+      - e2e
+
+  # ── Annotator: consumes ArticleCollected, enriches via real LLM, publishes AnnotatorDoneMessage ──
+  annotator:
+    image: ghcr.io/bbedis/netjournal-annotator:latest
+    build:
+      context: .
+      dockerfile: docker/Annotator.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    # Reach the host's LM Studio from inside the container.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Llm__Endpoint=http://host.docker.internal:1234/v1
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+    networks:
+      - e2e
+
+  # ── Search: consumes AnnotatorDoneMessage -> indexes to OpenSearch; serves the HTTP API ──
+  search:
+    image: ghcr.io/bbedis/netjournal-search:latest
+    build:
+      context: .
+      dockerfile: docker/Search.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - OpenSearch__IndexName=netjournal-articles
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/ || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    networks:
+      - e2e
+
+  # ── Frontend (nginx SPA + API proxy) ──
+  frontend:
+    image: ghcr.io/bbedis/netjournal-frontend:latest
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      search:
+        condition: service_healthy
+    environment:
+      - API_KEY=e2e-test-key
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:80/ || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - e2e
+
+  # ── Playwright runner: LLM preflight + full UI pipeline. Test-only, no prod image. ──
+  e2e-tests:
+    build:
+      context: .
+      dockerfile: docker/e2e.full.Dockerfile
+    depends_on:
+      frontend:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - BASE_URL=http://frontend:80
+      - SEARCH_API_URL=http://search:8080
+      - E2E_GATE_QUERY=Business
+      - E2E_GATE_TIMEOUT_MS=900000
+      - LLM_ENDPOINT=http://host.docker.internal:1234/v1
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-20b}
+      - LLM_API_KEY=${LLM_API_KEY:-none}
+    networks:
+      - e2e
+
+networks:
+  e2e:
+    driver: bridge

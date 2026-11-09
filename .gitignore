@@ -7,6 +7,9 @@ Desktop.ini
 ~$*
 *~
 .env
+k8s/*.secret.yaml
+k8s/*.secrets.yaml
+k8s/02-secrets.local.yaml
 
 # --- IDEs / Editors ---
 .vs/
@@ -74,3 +77,36 @@ pnpm-debug.log*
 graphify-out/
 design-system/
 wiki/
+
+# Ruflo / Claude-flow / swarm local runtime data (keep the .md plans, ignore the runtime caches)
+.env.local
+.env.*.local
+.claude-flow/
+.swarm/
+src/backend/.claude-flow/
+src/backend/.swarm/
+
+# --- Local per-project toolchain caches (created by the wrapper scripts) ---
+.dotnet/
+.nuget/
+.local/
+
+# --- Stray ad-hoc output files ---
+search_output.txt
+search_stdout.txt
+
+# --- Local stray dirs (macOS / ad-hoc runtime output, never commit) ---
+Library/
+
+# --- K8s secrets: the template is generated locally, never committed (see k8s/SECRETS.md) ---
+# NOTE: `02-secrets.yaml` holds REAL plaintext creds; the patterns below previously did NOT
+# match it (no leading dot before "secrets"), so it stayed tracked. Explicit entry below.
+k8s/02-secrets.yaml
+k8s/02-secrets.local.yaml
+k8s/*-secrets.yaml
+k8s/*.secret.yaml
+k8s/*.secrets.yaml
+
+# --- Playwright run output (never commit) ---
+test-results/
+tests/e2e/test-results/

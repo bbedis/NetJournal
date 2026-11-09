@@ -1,0 +1,114 @@
+import { test, expect } from '@playwright/test';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Full production simulation — NO seed, NO mocks.
+//
+// The real pipeline runs under this spec:
+//   Collector -> RabbitMQ -> Annotator (real LLM) -> OpenSearch -> Search API -> UI
+//
+// The readiness gate polls the Search API until the REAL pipeline has produced,
+// annotated and indexed >=1 article for GATE_QUERY. It is intentionally live-strict
+// (see memory e2e-full-production-simulation): a broken link in the chain — broker,
+// LLM, indexer — surfaces here, not as a silent pass.
+//
+// Because the Annotator degrades to empty metadata when the LLM is unreachable, the
+// gate additionally asserts at least one non-empty facet, so a silently-degraded LLM
+// fails the e2e instead of passing on hollow data.
+//
+// E2E_GATE_QUERY is env-configurable so the same spec serves two runs:
+//   - full production sim (default): GATE_QUERY="Business", fed by the live pipeline.
+//   - fast seed smoke (docker-compose.e2e.yml): GATE_QUERY="Angular", fed by fixtures.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SEARCH_API = process.env.SEARCH_API_URL || 'http://localhost:5000';
+const GATE_QUERY = process.env.E2E_GATE_QUERY || 'Business';
+// The LLM pipeline is serial + slow; give the gate a long budget (default 15 min).
+const GATE_TIMEOUT_MS = Number(process.env.E2E_GATE_TIMEOUT_MS || 15 * 60_000);
+const POLL_MS = 5_000;
+
+test.describe('NetJournal E2E — full production simulation', () => {
+  test.setTimeout(GATE_TIMEOUT_MS + 60_000);
+
+  // ── Health: the Search API is alive and speaking ──
+  test('Search API is reachable and returns root message', async ({ request }) => {
+    const res = await request.get(`${SEARCH_API}/`);
+    expect(res.ok()).toBe(true);
+    expect(await res.text()).toContain('NetJournal Search API');
+  });
+
+  // ── Readiness gate: the pipeline collected + annotated + indexed >=1 GATE_QUERY
+  //     article AND the LLM enriched it (>=1 non-empty facet). Polls until both hold. ──
+  test(`pipeline is live: ${GATE_QUERY} article indexed with LLM-enriched facets`, async ({ request }) => {
+    const deadline = Date.now() + GATE_TIMEOUT_MS;
+    let last = '';
+
+    while (Date.now() < deadline) {
+      const res = await request.post(`${SEARCH_API}/api/articles/search`, {
+        data: { query: GATE_QUERY, page: 1, pageSize: 20 },
+      });
+
+      if (res.ok()) {
+        const body = await res.json();
+        const total = body.total ?? 0;
+        if (total > 0) {
+          const facets: Record<string, string[]> = body.facets || {};
+          const enriched = [
+            facets.companies,
+            facets.persons,
+            facets.countries,
+            facets.cities,
+            facets.events,
+            facets.tags,
+          ].some((f) => Array.isArray(f) && f.length > 0);
+
+          if (enriched) return; // pipeline live AND LLM enriched — gate satisfied
+          last = `total=${total} but all facets empty — LLM silently degraded?`;
+        } else {
+          last = 'total=0 — pipeline has not produced a matching article yet';
+        }
+      } else {
+        last = `Search API HTTP ${res.status()}`;
+      }
+
+      await new Promise((r) => setTimeout(r, POLL_MS));
+    }
+
+    throw new Error(`readiness gate timed out after ${GATE_TIMEOUT_MS}ms. last state: ${last}`);
+  });
+
+  // ── UI: search -> results -> detail, driven by the live data ──
+  test(`UI: search "${GATE_QUERY}" -> results -> article detail`, async ({ page }) => {
+    await page.goto('/search');
+    await page.getByLabel('Search articles').fill(GATE_QUERY);
+    await page.getByLabel('Search articles').press('Enter');
+
+    const articleCards = page.locator('app-article-card');
+    await expect(articleCards.first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.results-count')).toBeVisible();
+
+    // Open the first result into its detail page.
+    await articleCards.first().click();
+    await expect(page).toHaveURL(/article\//);
+
+    // Detail chrome + external link.
+    await expect(page.locator('.article-meta')).toBeVisible({ timeout: 10_000 });
+    const externalLink = page.locator('a.external-link');
+    await expect(externalLink).toBeVisible();
+    await expect(externalLink).toHaveAttribute('target', '_blank');
+
+    // Back returns to the search view.
+    await page.getByText('Back to search').click();
+    await expect(page).toHaveURL(/search/);
+  });
+
+  // ── UI: an unknown query shows the empty state ──
+  test('UI: unknown query shows no-results state', async ({ page }) => {
+    await page.goto('/search');
+    await page.getByLabel('Search articles').fill('zzq-nonexistent-query-918273');
+    await page.getByLabel('Search articles').press('Enter');
+
+    await expect(
+      page.getByText('No results found').or(page.locator('.empty-state')),
+    ).toBeVisible({ timeout: 10_000 });
+  });
+});

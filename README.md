@@ -2,14 +2,14 @@
 
 NetJournal is a self-hosted, autonomous news and financial intelligence monitoring application. It aggregates approximately 2,000 articles per cycle from various free and open sources (RSS feeds, public APIs, simple web scraping). 
 
-Each collected article is automatically enriched using a local Large Language Model (Ollama), which extracts structured metadata (companies, people, countries, cities, events, dates, and tags). These enriched articles are stored in a PostgreSQL database and indexed in OpenSearch to enable fast, advanced faceted searches.
+Each collected article is automatically enriched using an external OpenAI-compatible LLM (a local Ollama/LM Studio server by default, or a hosted model like GPT, pointed to via `Llm:Endpoint`), which extracts structured metadata (companies, people, countries, cities, events, dates, and tags). These enriched articles are stored in a PostgreSQL database and indexed in OpenSearch to enable fast, advanced faceted searches.
 
 ---
 
 ## 🚀 Key Features
 
 * **Autonomous Article Aggregation**: Fetches and deduplicates up to 2,000 articles per cycle using intelligent rate limiting, backoff policies, and round-robin scheduling.
-* **Local LLM Enrichment**: Processes text locally using Ollama (running Mistral 7B or Llama 3 8B) to extract structured JSON metadata without third-party API costs.
+* **External LLM Enrichment**: Processes text via an OpenAI-compatible server — a local Ollama/LM Studio instance by default (free, no API cost) or a hosted model like GPT — to extract structured JSON metadata; the endpoint is a per-environment config (`Llm:Endpoint`).
 * **Faceted Search**: Fast and precise search powered by OpenSearch with dynamic category counts (companies, locations, dates, tags).
 * **Modern UI**: A responsive, premium frontend designed with Angular 21 and Material Design 3.
 * **Microservice Architecture**: Asynchronous, event-driven microservices designed with Clean Architecture in .NET 10.
@@ -27,13 +27,14 @@ Each collected article is automatically enriched using a local Large Language Mo
 ### Frontend
 * **Framework**: Angular 21
 * **Design System**: Material Design 3 (M3)
-* **Testing**: Vitest (Unit Tests), Cypress (E2E Tests)
+* **Testing**: Vitest (Unit Tests), Cypress & Playwright (E2E Tests)
+* **E2E full production simulation**: `docker-compose.e2e.full.yml` runs the real pipeline end-to-end with **no seed / no mocks**, reusing the prod `ghcr.io/bbedis/netjournal-*` images (Collector → RabbitMQ → Annotator w/ real LLM → OpenSearch → Search API → UI). One-shot: `scripts/run-e2e-full.sh`
 
 ### Infrastructure & Services
 * **Message Broker**: RabbitMQ (Topic Exchange topology)
 * **Database**: PostgreSQL (using JSONB fields and GIN indexes)
 * **Search Engine**: OpenSearch (aggregations & full-text index)
-* **Local LLM Engine**: Ollama (StatefulSet with local model cache volume)
+* **LLM (external, per-env)**: any OpenAI-compatible server — local Ollama/LM Studio or a hosted model (GPT) via `Llm:Endpoint`; no inference runtime deployed in the cluster
 * **Containerization**: Docker & Kubernetes (Kubeadm, Calico CNI, Metrics Server, HPA)
 * **CI/CD**: Azure Pipelines (pushing to GitHub Container Registry - GHCR)
 
@@ -50,7 +51,7 @@ graph TD
     
     RabbitMQ -->|3. Consume ID| Annotator[NetJournal.Annotator <br> Replicas: 2]
     Annotator -->|4. Get Raw Content by ID| Postgres
-    Annotator -->|5. Enrich Content| Ollama[Ollama LLM <br> Local Mistral/Llama3]
+    Annotator -->|5. Enrich Content| Ollama[External LLM <br> Ollama/LM Studio/GPT]
     Annotator -->|6. Update Metadata JSONB| Postgres
     Annotator -->|7. Publish Metadata 'annotator.done'| RabbitMQ
     
@@ -73,7 +74,7 @@ graph TD
 2. **AI Enrichment (NetJournal.Annotator)**:
    - The Annotator consumes `collector.ready` messages.
    - It fetches the corresponding article raw content **from PostgreSQL** by its ID.
-   - It prompts the local Ollama LLM (`mistral` or `llama3`) to extract structured entities (companies, persons, countries, cities, events, dates, tags) as JSON.
+   - It prompts an external OpenAI-compatible LLM (Ollama/LM Studio by default, or a hosted model via `Llm:Endpoint`) to extract structured entities (companies, persons, countries, cities, events, dates, tags) as JSON.
    - It updates the article record in PostgreSQL: changes status to `annotated` and writes the entities into the `metadata` JSONB column.
    - Finally, it publishes an `annotator.done` event containing the article ID and the extracted metadata to RabbitMQ.
 
@@ -113,7 +114,7 @@ NetJournal/
 * **Node.js 22** & **npm** (for frontend development)
 
 ### Running Locally with Docker Compose
-To boot up the infrastructure (Postgres, RabbitMQ, OpenSearch, Ollama) and local services:
+To boot up the infrastructure (Postgres, RabbitMQ, OpenSearch) and local services:
 ```bash
 docker compose -f docker-compose.dev.yml up -d
 ```
@@ -141,5 +142,6 @@ npm run build      # Production Angular build
 
 Deployments are orchestrated via Azure Pipelines to a local `kubeadm` cluster:
 1. Manifests are located under the `k8s/` folder.
-2. The setup utilizes local persistent volumes (PV/PVC) for PostgreSQL and Ollama's model storage (50Gi to cache the LLMs).
+2. The setup uses local persistent volumes (PV/PVC) for PostgreSQL only — the LLM runs externally, so no model-storage volume is needed.
 3. Auto-scaling (HPA) triggers extra replicas for `search` and `annotator` services based on real-time resource usage.
+4. Before first deploy or credential rotation, run `scripts/provision-k8s-secrets.sh`; never commit the generated credentials. See [k8s/SECRETS.md](k8s/SECRETS.md).
