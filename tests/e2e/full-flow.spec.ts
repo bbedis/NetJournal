@@ -108,8 +108,8 @@ test.describe('NetJournal E2E — full production simulation', () => {
     await page.getByLabel('Search articles').fill('zzq-nonexistent-query-918273');
     await page.getByLabel('Search articles').press('Enter');
 
-    await expect(
-      page.getByText('No results found').or(page.locator('.empty-state')),
-    ).toBeVisible({ timeout: 10_000 });
+    // .empty-state is the container; its child <h3> also reads "No results found", so the
+    // combined locator matched two nodes and tripped strict mode. Target the container alone.
+    await expect(page.locator('.empty-state')).toBeVisible({ timeout: 10_000 });
   });
 });
