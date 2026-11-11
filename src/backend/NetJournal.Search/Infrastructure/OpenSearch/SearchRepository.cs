@@ -43,15 +43,19 @@ public class SearchRepository : ISearchRepository
     {
         var metadata = article.Metadata?.RootElement;
 
+        // The article metadata stored in Postgres is the raw `System.Text.Json` default
+        // serialisation of EntityMetadata, so its keys are PascalCase (Companies/Persons/…).
+        // Lookups are case-tolerant (see TryGetProp) so the index side never silently drops a
+        // facet to [] because of a casing mismatch — that was the empty-facets bug.
         var searchMetadata = new SearchMetadata
         {
-            Companies = SplitJsonArray(metadata, "companies"),
-            Persons = SplitJsonArray(metadata, "persons"),
-            Countries = SplitJsonArray(metadata, "countries"),
-            Cities = SplitJsonArray(metadata, "cities"),
-            Events = SplitJsonArray(metadata, "events"),
-            Tags = SplitJsonArray(metadata, "tags"),
-            EventDate = GetJsonProperty<string>(metadata, "event_date")
+            Companies = SplitJsonArray(metadata, "Companies"),
+            Persons = SplitJsonArray(metadata, "Persons"),
+            Countries = SplitJsonArray(metadata, "Countries"),
+            Cities = SplitJsonArray(metadata, "Cities"),
+            Events = SplitJsonArray(metadata, "Events"),
+            Tags = SplitJsonArray(metadata, "Tags"),
+            EventDate = GetJsonProperty<string>(metadata, "EventDate")
         };
 
         var doc = new SearchDocument
@@ -164,13 +168,27 @@ public class SearchRepository : ISearchRepository
         return new SearchResult(articles, total, facets);
     }
 
+    // Case-tolerant lookup: the DB jsonb is PascalCase (STJ default) but we don't want a casing
+    // drift to silently empty a facet, so try the exact name first, then fall back to a
+    // case-insensitive scan of the object's properties.
+    private static JsonElement? TryGetProp(JsonElement? element, string propertyName)
+    {
+        if (element == null || element.Value.ValueKind != JsonValueKind.Object)
+            return null;
+        if (element.Value.TryGetProperty(propertyName, out var exact))
+            return exact;
+        foreach (var prop in element.Value.EnumerateObject())
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                return prop.Value;
+        return null;
+    }
+
     private static string[] SplitJsonArray(JsonElement? element, string propertyName)
     {
-        if (element == null || !element.Value.TryGetProperty(propertyName, out var prop))
+        var prop = TryGetProp(element, propertyName);
+        if (prop == null || prop.Value.ValueKind != JsonValueKind.Array || prop.Value.GetArrayLength() == 0)
             return [];
-        if (prop.ValueKind != JsonValueKind.Array || prop.GetArrayLength() == 0)
-            return [];
-        return prop.EnumerateArray()
+        return prop.Value.EnumerateArray()
             .Select(e => e.GetString() ?? "")
             .Where(s => !string.IsNullOrEmpty(s))
             .ToArray();
@@ -178,10 +196,11 @@ public class SearchRepository : ISearchRepository
 
     private static T? GetJsonProperty<T>(JsonElement? element, string propertyName)
     {
-        if (element == null || !element.Value.TryGetProperty(propertyName, out var prop))
+        var prop = TryGetProp(element, propertyName);
+        if (prop == null)
             return default;
-        return prop.ValueKind == JsonValueKind.String
-            ? (T)(object)prop.GetString()!
+        return prop.Value.ValueKind == JsonValueKind.String
+            ? (T)(object)prop.Value.GetString()!
             : default;
     }
 

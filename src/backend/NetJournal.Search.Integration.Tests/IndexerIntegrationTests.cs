@@ -171,4 +171,59 @@ public class IndexerIntegrationTests : IAsyncLifetime
         result.Facets.Tags.Should().Contain("search");
         result.Facets.Tags.Should().Contain("performance");
     }
+
+    // Regression for the empty-facets bug. AnnotateHandler stores metadata in Postgres as the raw
+    // System.Text.Json default serialisation of EntityMetadata => PascalCase keys
+    // (Companies/Persons/Countries/…). IndexAsync used to read lowercase keys and
+    // JsonElement.TryGetProperty is case-sensitive, so every lookup missed and every facet was
+    // indexed empty => the search/aggregation returned 0 buckets. This feeds the exact PascalCase
+    // JSON the pipeline writes through the real IndexAsync and asserts the facet survives.
+    [Fact]
+    public async Task IndexAsync_ShouldPopulateFacets_FromPascalCaseDbMetadata()
+    {
+        var metadata = JsonDocument.Parse(JsonSerializer.Serialize(new EntityMetadata(
+            companies: ["Iran", "Hormuz Shipping"],
+            persons: ["Donald J. Trump"],
+            countries: ["US", "IR"],
+            events: ["Attaques dans le détroit d'Hormuz"],
+            tags: ["oil", "Iran"])));
+
+        var article = new Article(
+            Id: Guid.NewGuid(),
+            Title: "Oil falls as Trump signals restraint on Iran",
+            Content: "Oil prices fell as Trump signaled restraint on Iran amid fresh Hormuz shipping attacks.",
+            Url: "https://reuters.test/hormuz",
+            SourceName: "Reuters",
+            SourceType: "api",
+            PublishedAt: null,
+            CollectedAt: DateTime.UtcNow,
+            Status: "annotated",
+            Metadata: metadata,
+            CreatedAt: DateTime.UtcNow,
+            UpdatedAt: DateTime.UtcNow);
+
+        var options = Microsoft.Extensions.Options.Options.Create(new NetJournal.Search.Application.SearchOptions { IndexName = _osIndexName });
+        var repo = new SearchRepository(options, _osUrl);
+
+        await repo.IndexAsync(article, CancellationToken.None);
+        await Task.Delay(1500); // auto-refresh
+
+        var result = await new SearchQueryHandler(repo).HandleAsync(new ArticleSearchQuery(
+            Query: null,
+            Companies: ["Iran"],
+            Persons: null,
+            Countries: null,
+            Cities: null,
+            Events: null,
+            Tags: null,
+            FromDate: null,
+            ToDate: null,
+            Page: 1, PageSize: 20), CancellationToken.None);
+
+        result.Hits.Should().HaveCount(1);
+        result.Facets.Companies.Should().Contain("Iran").And.Contain("Hormuz Shipping");
+        result.Facets.Persons.Should().Contain("Donald J. Trump");
+        result.Facets.Countries.Should().Contain("US").And.Contain("IR");
+        result.Facets.Tags.Should().Contain("oil");
+    }
 }
