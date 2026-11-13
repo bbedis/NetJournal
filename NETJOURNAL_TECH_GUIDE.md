@@ -493,9 +493,14 @@ Gestion des rate limits : utiliser Polly (Retry, Circuit Breaker, RateLimiter) p
 
 
 # LLM Extraction (test rapide)
-curl -X POST http://localhost:11434/v1/chat/completions \
+# Default backend is a LOCAL LM Studio server (OpenAI-compatible) on :1234/v1, model gpt-oss-20b.
+# The API key is ignored by LM Studio/Ollama but the SDK needs a non-empty value -> "none".
+# Text mode: gpt-oss-20b REJECTS response_format "json_object", so the JSON shape is set by the
+# system prompt and the first JSON object is pulled out of the free-form text afterwards.
+curl -X POST http://localhost:1234/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"llama3.1","messages":[{"role":"user","content":"..."}],"temperature":0.1,"response_format":{"type":"json_object"}}'
+  -H "Authorization: Bearer none" \
+  -d '{"model":"gpt-oss-20b","messages":[{"role":"user","content":"..."}],"temperature":0}'
 
 
 ## using openai example
@@ -509,12 +514,14 @@ using OpenAI.Chat;
 // ==========================================
 // 1. Configuration & Client Initialization
 // ==========================================
-var ollamaEndpoint = new Uri("http://localhost:11434/v1");
-var modelName = "qwen2.5:7b"; // Best local model for JSON extraction
+// Default = local LM Studio (OpenAI-compatible). Override Llm:Endpoint / Llm:Model / Llm:ApiKey per env.
+var endpoint = new Uri("http://localhost:1234/v1");
+var modelName = "gpt-oss-20b";        // configurable: gpt-4o-mini, qwen3, ...
+var apiKey = "none";                 // ignored by LM Studio/Ollama, required by the SDK
 
-// Ollama ignores the API key, but the SDK requires a non-empty string
-var clientOptions = new OpenAIClientOptions { Endpoint = ollamaEndpoint };
-var chatClient = new ChatClient(modelName, "ollama", clientOptions);
+// The SDK requires a non-empty credential string even though LM Studio/Ollama ignore it.
+var clientOptions = new OpenAIClientOptions { Endpoint = endpoint };
+var chatClient = new OpenAIClient(apiKey, clientOptions).GetChatClient(modelName);
 
 // ==========================================
 // 2. Messages (Using C# 12/13/14 Collection Expressions)
@@ -533,7 +540,7 @@ Console.WriteLine($"🧠 Querying local model '{modelName}'...\n");
 var options = new ChatCompletionOptions 
 { 
     Temperature = 0, 
-    ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat() 
+    // Text mode: gpt-oss-20b rejects response_format "json_object"; shape enforced by the prompt. 
 };
 
 try

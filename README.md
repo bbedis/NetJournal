@@ -94,7 +94,7 @@ NetJournal/
 │   │   ├── NetJournal.sln                     # Main .NET Solution
 │   │   ├── NetJournal.Shared/                 # Shared domain contracts & custom dispatcher
 │   │   ├── NetJournal.Collector/              # Article harvester service
-│   │   ├── NetJournal.Annotator/              # Metadata extractor using Ollama
+│   │   ├── NetJournal.Annotator/              # Metadata extractor (LLM via Llm:Endpoint)
 │   │   ├── NetJournal.Search/                 # ASP.NET Search API
 │   │   └── *.Tests/                           # Unit and Integration test suites
 │   └── frontend/

@@ -1,21 +1,22 @@
 # 📖 NetJournal — AI Context & Development Guidelines
-NetJournal est une application de veille actualitaire et financière qui collecte environ 2000 articles par cycle depuis des sources gratuites (flux RSS, APIs publiques, scraping simple). Chaque article est enrichi automatiquement par un LLM local (Ollama) qui extrait des métadonnées structurées : entreprises, personnes, pays, villes, événements, dates et tags. Ces données sont stockées dans PostgreSQL puis indexées dans OpenSearch pour permettre une recherche avancée avec facettes. Le backend en .NET 10 adopte une architecture microservices et Clean Architecture, sans MediatR (remplacé par un Dispatcher maison). Le frontend Angular 21 offre une interface moderne et fluide. L’ensemble est orchestré sur Kubernetes (cron job pour la collecte, workers RabbitMQ pour l’annotation et l’indexation). L’objectif est de fournir un moteur de recherche rapide et filtré sur l’actualité, entièrement autonome et gratuit.
+NetJournal est une application de veille actualitaire et financière qui collecte environ 2000 articles par cycle depuis des sources gratuites (flux RSS, APIs publiques, scraping simple). Chaque article est enrichi automatiquement par un LLM local (LM Studio, OpenAI-compatible ; endpoint configurable via `Llm:Endpoint`) qui extrait des métadonnées structurées : entreprises, personnes, pays, villes, événements, dates et tags. Ces données sont stockées dans PostgreSQL puis indexées dans OpenSearch pour permettre une recherche avancée avec facettes. Le backend en .NET 10 adopte une architecture microservices et Clean Architecture, sans MediatR (remplacé par un Dispatcher maison). Le frontend Angular 21 offre une interface moderne et fluide. L’ensemble est orchestré sur Kubernetes (cron job pour la collecte, workers RabbitMQ pour l’annotation et l’indexation). L’objectif est de fournir un moteur de recherche rapide et filtré sur l’actualité, entièrement autonome et gratuit.
 
 ## Structure du projet
 src/
 ├─ backend/
 │  ├─ NetJournal.sln
-│  ├─ NetJournal.Search/
-│  ├─ NetJournal.Shared/
-│  ├─ NetJournal.Feature/
-│  ├─ NetJournal.sln
+│  ├─ NetJournal.Shared/          # domain + app + infra: Dispatcher, repos, abstractions
+│  ├─ NetJournal.Collector/       # K8s CronJob: harvester
+│  ├─ NetJournal.Annotator/       # MassTransit consumer: LLM enrichment
+│  ├─ NetJournal.Search/          # OpenSearch index + Search API (hosts IndexerConsumer)
+│  ├─ *.Unit.Tests / *.Integration.Tests/   # per-service test projects
 │  └─ ...
 ├─ frontend/
-│  └─ netjournal-app/
+│  └─ netjournal-app/            # Angular 21
 
 # directive de developpement 
 In-Memory should be only in tests in TDD or BDD and never any where else
-tests projects should be xUnit, NetJournal.Feature.Unit.Tests : TDD and BDD and NetJournal.Feature.Integration.Tests
+tests projects should be xUnit; each service has its own <Service>.Unit.Tests (TDD + BDD) and <Service>.Integration.Tests (e.g. NetJournal.Annotator.Unit.Tests, NetJournal.Annotator.Integration.Tests, NetJournal.Search.*, NetJournal.Shared.*)
 tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best practices
 NetJournal.Feature => Feature here means that what feature is requested in the sprint like Collector so NetJournal.Collector
 
@@ -59,8 +60,8 @@ Lorsque Claude Code ou un agent local (Qwen 2.5/3.6) travaille sur ce projet :
    - Après chaque modification de code, exécuter les tests locaux immédiatement pour valider la non-régression.
      * Backend: `dotnet test src/backend/`
      * Frontend: `npm run test:unit --prefix src/frontend/netjournal-app`
-3. **Collaboration avec Ollama Local** :
-   - Pour les tâches de génération de tests unitaires complexes ou d'analyse statique de code, l'agent peut exécuter des scripts locaux ou interroger Ollama directement (`curl http://localhost:11434/api/generate`) afin de déléguer du traitement.
+3. **Collaboration avec le LLM local** :
+   - L'endpoint par défaut du projet est LM Studio (OpenAI-compatible) sur `http://localhost:1234/v1`, modèle `gpt-oss-20b` (clé `Llm:Endpoint`). L'agent peut déléguer des tâches (génération de tests complexes, analyse statique) à ce serveur via `curl http://localhost:1234/v1/chat/completions`.
 4. **Sécurité Git** :
    - Ne jamais forcer l'ajout de fichiers système (`.DS_Store`) ou de répertoires de cache temporaire (`.angular/`, `dist/`, `node_modules/`, `design-system/`). Respecter scrupuleusement le fichier `.gitignore`.
    - Toujours exécuter `git status` pour valider l'état du working tree avant de proposer des modifications de fichiers de configuration.
