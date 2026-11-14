@@ -96,7 +96,8 @@ search_output.txt
 search_stdout.txt
 
 # --- Local stray dirs (macOS / ad-hoc runtime output, never commit) ---
-Library/
+# Anchored to the repo root so a future nested source dir named Library/ is not ignored.
+/Library/
 
 # --- K8s secrets: the template is generated locally, never committed (see k8s/SECRETS.md) ---
 # NOTE: `02-secrets.yaml` holds REAL plaintext creds; the patterns below previously did NOT
