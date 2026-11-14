@@ -31,7 +31,7 @@ public class CollectArticlesHandler(
         }
 
         var newArticlesList = await repo.InsertUniqueAsync(allArticles, ct);
-        var newArticles = newArticlesList as Article[] ?? newArticlesList.ToArray();
+        var newArticles = newArticlesList.ToArray();
         var newCount = newArticles.Length;
         foreach (var article in newArticles)
         {

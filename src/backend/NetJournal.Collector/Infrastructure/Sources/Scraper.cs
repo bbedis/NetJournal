@@ -88,7 +88,9 @@ public class Scraper : ISourceReader
                 return nodes.ToArray();
         }
 
-        // Fallback to hardcoded patterns
+        // Fallback to generic heuristics when a source has no CSS selector / XPath.
+        // shortcut: the /YYYY terms are a fixed list — extend them (or set ArticleXpath per
+        // source) when a date-keyed source stops matching. Prefer configuring ArticleXpath.
         return doc.DocumentNode.SelectNodes(
                 "//a[contains(@href, '/a/') or contains(@href, '/article/') or contains(@href, '/2026') or contains(@href, '/2025')]")
             ?.ToArray() ?? [];
