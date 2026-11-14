@@ -102,6 +102,46 @@ test.describe('NetJournal E2E — full production simulation', () => {
     await expect(page).toHaveURL(/search/);
   });
 
+  // ── Filtering: clicking a facet chip re-queries the backend and narrows results ──
+  // Gated on live data: the readiness gate above only passes once the pipeline has
+  // produced + LLM-enriched a GATE_QUERY article, so a real facet chip exists here.
+  test(`UI: facet filter narrows results for "${GATE_QUERY}"`, async ({ page }) => {
+    await page.goto('/search');
+    await page.getByLabel('Search articles').fill(GATE_QUERY);
+    await page.getByLabel('Search articles').press('Enter');
+
+    // Precondition: a live result set AND at least one clickable facet chip (companies group first).
+    await expect(page.locator('app-article-card').first()).toBeVisible({ timeout: 30_000 });
+    const chip = page.locator('app-search-filters .filter-chip').first();
+    await expect(chip).toBeVisible({ timeout: 10_000 });
+
+    const count = page.locator('.results-count');
+    const totalBefore = (await count.textContent())?.trim() ?? '';
+
+    // Click the first facet chip → the UI must re-query the backend and refresh the count.
+    await chip.click();
+
+    // Wait for the backend re-query to update the UI: the count must change (results narrowed).
+    // NOTE: a `.not.toEqual` matcher resolves to void, so the new value is read separately below.
+    await expect
+      .poll(
+        async () => (await count.textContent())?.trim() ?? '',
+        {
+          timeout: 15_000,
+          message: `filter click did not update the result count (still "${totalBefore}")`,
+        },
+      )
+      .not.toEqual(totalBefore);
+
+    // Now that the UI has refreshed, read the new count and assert it did not widen.
+    const totalAfter = (await count.textContent())?.trim() ?? '';
+    const num = (s: string) => Number(s.replace(/[^\d]/g, '')) || 0;
+    expect(num(totalAfter), `count widened: ${totalBefore} -> ${totalAfter}`).toBeLessThanOrEqual(num(totalBefore));
+
+    // The clicked chip is now marked active.
+    await expect(chip).toHaveClass(/active/);
+  });
+
   // ── UI: an unknown query shows the empty state ──
   test('UI: unknown query shows no-results state', async ({ page }) => {
     await page.goto('/search');

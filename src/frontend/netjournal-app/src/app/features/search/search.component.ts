@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, inject, computed, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, computed, effect, ChangeDetectionStrategy } from '@angular/core';
 import { FormControl, FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { MatToolbarModule } from '@angular/material/toolbar';
@@ -202,6 +202,15 @@ export class SearchComponent implements OnInit, OnDestroy {
   get tags(): string[] { return this.state.tags; }
 
   private subscription: Subscription | null = null;
+  // Facet chips live in SearchStateService, which the text pipeline does not watch.
+  // Re-run the search whenever any facet is active so results narrow live on chip click.
+  private readonly facetEffect = effect(() => {
+    const active =
+      this.state.companies.length || this.state.persons.length ||
+      this.state.countries.length || this.state.cities.length ||
+      this.state.events.length || this.state.tags.length;
+    if (active) this.runSearch();
+  });
 
   ngOnInit(): void {
     this.subscription = this.searchControl.valueChanges.pipe(
@@ -213,6 +222,20 @@ export class SearchComponent implements OnInit, OnDestroy {
         return this.articleService.search(q);
       })
     ).subscribe({
+      next: (result) => {
+        this.state.setResults(result);
+        this.state.setIsLoading(false);
+      },
+      error: () => {
+        this.state.setIsLoading(false);
+      }
+    });
+  }
+
+  private runSearch(): void {
+    this.state.setIsLoading(true);
+    const q = this.state.toSearchQuery();
+    this.articleService.search(q).subscribe({
       next: (result) => {
         this.state.setResults(result);
         this.state.setIsLoading(false);
