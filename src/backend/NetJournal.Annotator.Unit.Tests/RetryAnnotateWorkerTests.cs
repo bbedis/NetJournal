@@ -89,4 +89,22 @@ public class RetryAnnotateWorkerTests
         await repo.Received(1).GetByStatusAsync("pending_annotation", 42, Arg.Is<DateTime?>(d => d.HasValue && Math.Abs((d.Value - cutoff).TotalSeconds) < 5), Arg.Any<CancellationToken>());
         await repo.Received(1).GetByStatusAsync("failed", 42, Arg.Is<DateTime?>(d => d.HasValue && Math.Abs((d.Value - cutoff).TotalSeconds) < 5), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task SweepAsync_ShouldNotSweep_Terminal_Statuses()
+    {
+        // "skipped" (body-less) and "annotated" are terminal: the sweep must never re-drive them,
+        // otherwise a skipped row loops forever and annotated rows are re-annotated every tick.
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByStatusAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<Article>());
+        var publish = Substitute.For<IPublishEndpoint>();
+        var worker = new RetryAnnotateWorker(
+            repo, publish, Substitute.For<IConfiguration>(), NullLogger<RetryAnnotateWorker>.Instance);
+
+        await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
+
+        await repo.DidNotReceive().GetByStatusAsync("skipped", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+        await repo.DidNotReceive().GetByStatusAsync("annotated", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+    }
 }

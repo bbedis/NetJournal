@@ -122,4 +122,43 @@ public class AnnotateHandlerTests
         await bus.DidNotReceive()
             .Publish(Arg.Any<AnnotatorDoneMessage>(), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task HandleAsync_ShouldMark_Skipped_WhenContentEmpty()
+    {
+        var articleId = Guid.NewGuid();
+        var article = new Article(
+            Id: articleId,
+            Title: "Scraped list link",
+            Content: "   ",
+            Url: "https://example.com",
+            SourceName: "Test",
+            SourceType: "scraper",
+            PublishedAt: null,
+            CollectedAt: DateTime.UtcNow,
+            Status: "pending_annotation",
+            Metadata: System.Text.Json.JsonDocument.Parse("{}"),
+            CreatedAt: DateTime.UtcNow,
+            UpdatedAt: DateTime.UtcNow);
+
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
+
+        var llm = Substitute.For<ILlmClient>();
+        var bus = Substitute.For<IPublishEndpoint>();
+
+        var handler = new AnnotateHandler(repo, llm, bus);
+
+        var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
+
+        result.ArticleId.Should().Be(articleId);
+        result.Metadata.IsEmpty.Should().BeTrue();
+
+        // Body-less input is terminal: no LLM call, marked "skipped", never indexed downstream.
+        await llm.DidNotReceive().ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await repo.Received(1).UpdateAsync(
+            Arg.Is<Article>(a => a.Status == "skipped"), Arg.Any<CancellationToken>());
+        await bus.DidNotReceive()
+            .Publish(Arg.Any<AnnotatorDoneMessage>(), Arg.Any<CancellationToken>());
+    }
 }

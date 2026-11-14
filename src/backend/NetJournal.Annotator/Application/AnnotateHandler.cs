@@ -19,6 +19,16 @@ public class AnnotateHandler(
         var article = await repo.GetByIdAsync(cmd.ArticleId, ct)
             ?? throw new NotFoundException($"Article {cmd.ArticleId} not found");
 
+        // Body-less articles (e.g. scraper list-page links) have no text to extract from.
+        // Mark them "skipped" so they are neither indexed as hollow "annotated" metadata nor
+        // looped forever by the retry worker — a terminal, not a retryable miss.
+        if (string.IsNullOrWhiteSpace(article.Content))
+        {
+            article = article with { Status = "skipped" };
+            await repo.UpdateAsync(article, ct);
+            return new AnnotateResult(article.Id, EntityMetadata.Empty);
+        }
+
         EntityMetadata metadata;
         bool failed;
         try
