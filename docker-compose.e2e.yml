@@ -61,7 +61,7 @@ services:
         condition: service_healthy
     volumes:
       - ./tests/e2e/seed-test-data.sh:/seed.sh:ro
-    entrypoint: ["sh", "-c", "apk add --no-cache postgresql-client && sh /seed.sh"]
+    entrypoint: ["sh", "-c", "apk add --no-cache postgresql-client curl && sh /seed.sh"]
     environment:
       OPENSEARCH_URL: http://opensearch:9200
       OPENSEARCH_INDEX: netjournal-articles

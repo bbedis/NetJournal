@@ -24,8 +24,8 @@ echo "✅ Postgres is up"
 
 # ── Create OpenSearch index with mapping ──
 echo "📦 Creating OpenSearch index '$INDEX' ..."
-wget -q -O /dev/null --method=PUT --header="Content-Type: application/json" \
-  --body-data='{
+curl -fsS -X PUT -H "Content-Type: application/json" \
+  --data-raw '{
   "settings": { "number_of_shards": 1, "number_of_replicas": 0 },
   "mappings": {
     "properties": {
@@ -52,7 +52,7 @@ wget -q -O /dev/null --method=PUT --header="Content-Type: application/json" \
       "updatedAt":   { "type": "date" }
     }
   }
-}' "$OS_URL/$INDEX" 2>/dev/null || echo "(index may already exist)"
+}' "$OS_URL/$INDEX" >/dev/null 2>&1 || echo "(index may already exist)"
 
 # ── Seed articles into OpenSearch ──
 echo "📝 Seeding test articles into OpenSearch ..."
@@ -64,8 +64,8 @@ ARTICLE3_ID="a0000000-0000-0000-0000-000000000003"
 seed_article() {
   local id="$1"
   local body="$2"
-  wget -q -O /dev/null --method=PUT --header="Content-Type: application/json" \
-    --body-data="$body" "$OS_URL/$INDEX/_doc/$id"
+  curl -fsS -X PUT -H "Content-Type: application/json" \
+    --data-raw "$body" "$OS_URL/$INDEX/_doc/$id"
 }
 
 seed_article "$ARTICLE1_ID" '{
@@ -170,7 +170,7 @@ ON CONFLICT (id) DO NOTHING;
 SQL
 
 # ── Force OpenSearch refresh ──
-wget -q -O /dev/null --method=POST "$OS_URL/$INDEX/_refresh"
+curl -fsS -X POST "$OS_URL/$INDEX/_refresh" >/dev/null 2>&1
 
 echo "✅ Seeded 3 test articles into OpenSearch + Postgres"
 echo "🎯 Ready for E2E tests!"
