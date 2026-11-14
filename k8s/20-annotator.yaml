@@ -6,7 +6,9 @@ metadata:
   labels:
     app: annotator
 spec:
-  replicas: 2
+  # Single replica: the local 20B LLM is serial (Program.cs sets ConcurrentMessageLimit=1),
+  # so a 2nd pod adds no throughput but DOES double-fire RetryAnnotateWorker's sweep.
+  replicas: 1
   selector:
     matchLabels:
       app: annotator
