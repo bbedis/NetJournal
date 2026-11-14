@@ -133,11 +133,14 @@ public class SearchRepository : ISearchRepository
                     if (query.Tags != null && query.Tags.Length > 0)
                         b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Tags.Suffix("keyword")).Terms(query.Tags)));
 
-                    // Date range filter
-                    if (!string.IsNullOrWhiteSpace(query.FromDate) && DateTime.TryParse(query.FromDate, out var from))
-                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).GreaterThanOrEquals(from)));
-                    if (!string.IsNullOrWhiteSpace(query.ToDate) && DateTime.TryParse(query.ToDate, out var to))
-                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).LessThanOrEquals(to)));
+                    // Date range filter. Dates are read as UTC days (storage is
+                    // TimestampTz/UTC): From = start of that day, To = end of that day, so
+                    // "from 2026-01-01 to 2026-01-02" is inclusive of both days and not
+                    // shifted by the server's local time zone.
+                    if (DateTime.TryParse(query.FromDate, out var from))
+                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).GreaterThanOrEquals(from.Date)));
+                    if (DateTime.TryParse(query.ToDate, out var to))
+                        b.Filter(f => f.DateRange(dr => dr.Field(d => d.PublishedAt).LessThan(to.Date.AddDays(1))));
 
                     return b;
                 }))
