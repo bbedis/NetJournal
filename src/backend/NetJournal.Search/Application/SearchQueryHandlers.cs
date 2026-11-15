@@ -29,7 +29,12 @@ public class GetAllArticlesQueryHandler(ISearchRepository repository)
     public async Task<PaginatedResult<Article>> HandleAsync(GetAllArticlesQuery query, CancellationToken ct)
     {
         var result = await repository.SearchAsync(
-            new ArticleSearchQuery(query.Query, query.Companies, query.Persons, query.Countries, query.Cities, query.Events, query.Tags, query.FromDate, query.ToDate, query.Page, query.PageSize),
+            new ArticleSearchQuery(
+                Query: query.Query, Companies: query.Companies, Persons: query.Persons,
+                Countries: query.Countries, Cities: query.Cities,
+                Events: query.Events, Tags: query.Tags,
+                Year: query.Year, Month: query.Month, Day: query.Day,
+                Page: query.Page, PageSize: query.PageSize),
             ct);
         return new PaginatedResult<Article>(result.Hits, result.Total, query.Page, query.PageSize);
     }

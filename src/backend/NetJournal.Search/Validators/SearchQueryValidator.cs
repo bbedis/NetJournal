@@ -14,14 +14,6 @@ public class SearchQueryValidator : AbstractValidator<ArticleSearchQuery>
             .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
             .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
 
-        RuleFor(x => x.FromDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("FromDate must be a valid date format");
-
-        RuleFor(x => x.ToDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("ToDate must be a valid date format");
-
         RuleForEach(x => x.Companies).MaximumLength(100);
         RuleForEach(x => x.Persons).MaximumLength(100);
         RuleForEach(x => x.Countries).MaximumLength(100);
@@ -34,6 +26,8 @@ public class SearchQueryValidator : AbstractValidator<ArticleSearchQuery>
         RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
+
+        DateDrilldownValidation.AddRules(this, x => x.Year, x => x.Month, x => x.Day);
     }
 }
 
@@ -48,14 +42,6 @@ public class GetAllArticlesQueryValidator : AbstractValidator<GetAllArticlesQuer
             .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
             .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
 
-        RuleFor(x => x.FromDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("FromDate must be a valid date format");
-
-        RuleFor(x => x.ToDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("ToDate must be a valid date format");
-
         RuleForEach(x => x.Companies).MaximumLength(100);
         RuleForEach(x => x.Persons).MaximumLength(100);
         RuleForEach(x => x.Countries).MaximumLength(100);
@@ -68,6 +54,8 @@ public class GetAllArticlesQueryValidator : AbstractValidator<GetAllArticlesQuer
         RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
+
+        DateDrilldownValidation.AddRules(this, x => x.Year, x => x.Month, x => x.Day);
     }
 }
 
@@ -82,14 +70,6 @@ public class ArticleSearchRequestValidator : AbstractValidator<ArticleSearchRequ
             .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
             .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
 
-        RuleFor(x => x.FromDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("FromDate must be a valid date format");
-
-        RuleFor(x => x.ToDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("ToDate must be a valid date format");
-
         RuleForEach(x => x.Companies).MaximumLength(100);
         RuleForEach(x => x.Persons).MaximumLength(100);
         RuleForEach(x => x.Countries).MaximumLength(100);
@@ -102,6 +82,8 @@ public class ArticleSearchRequestValidator : AbstractValidator<ArticleSearchRequ
         RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
+
+        DateDrilldownValidation.AddRules(this, x => x.Year, x => x.Month, x => x.Day);
     }
 }
 
@@ -116,14 +98,6 @@ public class GetArticlesRequestValidator : AbstractValidator<GetArticlesRequest>
             .MaximumLength(300).WithMessage("Query must not exceed 300 characters")
             .Must(q => q == null || !q.Contains('\0')).WithMessage("Query must not contain null characters");
 
-        RuleFor(x => x.FromDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("FromDate must be a valid date format");
-
-        RuleFor(x => x.ToDate)
-            .Must(d => string.IsNullOrWhiteSpace(d) || DateTime.TryParse(d, out _))
-            .WithMessage("ToDate must be a valid date format");
-
         RuleForEach(x => x.Companies).MaximumLength(100);
         RuleForEach(x => x.Persons).MaximumLength(100);
         RuleForEach(x => x.Countries).MaximumLength(100);
@@ -136,10 +110,42 @@ public class GetArticlesRequestValidator : AbstractValidator<GetArticlesRequest>
         RuleFor(x => x.Cities).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Events).Must(SearchValidationLimits.HaveAtMost50Values);
         RuleFor(x => x.Tags).Must(SearchValidationLimits.HaveAtMost50Values);
+
+        DateDrilldownValidation.AddRules(this, x => x.Year, x => x.Month, x => x.Day);
     }
 }
 
 internal static class SearchValidationLimits
 {
     public static bool HaveAtMost50Values(string[]? values) => values is null || values.Length <= 50;
+
+    // Date drilldown ranges (spec): null-allowed; year ∈ [1970, currentYear+1], month ∈ [1,12], day ∈ [1,31].
+    public static bool ValidYear(int? year) => year is null || (year >= 1970 && year <= DateTime.UtcNow.Year + 1);
+    public static bool ValidMonth(int? month) => month is null || month is >= 1 and <= 12;
+    public static bool ValidDay(int? day) => day is null || day is >= 1 and <= 31;
+}
+
+/// <summary>
+/// Shared date drilldown rules — one definition applied to all four validators
+/// (SearchQueryValidator, GetAllArticlesQueryValidator, ArticleSearchRequestValidator,
+/// GetArticlesRequestValidator) instead of 12 copies.
+/// </summary>
+internal static class DateDrilldownValidation
+{
+    public static void AddRules<T>(
+        AbstractValidator<T> validator,
+        System.Linq.Expressions.Expression<Func<T, int?>> year,
+        System.Linq.Expressions.Expression<Func<T, int?>> month,
+        System.Linq.Expressions.Expression<Func<T, int?>> day)
+    {
+        validator.RuleFor(year)
+            .Must(SearchValidationLimits.ValidYear)
+            .WithMessage("Year must be between 1970 and the next year");
+        validator.RuleFor(month)
+            .Must(SearchValidationLimits.ValidMonth)
+            .WithMessage("Month must be between 1 and 12");
+        validator.RuleFor(day)
+            .Must(SearchValidationLimits.ValidDay)
+            .WithMessage("Day must be between 1 and 31");
+    }
 }

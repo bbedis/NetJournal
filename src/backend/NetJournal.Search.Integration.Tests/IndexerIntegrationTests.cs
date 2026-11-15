@@ -158,8 +158,6 @@ public class IndexerIntegrationTests : IAsyncLifetime
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 1, PageSize: 20), CancellationToken.None);
 
         // Assert
@@ -216,8 +214,6 @@ public class IndexerIntegrationTests : IAsyncLifetime
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 1, PageSize: 20), CancellationToken.None);
 
         result.Hits.Should().HaveCount(1);

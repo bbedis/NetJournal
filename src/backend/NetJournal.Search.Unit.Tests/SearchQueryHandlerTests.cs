@@ -34,8 +34,6 @@ public class SearchQueryHandlerTests
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 1,
             PageSize: 20);
 
@@ -80,13 +78,95 @@ public class SearchQueryHandlerTests
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 1, PageSize: 50);
         var result = await handler.HandleAsync(query, CancellationToken.None);
 
         // Assert
         result.Hits.Should().HaveCount(2);
         result.Total.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPassThrough_DateDrilldownParams()
+    {
+        // Arrange
+        var repo = Substitute.For<ISearchRepository>();
+        repo.SearchAsync(Arg.Any<ArticleSearchQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new SearchResult([], 0, new SearchFacets([], [], [], [], [], [])));
+        var handler = new SearchQueryHandler(repo);
+
+        // Act — year+month+day
+        await handler.HandleAsync(new ArticleSearchQuery(
+            Query: null, Companies: null, Persons: null, Countries: null, Cities: null,
+            Events: null, Tags: null,
+            Year: 2026, Month: 6, Day: 15, Page: 1, PageSize: 20), CancellationToken.None);
+
+        // Assert — passthrough intact
+        await repo.Received(1).SearchAsync(
+            Arg.Is<ArticleSearchQuery>(q => q.Year == 2026 && q.Month == 6 && q.Day == 15),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPassThrough_YearAndMonthOnly()
+    {
+        // Arrange
+        var repo = Substitute.For<ISearchRepository>();
+        repo.SearchAsync(Arg.Any<ArticleSearchQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new SearchResult([], 0, new SearchFacets([], [], [], [], [], [])));
+        var handler = new SearchQueryHandler(repo);
+
+        // Act
+        await handler.HandleAsync(new ArticleSearchQuery(
+            Query: "acme", Companies: null, Persons: null, Countries: null, Cities: null,
+            Events: null, Tags: null,
+            Year: 2026, Month: 6, Page: 1, PageSize: 20), CancellationToken.None);
+
+        // Assert — day stays null
+        await repo.Received(1).SearchAsync(
+            Arg.Is<ArticleSearchQuery>(q => q.Year == 2026 && q.Month == 6 && q.Day == null),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPassThrough_YearOnly()
+    {
+        // Arrange
+        var repo = Substitute.For<ISearchRepository>();
+        repo.SearchAsync(Arg.Any<ArticleSearchQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new SearchResult([], 0, new SearchFacets([], [], [], [], [], [])));
+        var handler = new SearchQueryHandler(repo);
+
+        // Act
+        await handler.HandleAsync(new ArticleSearchQuery(
+            Query: null, Companies: null, Persons: null, Countries: null, Cities: null,
+            Events: null, Tags: null,
+            Year: 2026, Page: 1, PageSize: 20), CancellationToken.None);
+
+        // Assert
+        await repo.Received(1).SearchAsync(
+            Arg.Is<ArticleSearchQuery>(q => q.Year == 2026 && q.Month == null && q.Day == null),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPassThrough_AllDateParamsNull()
+    {
+        // Arrange
+        var repo = Substitute.For<ISearchRepository>();
+        repo.SearchAsync(Arg.Any<ArticleSearchQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new SearchResult([], 0, new SearchFacets([], [], [], [], [], [])));
+        var handler = new SearchQueryHandler(repo);
+
+        // Act
+        await handler.HandleAsync(new ArticleSearchQuery(
+            Query: null, Companies: null, Persons: null, Countries: null, Cities: null,
+            Events: null, Tags: null,
+            Page: 1, PageSize: 20), CancellationToken.None);
+
+        // Assert — all null (existing path untouched)
+        await repo.Received(1).SearchAsync(
+            Arg.Is<ArticleSearchQuery>(q => q.Year == null && q.Month == null && q.Day == null),
+            Arg.Any<CancellationToken>());
     }
 }

@@ -8,8 +8,9 @@ public record ArticleSearchRequest(
     string[]? Cities,
     string[]? Events,
     string[]? Tags,
-    string? FromDate,
-    string? ToDate,
+    int? Year = null,
+    int? Month = null,
+    int? Day = null,
     int Page = 1,
     int PageSize = 20);
 
@@ -21,7 +22,8 @@ public record GetArticlesRequest(
     string[]? Cities = null,
     string[]? Events = null,
     string[]? Tags = null,
-    string? FromDate = null,
-    string? ToDate = null,
+    int? Year = null,
+    int? Month = null,
+    int? Day = null,
     int Page = 1,
     int PageSize = 20);

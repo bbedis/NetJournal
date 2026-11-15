@@ -158,8 +158,11 @@ try
         CancellationToken ct) =>
     {
         var query = new GetAllArticlesQuery(
-            request.Query, request.Companies, request.Persons, request.Countries, request.Cities,
-            request.Events, request.Tags, request.FromDate, request.ToDate, request.Page, request.PageSize);
+            Query: request.Query, Companies: request.Companies, Persons: request.Persons,
+            Countries: request.Countries, Cities: request.Cities,
+            Events: request.Events, Tags: request.Tags,
+            Year: request.Year, Month: request.Month, Day: request.Day,
+            Page: request.Page, PageSize: request.PageSize);
         var result = await dispatcher.QueryAsync(query, ct);
         return Results.Ok(new { items = result.Items, total = result.Total, page = result.Page, pageSize = result.PageSize });
     }).AddEndpointFilter<ValidationFilter<GetArticlesRequest>>();
@@ -177,8 +180,11 @@ try
     app.MapPost("/api/articles/search", async (ArticleSearchRequest request, IDispatcher dispatcher, CancellationToken ct) =>
     {
         var query = new ArticleSearchQuery(
-            request.Query, request.Companies, request.Persons, request.Countries, request.Cities,
-            request.Events, request.Tags, request.FromDate, request.ToDate, request.Page, request.PageSize);
+            Query: request.Query, Companies: request.Companies, Persons: request.Persons,
+            Countries: request.Countries, Cities: request.Cities,
+            Events: request.Events, Tags: request.Tags,
+            Year: request.Year, Month: request.Month, Day: request.Day,
+            Page: request.Page, PageSize: request.PageSize);
         var result = await dispatcher.QueryAsync(query, ct);
         return Results.Ok(new
         {

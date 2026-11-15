@@ -11,8 +11,9 @@ public record ArticleSearchQuery(
     string[]? Cities,        // filter by cities
     string[]? Events,        // filter by events
     string[]? Tags,          // filter by tags
-    string? FromDate,        // filter by date range start
-    string? ToDate,          // filter by date range end
+    int? Year = null,        // date drilldown level 1 (UTC)
+    int? Month = null,       // date drilldown level 2 (UTC)
+    int? Day = null,         // date drilldown level 3 (UTC)
     int Page = 1,
     int PageSize = 20) : IQuery<SearchResult>;
 
@@ -23,7 +24,14 @@ public record SearchFacets(
     string[] Countries,
     string[] Cities,
     string[] Events,
-    string[] Tags);
+    string[] Tags,
+    // Date drilldown facets (optional trailing params → existing 6-arg call sites keep compiling).
+    // `[]` is not a valid compile-time default for record params (CS1736); the only production
+    // constructor (SearchRepository) always passes explicit arrays — old 6-arg test constructions
+    // simply leave these unset.
+    int[] Years = default!,
+    int[] Months = default!,
+    int[] Days = default!);
 
 public record GetArticleByIdQuery(Guid Id) : IQuery<Article?>;
 
@@ -35,8 +43,9 @@ public record GetAllArticlesQuery(
     string[]? Cities = null,
     string[]? Events = null,
     string[]? Tags = null,
-    string? FromDate = null,
-    string? ToDate = null,
+    int? Year = null,
+    int? Month = null,
+    int? Day = null,
     int Page = 1,
     int PageSize = 20) : IQuery<PaginatedResult<Article>>;
 

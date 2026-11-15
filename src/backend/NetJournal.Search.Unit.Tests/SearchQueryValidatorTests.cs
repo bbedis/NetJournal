@@ -19,8 +19,6 @@ public class SearchQueryValidatorTests
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 1,
             PageSize: 20);
 
@@ -44,8 +42,6 @@ public class SearchQueryValidatorTests
             Cities: null,
             Events: null,
             Tags: null,
-            FromDate: null,
-            ToDate: null,
             Page: 0, PageSize: 20);
 
         // Act
@@ -61,7 +57,7 @@ public class SearchQueryValidatorTests
     {
         // Arrange
         var validator = new SearchQueryValidator();
-        var query = new ArticleSearchQuery(null, null, null, null, null, null, null, null, null, 1, 1001);
+        var query = new ArticleSearchQuery(Query: null, Companies: null, Persons: null, Countries: null, Cities: null, Events: null, Tags: null, Page: 1, PageSize: 1001);
 
         // Act
         var result = await validator.ValidateAsync(query);
@@ -76,7 +72,7 @@ public class SearchQueryValidatorTests
     {
         // Arrange
         var validator = new SearchQueryValidator();
-        var query = new ArticleSearchQuery(null, null, null, null, null, null, null, null, null, 1, 0);
+        var query = new ArticleSearchQuery(Query: null, Companies: null, Persons: null, Countries: null, Cities: null, Events: null, Tags: null, Page: 1, PageSize: 0);
 
         // Act
         var result = await validator.ValidateAsync(query);
@@ -91,7 +87,7 @@ public class SearchQueryValidatorTests
     {
         // Arrange
         var validator = new SearchQueryValidator();
-        var query = new ArticleSearchQuery(new string('a', 301), null, null, null, null, null, null, null, null, 1, 20);
+        var query = new ArticleSearchQuery(Query: new string('a', 301), Companies: null, Persons: null, Countries: null, Cities: null, Events: null, Tags: null, Page: 1, PageSize: 20);
 
         // Act
         var result = await validator.ValidateAsync(query);
@@ -106,7 +102,7 @@ public class SearchQueryValidatorTests
     {
         // Arrange
         var validator = new SearchQueryValidator();
-        var query = new ArticleSearchQuery("test\0injection", null, null, null, null, null, null, null, null, 1, 20);
+        var query = new ArticleSearchQuery(Query: "test\0injection", Companies: null, Persons: null, Countries: null, Cities: null, Events: null, Tags: null, Page: 1, PageSize: 20);
 
         // Act
         var result = await validator.ValidateAsync(query);
@@ -116,18 +112,4 @@ public class SearchQueryValidatorTests
         result.Errors.Should().Contain(e => e.PropertyName == "Query");
     }
 
-    [Fact]
-    public async Task IsValid_ShouldFail_WhenFromDateIsInvalid()
-    {
-        // Arrange
-        var validator = new SearchQueryValidator();
-        var query = new ArticleSearchQuery("test", null, null, null, null, null, null, "invalid-date", null, 1, 20);
-
-        // Act
-        var result = await validator.ValidateAsync(query);
-
-        // Assert
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().Contain(e => e.PropertyName == "FromDate");
-    }
 }
