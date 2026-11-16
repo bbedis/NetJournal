@@ -1,7 +1,10 @@
 # Date drilldown (year → month → day) — implementation plan
 
 Date: 2026-11-15 · Spec: [`2026-11-14-date-drilldown-design.md`](./2026-11-14-date-drilldown-design.md)
-· Status: **READY FOR EXECUTION**
+· Status: **EXECUTED (2026-11-16)** — Phases 0–6 done. Backend unit + integration green (98 tests,
+real OpenSearch). Frontend unit green (109). Cypress e2e + Playwright full-flow are written but
+could not be run green in this environment (Cypress 16/Node-22 webpack-preprocessor incompat affecting
+all specs; full-flow needs the live LLM pipeline, LM Studio :1234 was down). See `git log`.
 
 Objectif : implémenter la spec approuvée (tree de dates data-driven, facets
 `date_histogram` scopées par niveau, lecture 100 % OpenSearch). Toute lecture

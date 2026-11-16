@@ -1,6 +1,6 @@
 # Date drilldown tree (year → month → day) — design
 
-Date: 2026-11-14 · Status: **APPROVED — REV 2026-11-15** (plan: `2026-11-14-date-drilldown-plan.md`)
+Date: 2026-11-14 · Status: **APPROVED — IMPLEMENTED** (plan: `2026-11-14-date-drilldown-plan.md`)
 
 ## REV 2026-11-15 (décision utilisateur — supersedes les sections ci-dessous)
 
