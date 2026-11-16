@@ -1,0 +1,82 @@
+@if (visible()) {
+  <div
+    class="date-section"
+    role="tree"
+    aria-label="Date"
+    (keydown)="onKeydown($event)"
+  >
+    <div class="filter-header">
+      <span class="material-icons">calendar_month</span>
+      Date
+    </div>
+
+    <div class="date-tree">
+      @for (year of years(); track year) {
+        <button
+          type="button"
+          class="node-btn"
+          role="treeitem"
+          [attr.aria-level]="1"
+          [attr.aria-expanded]="yearExpanded(year)"
+          [attr.aria-selected]="year === selectedYear()"
+          [class.selected]="year === selectedYear()"
+          [tabIndex]="tabIndex(1, year)"
+          (click)="selectYear(year)"
+          (focus)="focusAnchor(1, year)"
+        >
+          <span class="material-icons chevron" [class.chevron-open]="yearExpanded(year)">expand_more</span>
+          <span class="node-label">{{ year }}</span>
+        </button>
+
+        @if (yearExpanded(year)) {
+          <div class="children lvl2" role="group">
+            @if (months().length === 0) {
+              <span class="no-articles">No articles</span>
+            }
+            @for (month of months(); track month) {
+              <button
+                type="button"
+                class="node-btn"
+                role="treeitem"
+                [attr.aria-level]="2"
+                [attr.aria-expanded]="monthExpanded(month)"
+                [attr.aria-selected]="month === selectedMonth() && selectedYear() !== null"
+                [class.selected]="month === selectedMonth() && selectedYear() !== null"
+                [tabIndex]="tabIndex(2, month)"
+                (click)="selectMonth(month)"
+                (focus)="focusAnchor(2, month)"
+              >
+                <span class="material-icons chevron" [class.chevron-open]="monthExpanded(month)">expand_more</span>
+                <span class="node-label">{{ monthLabel(month) }}</span>
+              </button>
+
+              @if (monthExpanded(month)) {
+                <div class="children lvl3" role="group">
+                  @if (days().length === 0) {
+                    <span class="no-articles">No articles</span>
+                  }
+                  @for (day of days(); track day) {
+                    <button
+                      type="button"
+                      class="node-btn"
+                      role="treeitem"
+                      [attr.aria-level]="3"
+                      [attr.aria-selected]="day === selectedDay()"
+                      [class.selected]="day === selectedDay()"
+                      [tabIndex]="tabIndex(3, day)"
+                      (click)="selectDay(day)"
+                      (focus)="focusAnchor(3, day)"
+                    >
+                      <span class="leaf-dot" aria-hidden="true"></span>
+                      <span class="node-label">{{ day }}</span>
+                    </button>
+                  }
+                </div>
+              }
+            }
+          </div>
+        }
+      }
+    </div>
+  </div>
+}
