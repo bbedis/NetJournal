@@ -38,4 +38,8 @@ export interface SearchFacets {
   cities: string[];
   events: string[];
   tags: string[];
+  // Date drilldown facets (optional — older API responses stay typable).
+  years?: number[];
+  months?: number[];
+  days?: number[];
 }

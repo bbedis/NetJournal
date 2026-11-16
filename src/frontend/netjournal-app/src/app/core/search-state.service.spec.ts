@@ -26,8 +26,9 @@ describe('SearchStateService', () => {
     expect(service.cities).toEqual([]);
     expect(service.events).toEqual([]);
     expect(service.tags).toEqual([]);
-    expect(service.fromDate).toBeNull();
-    expect(service.toDate).toBeNull();
+    expect(service.year).toBeNull();
+    expect(service.month).toBeNull();
+    expect(service.day).toBeNull();
     expect(service.page).toBe(1);
     expect(service.pageSize).toBe(20);
     expect(service.results).toBeNull();
@@ -176,12 +177,96 @@ describe('SearchStateService', () => {
       expect(query.tags).toBeUndefined();
     });
 
-    it('should include date filters when set', () => {
-      service.setFromDate('2026-01-01');
-      service.setToDate('2026-06-01');
+    it('should include the date drilldown levels when set', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
       const query = service.toSearchQuery();
-      expect(query.fromDate).toBe('2026-01-01');
-      expect(query.toDate).toBe('2026-06-01');
+      expect(query.year).toBe(2026);
+      expect(query.month).toBe(6);
+      expect(query.day).toBe(15);
+    });
+
+    it('should emit only the deepest coherent prefix (deselected parents omitted)', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      const query = service.toSearchQuery();
+      expect(query.year).toBe(2026);
+      expect(query.month).toBe(6);
+      expect(query.day).toBeUndefined();
+    });
+  });
+
+  describe('setYear() / setMonth() / setDay() cascade', () => {
+    it('setYear() selects the year and clears month + day', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
+
+      service.setYear(2025);
+
+      expect(service.year).toBe(2025);
+      expect(service.month).toBeNull();
+      expect(service.day).toBeNull();
+    });
+
+    it('setYear(null) deselects the year and cascades to children', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+
+      service.setYear(null);
+
+      expect(service.year).toBeNull();
+      expect(service.month).toBeNull();
+      expect(service.day).toBeNull();
+    });
+
+    it('setMonth() selects the month and clears the day', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
+
+      service.setMonth(1);
+
+      expect(service.month).toBe(1);
+      expect(service.day).toBeNull();
+    });
+
+    it('setMonth(null) deselects the month (year stays) and clears the day', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
+
+      service.setMonth(null);
+
+      expect(service.year).toBe(2026);
+      expect(service.month).toBeNull();
+      expect(service.day).toBeNull();
+    });
+
+    it('setDay() selects / deselects the day only', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
+      expect(service.day).toBe(15);
+
+      service.setDay(null);
+
+      expect(service.year).toBe(2026);
+      expect(service.month).toBe(6);
+      expect(service.day).toBeNull();
+    });
+
+    it('reset() clears the date drilldown', () => {
+      service.setYear(2026);
+      service.setMonth(6);
+      service.setDay(15);
+
+      service.reset();
+
+      expect(service.year).toBeNull();
+      expect(service.month).toBeNull();
+      expect(service.day).toBeNull();
     });
   });
 });

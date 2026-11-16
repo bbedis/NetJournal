@@ -6,8 +6,10 @@ export interface ArticleSearchQuery {
   cities?: string[];
   events?: string[];
   tags?: string[];
-  fromDate?: string;
-  toDate?: string;
+  // Date drilldown (UTC) — replaced the removed fromDate/toDate range.
+  year?: number;
+  month?: number;
+  day?: number;
   page: number;
   pageSize: number;
 }

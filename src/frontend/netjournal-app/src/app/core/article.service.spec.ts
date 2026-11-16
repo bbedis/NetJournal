@@ -75,8 +75,8 @@ describe('ArticleService', () => {
       req.flush(fakeResult);
     });
 
-    it('should include date filters in the search body', () => {
-      const query: ArticleSearchQuery = { fromDate: '2026-01-01', toDate: '2026-06-01', page: 1, pageSize: 20 };
+    it('should include the date drilldown levels in the search body', () => {
+      const query: ArticleSearchQuery = { year: 2026, month: 6, day: 15, page: 1, pageSize: 20 };
 
       service.search(query).subscribe();
 

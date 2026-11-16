@@ -1,5 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import { SearchResult } from '../shared/models/article.model';
+import { ArticleSearchQuery } from '../shared/models/search-query.model';
 
 @Injectable({ providedIn: 'root' })
 export class SearchStateService {
@@ -10,8 +11,11 @@ export class SearchStateService {
   private readonly _cities = signal<string[]>([]);
   private readonly _events = signal<string[]>([]);
   private readonly _tags = signal<string[]>([]);
-  private readonly _fromDate = signal<string | null>(null);
-  private readonly _toDate = signal<string | null>(null);
+  // Date drilldown (year → month → day, UTC). Child levels are always cleared
+  // when their parent changes, so the emitted triple is always coherent.
+  private readonly _year = signal<number | null>(null);
+  private readonly _month = signal<number | null>(null);
+  private readonly _day = signal<number | null>(null);
   private readonly _page = signal(1);
   private readonly _pageSize = signal(20);
   private readonly _results = signal<SearchResult | null>(null);
@@ -25,8 +29,9 @@ export class SearchStateService {
   get cities() { return this._cities(); }
   get events() { return this._events(); }
   get tags() { return this._tags(); }
-  get fromDate() { return this._fromDate(); }
-  get toDate() { return this._toDate(); }
+  get year() { return this._year(); }
+  get month() { return this._month(); }
+  get day() { return this._day(); }
   get page() { return this._page(); }
   get pageSize() { return this._pageSize(); }
   get results() { return this._results(); }
@@ -61,12 +66,25 @@ export class SearchStateService {
     this._tags.set(value);
   }
 
-  setFromDate(value: string | null): void {
-    this._fromDate.set(value);
+  /**
+   * Select (or deselect, with `null`) the year. The month and day children are
+   * always cleared — a month/day only makes sense under a year, and a re-click
+   * on the selected year deselects the whole branch (unified filter model).
+   */
+  setYear(value: number | null): void {
+    this._year.set(value);
+    this._month.set(null);
+    this._day.set(null);
   }
 
-  setToDate(value: string | null): void {
-    this._toDate.set(value);
+  /** Select (or deselect, with `null`) the month. The day child is cleared. */
+  setMonth(value: number | null): void {
+    this._month.set(value);
+    this._day.set(null);
+  }
+
+  setDay(value: number | null): void {
+    this._day.set(value);
   }
 
   setPage(value: number): void {
@@ -125,28 +143,20 @@ export class SearchStateService {
     this._cities.set([]);
     this._events.set([]);
     this._tags.set([]);
-    this._fromDate.set(null);
-    this._toDate.set(null);
+    this._year.set(null);
+    this._month.set(null);
+    this._day.set(null);
     this._page.set(1);
     this._results.set(null);
   }
 
-  toSearchQuery(): {
-    query?: string;
-    companies?: string[];
-    persons?: string[];
-    countries?: string[];
-    cities?: string[];
-    events?: string[];
-    tags?: string[];
-    fromDate?: string;
-    toDate?: string;
-    page: number;
-    pageSize: number;
-  } {
+  toSearchQuery(): ArticleSearchQuery {
     const q = this._query();
     const p = this._page();
     const ps = this._pageSize();
+    const y = this._year();
+    const m = this._month();
+    const d = this._day();
     return {
       ...(q && { query: q }),
       ...(this._companies().length > 0 && { companies: this._companies() }),
@@ -155,8 +165,11 @@ export class SearchStateService {
       ...(this._cities().length > 0 && { cities: this._cities() }),
       ...(this._events().length > 0 && { events: this._events() }),
       ...(this._tags().length > 0 && { tags: this._tags() }),
-      ...(this._fromDate() && { fromDate: this._fromDate()! }),
-      ...(this._toDate() && { toDate: this._toDate()! }),
+      // Date drilldown levels are only emitted when defined (0 is not valid here;
+      // null means "not selected").
+      ...(y !== null && { year: y }),
+      ...(m !== null && { month: m }),
+      ...(d !== null && { day: d }),
       page: p,
       pageSize: ps,
     };
