@@ -12,6 +12,7 @@ import { errorInterceptor } from '@core/interceptors/error.interceptor';
 import { Article, SearchResult } from '../../shared/models/article.model';
 import { SearchFiltersComponent } from '../../shared/components/search-filters/search-filters.component';
 import { ArticleCardComponent } from '../../shared/components/article-card/article-card.component';
+import { DateDrilldownComponent } from '../../shared/components/date-drilldown/date-drilldown.component';
 
 describe('SearchComponent', () => {
   let component: SearchComponent;
@@ -46,6 +47,7 @@ describe('SearchComponent', () => {
         SearchComponent,
         SearchFiltersComponent,
         ArticleCardComponent,
+        DateDrilldownComponent,
       ],
       providers: [
         provideRouter([]),
@@ -166,5 +168,102 @@ describe('SearchComponent', () => {
 
     const loadingState = fixture.nativeElement.querySelector('.loading-state');
     expect(loadingState).toBeTruthy();
+  });
+
+  describe('date drilldown wiring', () => {
+    // The search page owns the re-fire: clicking a date node only writes the
+    // shared state, and a dedicated effect re-runs the search. We spy on
+    // ArticleService.search (no real HTTP) and read its captured queries.
+    // A vi spy is used for reliable last-call capture (jasmine's
+    // `spy.calls.mostRecent()` is unreliable in this compat layer).
+    const fakeObs = () =>
+      ({
+        subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+      }) as any;
+
+    it('should render the date drilldown tree in the filters panel', () => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('app-date-drilldown')).toBeTruthy();
+    });
+
+    it('should re-search with year when a year level is selected', () => {
+      const spy = vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      fixture.detectChanges();
+      const last = spy.mock.calls.at(-1)![0];
+      expect(last.year).toBe(2026);
+    });
+
+    it('should re-search with year + month when a month is selected', () => {
+      const spy = vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      fixture.detectChanges();
+      state.setMonth(6);
+      fixture.detectChanges();
+      const last = spy.mock.calls.at(-1)![0];
+      expect(last.year).toBe(2026);
+      expect(last.month).toBe(6);
+    });
+
+    it('should re-search with year + month + day when a day is selected', () => {
+      const spy = vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      fixture.detectChanges();
+      state.setMonth(6);
+      fixture.detectChanges();
+      state.setDay(15);
+      fixture.detectChanges();
+      const last = spy.mock.calls.at(-1)![0];
+      expect(last.year).toBe(2026);
+      expect(last.month).toBe(6);
+      expect(last.day).toBe(15);
+    });
+
+    it('should fire exactly one search per level change', () => {
+      const spy = vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      fixture.detectChanges();
+      expect(spy.mock.calls.length).toBe(1);
+    });
+
+    it('should re-search when a selected year is deselected (cascade clears month + day)', () => {
+      const spy = vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      state.setMonth(6);
+      fixture.detectChanges();
+      state.setYear(null);
+      fixture.detectChanges();
+      const last = spy.mock.calls.at(-1)![0];
+      expect(last.year).toBeUndefined();
+      expect(last.month).toBeUndefined();
+      expect(last.day).toBeUndefined();
+    });
+
+    it('should reflect the countries facet in the countries getter', () => {
+      // Spy so the facet effect's re-search does not open a real HTTP request.
+      vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setCountries(['France', 'Belgium']);
+      fixture.detectChanges();
+      expect(component.countries).toEqual(['France', 'Belgium']);
+    });
+
+    it('should show the clear-all button when a date level is active', () => {
+      // Spy so the date effect's re-search does not open a real HTTP request.
+      vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.clear-all-btn')).toBeTruthy();
+    });
+
+    it('clearFilters() resets the date drilldown levels', () => {
+      vi.spyOn(articleService, 'search').mockReturnValue(fakeObs());
+      state.setYear(2026);
+      state.setMonth(6);
+      state.setDay(15);
+      component.clearFilters();
+      expect(state.year).toBeNull();
+      expect(state.month).toBeNull();
+      expect(state.day).toBeNull();
+    });
   });
 });

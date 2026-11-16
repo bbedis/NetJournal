@@ -14,6 +14,7 @@ import { SearchStateService } from '../../core/search-state.service';
 import { Article } from '../../shared/models/article.model';
 import { ArticleCardComponent } from '../../shared/components/article-card/article-card.component';
 import { SearchFiltersComponent } from '../../shared/components/search-filters/search-filters.component';
+import { DateDrilldownComponent } from '../../shared/components/date-drilldown/date-drilldown.component';
 
 @Component({
   selector: 'app-search',
@@ -29,6 +30,7 @@ import { SearchFiltersComponent } from '../../shared/components/search-filters/s
     ReactiveFormsModule,
     ArticleCardComponent,
     SearchFiltersComponent,
+    DateDrilldownComponent,
   ],
   providers: [],
   templateUrl: './search.component.html',
@@ -200,6 +202,9 @@ export class SearchComponent implements OnInit, OnDestroy {
   get cities(): string[] { return this.state.cities; }
   get events(): string[] { return this.state.events; }
   get tags(): string[] { return this.state.tags; }
+  get year(): number | null { return this.state.year; }
+  get month(): number | null { return this.state.month; }
+  get day(): number | null { return this.state.day; }
 
   private subscription: Subscription | null = null;
   // Facet chips live in SearchStateService, which the text pipeline does not watch.
@@ -210,6 +215,19 @@ export class SearchComponent implements OnInit, OnDestroy {
       this.state.countries.length || this.state.cities.length ||
       this.state.events.length || this.state.tags.length;
     if (active) this.runSearch();
+  });
+
+  // Date drilldown levels: unlike the keyword chips, a change to null (deselection)
+  // MUST re-fire too, otherwise the date filter would stick. Track the (year, month,
+  // day) key so exactly ONE search fires per state change — the cascade writes
+  // (setYear → month+day reset) coalesce within a tick, so the key changes once.
+  private lastDateKey: string | null = null;
+  private readonly dateEffect = effect(() => {
+    const key = `${this.state.year ?? ''}|${this.state.month ?? ''}|${this.state.day ?? ''}`;
+    if (this.lastDateKey !== null && key !== this.lastDateKey) {
+      this.runSearch();
+    }
+    this.lastDateKey = key;
   });
 
   ngOnInit(): void {
