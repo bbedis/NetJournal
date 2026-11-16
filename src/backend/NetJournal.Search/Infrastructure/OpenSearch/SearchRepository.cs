@@ -119,31 +119,78 @@ public class SearchRepository : ISearchRepository
                             ));
                     }
 
-                    // Keyword filters (exact match on keyword fields)
-                    if (query.Companies != null && query.Companies.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Companies.Suffix("keyword")).Terms(query.Companies)));
-                    if (query.Persons != null && query.Persons.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Persons.Suffix("keyword")).Terms(query.Persons)));
-                    if (query.Countries != null && query.Countries.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Countries.Suffix("keyword")).Terms(query.Countries)));
-                    if (query.Cities != null && query.Cities.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Cities.Suffix("keyword")).Terms(query.Cities)));
-                    if (query.Events != null && query.Events.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Events.Suffix("keyword")).Terms(query.Events)));
-                    if (query.Tags != null && query.Tags.Length > 0)
-                        b.Filter(f => f.Terms(t => t.Field(ff => ff.Metadata.Tags.Suffix("keyword")).Terms(query.Tags)));
+                    // Keyword filters (exact match on keyword fields) + date drilldown range.
+                    //
+                    // ⚠️ OpenSearch.Client 1.8.0 bug: BoolQueryDescriptor.Filter(params …) REPLACES
+                    // the filter list on every call instead of appending — a second call silently
+                    // drops the clauses of the first (e.g. companies + date → only the date range
+                    // survived on the wire, keyword filters were no-ops). All filter selectors are
+                    // therefore collected and emitted in a SINGLE Filter() call.
+                    //
+                    // Date drilldown — UNIFIED model (design REV 2026-11-15): the drilled range
+                    // lives in the MAIN bool (where fromDate/toDate used to be), not in a
+                    // post_filter. So every aggregation below is recomputed over the filtered set
+                    // and reflects the active filters — year=2026 → fac_years=[2026], exactly like
+                    // a keyword facet. No parent level selected → no date clause, search unchanged.
+                    var filters = new List<Func<QueryContainerDescriptor<SearchDocument>, QueryContainer>>();
+                    if (query.Companies is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Companies.Suffix("keyword")).Terms(query.Companies)));
+                    if (query.Persons is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Persons.Suffix("keyword")).Terms(query.Persons)));
+                    if (query.Countries is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Countries.Suffix("keyword")).Terms(query.Countries)));
+                    if (query.Cities is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Cities.Suffix("keyword")).Terms(query.Cities)));
+                    if (query.Events is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Events.Suffix("keyword")).Terms(query.Events)));
+                    if (query.Tags is { Length: > 0 })
+                        filters.Add(f => f.Terms(t => t.Field(ff => ff.Metadata.Tags.Suffix("keyword")).Terms(query.Tags)));
+
+                    var (gte, lt) = DateDrilldown.BuildDateRange(query.Year, query.Month, query.Day);
+                    if (gte is not null)
+                        filters.Add(f => f.DateRange(dr => dr
+                            .Field(d => d.PublishedAt)
+                            .GreaterThanOrEquals(gte)
+                            .LessThan(lt!)));
+
+                    if (filters.Count > 0)
+                        b.Filter(filters.ToArray());
 
                     return b;
                 }))
             .From((query.Page - 1) * query.PageSize)
-            .Aggregations(a => a
-                .Terms("fac_companies", t => t.Field(f => f.Metadata.Companies.Suffix("keyword")).Size(50))
-                .Terms("fac_persons", t => t.Field(f => f.Metadata.Persons.Suffix("keyword")).Size(50))
-                .Terms("fac_countries", t => t.Field(f => f.Metadata.Countries.Suffix("keyword")).Size(50))
-                .Terms("fac_cities", t => t.Field(f => f.Metadata.Cities.Suffix("keyword")).Size(50))
-                .Terms("fac_events", t => t.Field(f => f.Metadata.Events.Suffix("keyword")).Size(50))
-                .Terms("fac_tags", t => t.Field(f => f.Metadata.Tags.Suffix("keyword")).Size(50))
-            ));
+            .Aggregations(a =>
+            {
+                a.Terms("fac_companies", t => t.Field(f => f.Metadata.Companies.Suffix("keyword")).Size(50));
+                a.Terms("fac_persons", t => t.Field(f => f.Metadata.Persons.Suffix("keyword")).Size(50));
+                a.Terms("fac_countries", t => t.Field(f => f.Metadata.Countries.Suffix("keyword")).Size(50));
+                a.Terms("fac_cities", t => t.Field(f => f.Metadata.Cities.Suffix("keyword")).Size(50));
+                a.Terms("fac_events", t => t.Field(f => f.Metadata.Events.Suffix("keyword")).Size(50));
+                a.Terms("fac_tags", t => t.Field(f => f.Metadata.Tags.Suffix("keyword")).Size(50));
+
+                // Date drilldown facets — all top-level. Order is produced by the aggregation
+                // (fac_years key desc; fac_months/fac_days key asc) and preserved by the
+                // extractor. fac_months/fac_days are emitted only when their parent level(s) are
+                // selected, so an unscoped search never computes a year-/month-wide histogram.
+                // OpenSearch.Client 1.8.0 exposes no `size` on date_histogram, so the 10/12/31
+                // caps from the spec are enforced in ExtractDateKeys (a Take) instead.
+                a.DateHistogram("fac_years", dh => dh
+                    .Field(f => f.PublishedAt)
+                    .CalendarInterval(DateInterval.Year)
+                    .Order(HistogramOrder.KeyDescending));
+                if (query.Year is not null)
+                    a.DateHistogram("fac_months", dh => dh
+                        .Field(f => f.PublishedAt)
+                        .CalendarInterval(DateInterval.Month)
+                        .Order(HistogramOrder.KeyAscending));
+                if (query.Year is not null && query.Month is not null)
+                    a.DateHistogram("fac_days", dh => dh
+                        .Field(f => f.PublishedAt)
+                        .CalendarInterval(DateInterval.Day)
+                        .Order(HistogramOrder.KeyAscending));
+                return a;
+            })
+            );
 
         var hits = searchResponse.Documents.ToList();
         var total = (int)searchResponse.Total;
@@ -154,7 +201,10 @@ public class SearchRepository : ISearchRepository
             ExtractTermsKeys(searchResponse, "fac_countries"),
             ExtractTermsKeys(searchResponse, "fac_cities"),
             ExtractTermsKeys(searchResponse, "fac_events"),
-            ExtractTermsKeys(searchResponse, "fac_tags"));
+            ExtractTermsKeys(searchResponse, "fac_tags"),
+            ExtractDateKeys(searchResponse, "fac_years", DateUnit.Year, 10),
+            ExtractDateKeys(searchResponse, "fac_months", DateUnit.Month, 12),
+            ExtractDateKeys(searchResponse, "fac_days", DateUnit.Day, 31));
 
         // Map back to Article entities
         var articles = hits.Select(MapToArticle).ToList();
@@ -205,6 +255,25 @@ public class SearchRepository : ISearchRepository
             .Select(b => b.Key?.ToString() ?? "")
             .Where(k => !string.IsNullOrEmpty(k))
             .ToArray() ?? [];
+    }
+
+    // A date_histogram bucket key is a bucketed epoch (ms, UTC). Map to the wanted calendar
+    // field, preserving the bucket order the aggregation produced, then cap to `max` (the
+    // 10/12/31 spec sizes — OpenSearch.Client 1.8.0 has no `size` on date_histogram). An
+    // absent facet (parent level not selected → not emitted) yields an empty array.
+    private static int[] ExtractDateKeys(
+        ISearchResponse<SearchDocument> response, string key, DateUnit unit, int max)
+    {
+        var buckets = response.Aggregations.DateHistogram(key)?.Buckets;
+        if (buckets is null || !buckets.Any())
+            return [];
+        // A `calendar_interval` date_histogram emits EVERY calendar unit between the min and max
+        // of the filtered docs, including EMPTY ones (doc_count 0 — June with one doc yields all
+        // 30 day buckets). Keep only the buckets that actually hold documents.
+        // A bucket key is a bucketed epoch (ms UTC); cast to long for the pure extractor —
+        // exact for any real timestamp.
+        var values = DateDrilldown.ExtractDateField(buckets.Where(b => b.DocCount > 0).Select(b => (long)b.Key), unit);
+        return values.Length > max ? values.Take(max).ToArray() : values;
     }
 
     private static Article MapToArticle(SearchDocument doc)
