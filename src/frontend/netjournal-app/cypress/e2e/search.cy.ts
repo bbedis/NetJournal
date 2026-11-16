@@ -38,6 +38,9 @@ describe('Search Page', () => {
       cities: [],
       events: [],
       tags: ['angular', 'web', 'database', 'search'],
+      years: [2026, 2025],
+      months: [1, 6],
+      days: [1, 15],
     },
   };
 
@@ -88,6 +91,94 @@ describe('Search Page', () => {
     cy.window().then((win) => {
       const state = (win as any).__ngContext__;
       // This is a conceptual test — in real E2E, filter UI would toggle chips
+    });
+  });
+
+  // ── Date drilldown (year → month → day), mocked API ────────────────────────
+  // The stub returns the same body regardless of the request, so these tests
+  // assert on the request body (what the UI sends) and on the tree rendering
+  // (children always come from facets of the last response — the unified model).
+  describe('date drilldown', () => {
+    const typeQuery = () =>
+      cy.get('input[aria-label="Search articles"]').type('angular{enter}');
+    const node = (label: string) => cy.get('button.node-btn').contains(label);
+
+    it('shows top years from facets', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').should('be.visible');
+      node('2025').should('be.visible');
+    });
+
+    it('clicking a year re-searches with year and expands months', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').click();
+      cy.wait('@searchArticles').its('request.body').should('include', { year: 2026 });
+      node('Jan').should('be.visible');
+      node('Jun').should('be.visible');
+    });
+
+    it('clicking a month re-searches with year+month and expands days', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').click();
+      cy.wait('@searchArticles');
+      node('Jan').click();
+      cy.wait('@searchArticles').its('request.body').should('include', { year: 2026, month: 1 });
+      node('15').should('be.visible');
+      node('1').should('be.visible');
+    });
+
+    it('clicking a day re-searches with year+month+day', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').click();
+      cy.wait('@searchArticles');
+      node('Jun').click();
+      cy.wait('@searchArticles');
+      node('15').click();
+      cy.wait('@searchArticles').its('request.body').should('include', { year: 2026, month: 6, day: 15 });
+    });
+
+    it('re-clicking the selected year deselects it in cascade', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').click();
+      cy.wait('@searchArticles');
+      node('Jun').click();
+      cy.wait('@searchArticles');
+      node('15').click();
+      cy.wait('@searchArticles');
+      // Re-click the selected year: cascade clears year + month + day.
+      node('2026').click();
+      cy.wait('@searchArticles')
+        .its('request.body')
+        .and('not.have.property', 'year')
+        .and('not.have.property', 'month')
+        .and('not.have.property', 'day');
+      // Months/days collapse; the full year list is back.
+      node('Jan').should('not.exist');
+      node('2025').should('be.visible');
+    });
+
+    it('clear all resets the date tree', () => {
+      cy.visit('/search');
+      typeQuery();
+      cy.wait('@searchArticles');
+      node('2026').click();
+      cy.wait('@searchArticles');
+      cy.get('.clear-all-btn').click();
+      cy.wait('@searchArticles')
+        .its('request.body')
+        .and('not.have.property', 'year')
+        .and('not.have.property', 'month')
+        .and('not.have.property', 'day');
     });
   });
 });
