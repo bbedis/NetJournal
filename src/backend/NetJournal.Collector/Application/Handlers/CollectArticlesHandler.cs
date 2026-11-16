@@ -1,4 +1,6 @@
 using MassTransit;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Shared;
@@ -11,7 +13,8 @@ namespace NetJournal.Collector.Application.Handlers;
 public class CollectArticlesHandler(
     IEnumerable<ISourceReader> readers,
     IArticleRepository repo,
-    IPublishEndpoint publishEndpoint)
+    IPublishEndpoint publishEndpoint,
+    ILogger<CollectArticlesHandler> logger)
     : ICommandHandler<CollectArticlesCommand, CollectResult>
 {
     public async Task<CollectResult> HandleAsync(CollectArticlesCommand command, CancellationToken ct)
@@ -24,10 +27,22 @@ public class CollectArticlesHandler(
                 break;
 
             var remaining = command.MaxArticles - allArticles.Count;
-            var articles = (await reader.FetchAsync(remaining, ct))
-                .Take(remaining)
-                .ToList();
-            allArticles.AddRange(articles);
+            // Per-source isolation: one source failing (e.g. an upstream 429 "Too Many
+            // Requests" from a rate-limited feed) must NOT abort the whole cycle. Skip it,
+            // log a warning, and keep collecting from the remaining sources. Cancellation is
+            // rethrown so shutdown is never swallowed.
+            try
+            {
+                var articles = (await reader.FetchAsync(remaining, ct))
+                    .Take(remaining)
+                    .ToList();
+                allArticles.AddRange(articles);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Source '{SourceType}' failed this cycle; skipping and continuing",
+                    reader.SourceType);
+            }
         }
 
         var newArticlesList = await repo.InsertUniqueAsync(allArticles, ct);
