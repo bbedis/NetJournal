@@ -152,4 +152,46 @@ test.describe('NetJournal E2E — full production simulation', () => {
     // combined locator matched two nodes and tripped strict mode. Target the container alone.
     await expect(page.locator('.empty-state')).toBeVisible({ timeout: 10_000 });
   });
+
+  // ── Date drilldown: year → month → day over the live, LLM-enriched data ──
+  // Data-driven (zero hard-coded year) and live-strict: a null publishedAt on the
+  // gate hit fails explicitly rather than hollow-passing (see the readiness gate).
+  test(`UI/API: date drilldown from live "${GATE_QUERY}" article`, async ({ request }) => {
+    // 1. Take the FIRST real hit of the gate query and derive its UTC year.
+    const res = await request.post(`${SEARCH_API}/api/articles/search`, {
+      data: { query: GATE_QUERY, page: 1, pageSize: 20 },
+    });
+    expect(res.ok()).toBe(true);
+    const body = await res.json();
+    const hit = body.hits?.[0];
+    expect(hit, `no live hits for "${GATE_QUERY}"`).toBeTruthy();
+    expect(hit.publishedAt, `first hit has null publishedAt — cannot drill by date`).toBeTruthy();
+    const year = Number(new Date(hit.publishedAt).getUTCFullYear());
+
+    // 2. Drill by year: the hit survives, months facet is populated for that year.
+    const yearRes = await request.post(`${SEARCH_API}/api/articles/search`, {
+      data: { query: GATE_QUERY, year, page: 1, pageSize: 20 },
+    });
+    expect(yearRes.ok()).toBe(true);
+    const yearBody = await yearRes.json();
+    expect(yearBody.total).toBeGreaterThan(0);
+    expect(yearBody.hits.map((h: any) => h.id)).toContain(hit.id);
+    expect(
+      Array.isArray(yearBody.facets.months) && yearBody.facets.months.length > 0,
+      `facets.months empty for year=${year}`,
+    ).toBe(true);
+
+    // 3. Drill by year+month: total stays > 0 and the days facet is populated.
+    const month = yearBody.facets.months[0];
+    const monthRes = await request.post(`${SEARCH_API}/api/articles/search`, {
+      data: { query: GATE_QUERY, year, month, page: 1, pageSize: 20 },
+    });
+    expect(monthRes.ok()).toBe(true);
+    const monthBody = await monthRes.json();
+    expect(monthBody.total).toBeGreaterThan(0);
+    expect(
+      Array.isArray(monthBody.facets.days) && monthBody.facets.days.length > 0,
+      `facets.days empty for year=${year} month=${month}`,
+    ).toBe(true);
+  });
 });
