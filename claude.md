@@ -19,7 +19,8 @@ In-Memory should be only in tests in TDD or BDD and never any where else
 tests projects should be xUnit; each service has its own <Service>.Unit.Tests (TDD + BDD) and <Service>.Integration.Tests (e.g. NetJournal.Annotator.Unit.Tests, NetJournal.Annotator.Integration.Tests, NetJournal.Search.*, NetJournal.Shared.*)
 tests projects using nugets using Bogus, Nsubstitute, FluentAssertions and best practices
 NetJournal.Feature => Feature here means that what feature is requested in the sprint like Collector so NetJournal.Collector
-
+Use context7 when needed
+ 
 ## Règle — Abstraire les bibliothèques tierces (Anti-Hallucination & Découplage)
 **Chaque dépendance externe (base de données, messaging, recherche, API tierce, etc.) doit être enveloppée dans une interface standard ou une abstraction robuste définie dans `NetJournal.Shared`, puis un wrapper concret ou un framework (comme MassTransit) encapsule l'implémentation.**
 
