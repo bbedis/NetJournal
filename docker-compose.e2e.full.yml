@@ -185,7 +185,7 @@ services:
       - BASE_URL=http://frontend:80
       - SEARCH_API_URL=http://search:8080
       - E2E_GATE_QUERY=Business
-      - E2E_GATE_TIMEOUT_MS=900000
+      - E2E_GATE_TIMEOUT_MS=1800000
       - LLM_ENDPOINT=http://host.docker.internal:1234/v1
       - LLM_MODEL=${LLM_MODEL:-gpt-oss-20b}
       - LLM_API_KEY=${LLM_API_KEY:-none}

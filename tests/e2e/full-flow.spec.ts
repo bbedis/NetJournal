@@ -110,36 +110,46 @@ test.describe('NetJournal E2E — full production simulation', () => {
     await page.getByLabel('Search articles').fill(GATE_QUERY);
     await page.getByLabel('Search articles').press('Enter');
 
-    // Precondition: a live result set AND at least one clickable facet chip (companies group first).
+    // Precondition: a live result set AND at least one clickable facet chip.
     await expect(page.locator('app-article-card').first()).toBeVisible({ timeout: 30_000 });
     const chip = page.locator('app-search-filters .filter-chip').first();
     await expect(chip).toBeVisible({ timeout: 10_000 });
+    // The chip renders the bare facet value (search-filters.component.html: `{{ value }}`),
+    // so its text is exactly the value the re-query must carry.
+    const chipValue = (await chip.textContent())?.trim() ?? '';
 
     const count = page.locator('.results-count');
-    const totalBefore = (await count.textContent())?.trim() ?? '';
-
-    // Click the first facet chip → the UI must re-query the backend and refresh the count.
-    await chip.click();
-
-    // Wait for the backend re-query to update the UI: the count must change (results narrowed).
-    // NOTE: a `.not.toEqual` matcher resolves to void, so the new value is read separately below.
-    await expect
-      .poll(
-        async () => (await count.textContent())?.trim() ?? '',
-        {
-          timeout: 15_000,
-          message: `filter click did not update the result count (still "${totalBefore}")`,
-        },
-      )
-      .not.toEqual(totalBefore);
-
-    // Now that the UI has refreshed, read the new count and assert it did not widen.
-    const totalAfter = (await count.textContent())?.trim() ?? '';
     const num = (s: string) => Number(s.replace(/[^\d]/g, '')) || 0;
-    expect(num(totalAfter), `count widened: ${totalBefore} -> ${totalAfter}`).toBeLessThanOrEqual(num(totalBefore));
+    const before = num((await count.textContent())?.trim() ?? '');
 
-    // The clicked chip is now marked active.
+    // The chip click must trigger a backend re-query (the facet-filter effect). Wait for
+    // that POST to complete so the count read below reflects the post-filter state — this
+    // proves the re-query happened INDEPENDENTLY of the result count.
+    const requery = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes('/api/articles/search'),
+    );
+    await chip.click();
+    const res = await requery;
+    expect(res.ok()).toBe(true);
+
+    // Prove the filter is actually APPLIED: the clicked value must appear in the re-query
+    // body's facet arrays. This is the real, dataset-independent proof the chip wired a
+    // backend filter — a no-op filter would re-query but send no facet and fail here.
+    const body = res.request().postDataJSON() as Record<string, unknown>;
+    const sentFacets = ['companies', 'persons', 'countries', 'cities', 'events', 'tags']
+      .map((f) => (body[f] as string[] | undefined) ?? [])
+      .flat();
+    expect(sentFacets, `clicked facet "${chipValue}" was not sent in the re-query body`).toContain(chipValue);
+
+    // The click registers as an active chip regardless of how many results exist.
     await expect(chip).toHaveClass(/active/);
+
+    const after = num((await count.textContent())?.trim() ?? '');
+    // A facet filter can only hold or narrow the result set, never widen it. We assert
+    // no-widen rather than a strict narrow: with a small live dataset two articles can
+    // share the first facet value, so 2 -> 2 is a valid (non-broken) outcome and a strict
+    // "must drop" would be a flaky, dataset-dependent over-assertion.
+    expect(after, `count widened: ${before} -> ${after}`).toBeLessThanOrEqual(before);
   });
 
   // ── UI: an unknown query shows the empty state ──
