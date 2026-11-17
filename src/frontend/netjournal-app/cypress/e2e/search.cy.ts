@@ -157,11 +157,17 @@ describe('Search Page', () => {
       cy.wait('@searchArticles');
       // Re-click the selected year: cascade clears year + month + day.
       node('2026').click();
-      cy.wait('@searchArticles')
-        .its('request.body')
-        .and('not.have.property', 'year')
-        .and('not.have.property', 'month')
-        .and('not.have.property', 'day');
+      // Assert the absence of the cascade levels on the request body via
+      // `.then` + `expect`. The chained `.its('request.body').and('not.have.property')`
+      // form is unreliable under Cypress 16's retry semantics: on a retry the
+      // re-queued wait yields a null body and the assertion throws
+      // "Target cannot be null or undefined" even though the cascade is correct.
+      cy.wait('@searchArticles').then((xhr: any) => {
+        const body = xhr.request.body;
+        expect(body).to.not.have.property('year');
+        expect(body).to.not.have.property('month');
+        expect(body).to.not.have.property('day');
+      });
       // Months/days collapse; the full year list is back.
       node('Jan').should('not.exist');
       node('2025').should('be.visible');
@@ -174,11 +180,14 @@ describe('Search Page', () => {
       node('2026').click();
       cy.wait('@searchArticles');
       cy.get('.clear-all-btn').click();
-      cy.wait('@searchArticles')
-        .its('request.body')
-        .and('not.have.property', 'year')
-        .and('not.have.property', 'month')
-        .and('not.have.property', 'day');
+      // Same `.then` + `expect` form as the cascade test above (see comment there):
+      // the chained `.and('not.have.property')` retry throws on a null body.
+      cy.wait('@searchArticles').then((xhr: any) => {
+        const body = xhr.request.body;
+        expect(body).to.not.have.property('year');
+        expect(body).to.not.have.property('month');
+        expect(body).to.not.have.property('day');
+      });
     });
   });
 });

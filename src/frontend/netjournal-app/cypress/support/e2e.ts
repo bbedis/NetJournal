@@ -1,4 +1,9 @@
 // Cypress E2E support file.
-// Import the cypress package so the global `cy`, `describe`, `it`, `beforeEach`,
-// etc. are declared for the TypeScript preprocessor across all spec files.
-import 'cypress';
+// Pull in the global `cy`, `describe`, `it`, `beforeEach`, etc. type
+// declarations via a triple-slash reference instead of `import 'cypress'`.
+// A runtime `import 'cypress'` makes the webpack-preprocessor bundle the
+// cypress package entry for the browser, which pulls node core modules
+// (node:os / node:process / node:string_decoder) that webpack 5 cannot
+// polyfill — an UnhandledSchemeError on every spec. The type reference gives
+// the same globals without emitting a runtime import.
+/// <reference types="cypress" />
