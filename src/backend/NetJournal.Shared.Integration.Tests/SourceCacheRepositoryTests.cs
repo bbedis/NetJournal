@@ -8,13 +8,13 @@ using Testcontainers.PostgreSql;
 namespace NetJournal.Shared.Integration.Tests;
 
 /// <summary>
-/// PostgresSourceCache (the source_cache table) — the per-source mutable collection state
+/// SourceCacheRepository (the source_cache table) — the per-source mutable collection state
 /// shared across collector replicas: ETag / Last-Modified validators (conditional GET) and
 /// the 429 cooldown (next_attempt_at). Fresh postgres:17 container; the table is created with
 /// the exact DDL from docker/init-db.sql (a persistent dev volume won't re-run it, so the test
 /// materializes it itself).
 /// </summary>
-public class PostgresSourceCacheTests : IAsyncLifetime
+public class SourceCacheRepositoryTests : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:17")
         .WithUsername("postgres")
@@ -22,12 +22,12 @@ public class PostgresSourceCacheTests : IAsyncLifetime
         .Build();
 
     private string ConnectionString => _container.GetConnectionString();
-    private PostgresSourceCache _repo = null!;
+    private SourceCacheRepository _repo = null!;
 
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
-        _repo = new PostgresSourceCache(ConnectionString);
+        _repo = new SourceCacheRepository(ConnectionString);
 
         await using var conn = new NpgsqlConnection(ConnectionString);
         await conn.OpenAsync();

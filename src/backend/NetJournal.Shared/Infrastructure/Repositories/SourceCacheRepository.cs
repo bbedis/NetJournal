@@ -1,6 +1,5 @@
 using Dapper;
 using NetJournal.Shared.Domain.ValueObjects;
-using NetJournal.Shared.Infrastructure.Repositories;
 using Npgsql;
 
 namespace NetJournal.Shared.Infrastructure.Repositories;
@@ -11,16 +10,25 @@ namespace NetJournal.Shared.Infrastructure.Repositories;
 /// connection (pool-managed): a 429 cooldown write or a validator refresh is one small
 /// statement — at the global parallel cap of 2 that stays far below the pool.
 /// </summary>
-public sealed class PostgresSourceCache(string connectionString) : ISourceCacheRepository
+public sealed class SourceCacheRepository(string connectionString) : ISourceCacheRepository
 {
-    // Snake_case auto-props mirror the source_cache columns exactly, the way
-    // PostgresArticleRepository.ArticleRow does: Dapper binds a column to a same-named
-    // property, so PascalCase would not map etag/last_modified/next_attempt_at.
+    // snake_case Postgres columns (etag, last_modified, next_attempt_at) map to PascalCase C#
+    // properties (ETag, LastModified, NextAttemptAt) via Dapper's opt-in underscore matching
+    // (global, opt-in since Dapper 1.29). Enabled once here so the row maps with no snake_case
+    // member on the C# side and no per-query alias. Exact/snake matching keeps precedence, so this
+    // can only *add* a mapping — it cannot shadow the exact match other Dapper rows (e.g.
+    // ArticleRow) already rely on.
+    static SourceCacheRepository()
+    {
+        Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
+    }
+
+    // PascalCase auto-props, the C# convention; column -> property is handled by the flag above.
     private sealed class CacheRow
     {
-        public string? etag { get; set; }
-        public DateTime? last_modified { get; set; }
-        public DateTime? next_attempt_at { get; set; }
+        public string? ETag { get; set; }
+        public DateTime? LastModified { get; set; }
+        public DateTime? NextAttemptAt { get; set; }
     }
 
     public async Task<SourceCacheEntry?> GetAsync(string sourceUrl, CancellationToken ct = default)
@@ -36,7 +44,7 @@ public sealed class PostgresSourceCache(string connectionString) : ISourceCacheR
 
         return row is null
             ? null
-            : new SourceCacheEntry(sourceUrl, row.etag, row.last_modified, row.next_attempt_at);
+            : new SourceCacheEntry(sourceUrl, row.ETag, row.LastModified, row.NextAttemptAt);
     }
 
     public async Task UpsertAsync(SourceCacheEntry entry, CancellationToken ct = default)
