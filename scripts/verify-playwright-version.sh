@@ -2,7 +2,7 @@
 # Assert the Playwright version is identical across every place it lives:
 #   - tests/e2e/package.json        (the @playwright/test dependency)
 #   - tests/e2e/package-lock.json   (the resolved dependency)
-#   - docker/e2e.runner.Dockerfile  (ARG PLAYWRIGHT_VERSION -> image tag)
+#   - docker/e2e.full.Dockerfile    (ARG PLAYWRIGHT_VERSION -> image tag)
 #
 # The MCR Playwright image ships the browser build for ITS version; a mismatched
 # @playwright/test pulls a browser the image lacks, and the e2e run dies with
@@ -16,7 +16,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 pkg="$root/tests/e2e/package.json"
 lock="$root/tests/e2e/package-lock.json"
-dockerfile="$root/docker/e2e.runner.Dockerfile"
+dockerfile="$root/docker/e2e.full.Dockerfile"
 
 # Tolerate both exact ("1.64.1") and caret ("^1.64.1") spellings; report the digits.
 first_version() { grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$1" | head -1; }

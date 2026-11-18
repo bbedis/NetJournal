@@ -205,7 +205,7 @@ Configuré par environnement via LLM__ENDPOINT / LLM__MODEL / LLM__APIKEY dans n
 En E2E-full (`docker-compose.e2e.full.yml`) le défaut pointe vers `http://host.docker.internal:1234/v1`
 + `gpt-oss-20b` (le LM Studio local de l'hôte) ; override via `LLM_ENDPOINT`/`LLM_MODEL`/`LLM_API_KEY`.
 
-Le runner Playwright (`docker/e2e.runner.Dockerfile`) exige que `@playwright/test` (`tests/e2e/package.json`,
+Le runner Playwright (`docker/e2e.full.Dockerfile`) exige que `@playwright/test` (`tests/e2e/package.json`,
 pin exact) et l'image `mcr.microsoft.com/playwright:vX-noble` soient à la même version, sinon le run échoue
 avec « Executable doesn't exist ». La version est un ARG unique (`PLAYWRIGHT_VERSION`) qui pilote l'étiquette
 d'image, avec un garde-fou au build (échec si le package résolu diffère) et `scripts/verify-playwright-version.sh`
@@ -691,8 +691,10 @@ des données creuses. Un LLM silencieux en panne fait donc échouer la suite.
 
 Runner : `docker/e2e.full.Dockerfile` (lance `llm-smoke` + `full-flow`), one-shot
 `scripts/run-e2e-full.sh`. Prérequis : LM Studio (ou serveur OpenAI compatible)
-avec `LLM_MODEL` chargé sur l'hôte + egress internet pour le RSS. Le smoke rapide
-au fixture (`docker-compose.e2e.yml`) partage la même spec via `E2E_GATE_QUERY=Angular`.
+avec `LLM_MODEL` chargé sur l'hôte + egress internet pour le RSS. C'est la **seule**
+porte d'entrée E2E : un job `LlmPreflight` rapide (curl du endpoint) précède `E2E-Full`
+dans le pipeline et bloque build/deploy si le LLM est down. (L'ancien smoke au fixture,
+`docker-compose.e2e.yml` + `E2E_GATE_QUERY=Angular`, a été supprimé.)
 
 Configuration (ConfigMap)
 

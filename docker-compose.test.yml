@@ -1,0 +1,28 @@
+# docker-compose.test.yml — run the unit + integration suites IN CONTAINERS.
+#
+# Purpose: the self-hosted CI agent only needs Docker (+ kubectl), NOT a local .NET 10
+# SDK or Node/npm/browser. Each service builds its own test image and runs the suite;
+# `compose run --rm <svc>` propagates the test exit code and auto-cleans the container.
+#
+#   docker compose -f docker-compose.test.yml run --rm backend-test
+#   docker compose -f docker-compose.test.yml run --rm frontend-test
+#
+# backend-test mounts the host Docker socket because its integration tests use
+# Testcontainers, which spawn Postgres/RabbitMQ/OpenSearch as sibling containers on the
+# host daemon. The socket must be accessible to the CI user (it already is: the agent
+# runs the E2E/Build stages via docker).
+services:
+  backend-test:
+    build:
+      context: .
+      dockerfile: docker/backend.test.Dockerfile
+    environment:
+      # Testcontainers talks to the host daemon over the mounted socket.
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  frontend-test:
+    build:
+      context: .
+      dockerfile: docker/frontend.test.Dockerfile

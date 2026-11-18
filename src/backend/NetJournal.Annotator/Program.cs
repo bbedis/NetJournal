@@ -1,5 +1,6 @@
 using MassTransit;
 using NetJournal.Annotator.Application;
+using NetJournal.Annotator.Infrastructure.Fetching;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Annotator.Infrastructure.Messaging;
 using NetJournal.Shared;
@@ -32,6 +33,17 @@ try
 
     // LLM Client
     builder.Services.AddSingleton<ILlmClient, LlmClient>();
+
+    // Body fetcher: pulls full article text for summary-only / scraper links so the LLM annotates
+    // real content instead of a truncated feed summary. A singleton HttpClient suffices — the
+    // Annotator consumer runs at ConcurrentMessageLimit=1, so body fetches serialize too (polite to
+    // upstream, no local-LLM contention).
+    builder.Services.AddSingleton<IArticleBodyFetcher>(_ =>
+    {
+        var client = new HttpClient(new HttpClientHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("NetJournal-Annotator/1.0");
+        return new HtmlArticleBodyFetcher(client);
+    });
 
     // MassTransit RabbitMQ
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");

@@ -16,9 +16,10 @@ import { test, expect } from '@playwright/test';
 // asserts at least one non-empty facet: a down/degraded LLM yields no enriched GATE_QUERY
 // article, so the readiness poll times out and the e2e fails instead of passing on hollow data.
 //
-// E2E_GATE_QUERY is env-configurable so the same spec serves two runs:
-//   - full production sim (default): GATE_QUERY="Business", fed by the live pipeline.
-//   - fast seed smoke (docker-compose.e2e.yml): GATE_QUERY="Angular", fed by fixtures.
+// E2E_GATE_QUERY is env-configurable so the same spec can target any facet; the only
+// wired run is the full production sim (default): GATE_QUERY="Business", fed by the live
+// pipeline. (The former fast seed smoke, docker-compose.e2e.yml + fixtures, was removed —
+// E2E-Full is the single pre-deploy gate.)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const SEARCH_API = process.env.SEARCH_API_URL || 'http://localhost:5000';

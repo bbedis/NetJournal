@@ -10,6 +10,7 @@ namespace NetJournal.Annotator.Application;
 
 public class AnnotateHandler(
     IArticleRepository repo,
+    IArticleBodyFetcher bodyFetcher,
     ILlmClient llm,
     IPublishEndpoint publishEndpoint)
     : ICommandHandler<AnnotateCommand, AnnotateResult>
@@ -19,14 +20,36 @@ public class AnnotateHandler(
         var article = await repo.GetByIdAsync(cmd.ArticleId, ct)
             ?? throw new NotFoundException($"Article {cmd.ArticleId} not found");
 
-        // Body-less articles (e.g. scraper list-page links) have no text to extract from.
-        // Mark them "skipped" so they are neither indexed as hollow "annotated" metadata nor
-        // looped forever by the retry worker — a terminal, not a retryable miss.
+        // Feed summaries are truncated, and scraper list-page links carry no body at all. When the
+        // stored content is missing or thin, fetch + clean the real article page so the LLM annotates
+        // actual text. Gated on emptiness, so full-content RSS feeds pay no extra fetch.
         if (string.IsNullOrWhiteSpace(article.Content))
         {
-            article = article with { Status = "skipped" };
-            await repo.UpdateAsync(article, ct);
-            return new AnnotateResult(article.Id, EntityMetadata.Empty);
+            try
+            {
+                var body = await bodyFetcher.FetchAndCleanAsync(article.Url, ct);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    // Page fetched but no extractable text: a genuinely body-less link. Terminal —
+                    // mark "skipped" so it is neither indexed as hollow metadata nor looped forever.
+                    article = article with { Status = "skipped" };
+                    await repo.UpdateAsync(article, ct);
+                    return new AnnotateResult(article.Id, EntityMetadata.Empty);
+                }
+                // Carry the fetched body into the LLM step below. Record `with` threads it through the
+                // local, so the final update persists it too — no refetch on a successful annotation.
+                article = article with { Content = body };
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Transient fetch failure (429/5xx/network/timeout): route to the retry path like a
+                // failed LLM extraction — mark "failed" so the retry worker re-drives it, not a loss.
+                Log.Warning("Body fetch failed for article {ArticleId}, marking 'failed' for retry: {Error}",
+                    cmd.ArticleId, ex.Message);
+                article = article with { Status = "failed" };
+                await repo.UpdateAsync(article, ct);
+                return new AnnotateResult(article.Id, EntityMetadata.Empty);
+            }
         }
 
         EntityMetadata metadata;

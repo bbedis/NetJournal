@@ -10,36 +10,28 @@ pool:
 variables:
   GHCR_REGISTRY: ghcr.io
   GHCR_USER: bbedis
-  FRONTEND_DIR: src/frontend/netjournal-app
+  # LLM the E2E-Full annotator + the LlmPreflight gate probe (LM Studio, OpenAI-compatible).
+  # LLM_MODEL mirrors docker-compose.e2e.full.yml's default; LLM_ENDPOINT is the HOST-side
+  # address the preflight curls (the in-container run reaches it as host.docker.internal).
+  # Override per-run if the LLM lives elsewhere on the VM.
+  LLM_ENDPOINT: http://localhost:1234/v1
+  LLM_MODEL: gpt-oss-20b
 
 stages:
   # ─────────────────────────── Stage 1 : Tests ───────────────────────────
   - stage: Test
     displayName: "Test & Validate"
     jobs:
+      # Backend unit + integration suite runs IN a .NET 10 SDK container, so the agent
+      # needs no local dotnet SDK. Integration tests use Testcontainers, which spawn
+      # Postgres/RabbitMQ/OpenSearch via the HOST docker daemon -> the socket is mounted
+      # inside backend-test (see docker-compose.test.yml). --project-name isolates this
+      # job's network from the parallel Frontend job (both share docker-compose.test.yml).
       - job: Backend
-        displayName: "Backend .NET 10"
-        steps:
-          - script: dotnet test src/backend/NetJournal.sln --configuration Release
-            displayName: "dotnet test (sln)"
-
-      - job: Frontend
-        displayName: "Frontend Angular 21"
-        steps:
-          - script: |
-              cd $(FRONTEND_DIR)
-              npm ci --no-audit --no-fund
-              npm run test:unit
-            displayName: "npm ci + test:unit"
-
-      # E2E Cypress — headless via bundled Electron, no Chrome/display needed.
-      # Specs mock /api, so no backend services are started. Docker is on the pool.
-      - job: E2E
-        displayName: "E2E Cypress (headless)"
+        displayName: "Backend .NET 10 (containerized)"
         steps:
           - script: |
               set -e
-              # Support both Compose v2 (plugin) and v1 (standalone binary).
               if docker compose version >/dev/null 2>&1; then
                 COMPOSE="docker compose"
               elif command -v docker-compose >/dev/null 2>&1; then
@@ -48,15 +40,63 @@ stages:
                 echo "ERROR: no docker compose / docker-compose on agent"
                 exit 1
               fi
-              $COMPOSE -f docker-compose.e2e.yml run --rm cypress
-            displayName: "cypress e2e (bundled Electron)"
+              $COMPOSE -f docker-compose.test.yml --project-name nj-backend run --rm backend-test
+            displayName: "dotnet test (container)"
             timeoutInMinutes: 30
           - script: |
-              docker compose -f docker-compose.e2e.yml down 2>/dev/null \
-                || docker-compose -f docker-compose.e2e.yml down 2>/dev/null \
+              docker compose -f docker-compose.test.yml --project-name nj-backend down 2>/dev/null \
+                || docker-compose -f docker-compose.test.yml --project-name nj-backend down 2>/dev/null \
                 || true
-            displayName: "cleanup frontend container"
+            displayName: "cleanup backend-test"
             condition: always()
+
+      # Frontend unit suite runs IN a Node 22 container with Playwright chromium, so the
+      # agent needs no local npm or a system browser.
+      - job: Frontend
+        displayName: "Frontend Angular 21 (containerized)"
+        steps:
+          - script: |
+              set -e
+              if docker compose version >/dev/null 2>&1; then
+                COMPOSE="docker compose"
+              elif command -v docker-compose >/dev/null 2>&1; then
+                COMPOSE="docker-compose"
+              else
+                echo "ERROR: no docker compose / docker-compose on agent"
+                exit 1
+              fi
+              $COMPOSE -f docker-compose.test.yml --project-name nj-frontend run --rm frontend-test
+            displayName: "npm run test:unit (container)"
+            timeoutInMinutes: 30
+          - script: |
+              docker compose -f docker-compose.test.yml --project-name nj-frontend down 2>/dev/null \
+                || docker-compose -f docker-compose.test.yml --project-name nj-frontend down 2>/dev/null \
+                || true
+            displayName: "cleanup frontend-test"
+            condition: always()
+
+      # LLM preflight — the E2E-Full annotator runs against a REAL LLM (LM Studio,
+      # OpenAI-compatible). If the LLM is down the annotator degrades to empty metadata,
+      # so a 30-min gate could hollow-pass; we therefore probe the endpoint FIRST and fast.
+      # A non-200 fails the pipeline before any image is built or pushed. This is the
+      # "LLM must be up or we cannot deploy" gate: LLM down -> E2E-Full skipped -> Test
+      # stage red -> Build/Deploy skipped (prod never comes up on a broken LLM).
+      - job: LlmPreflight
+        displayName: "LLM preflight (LM Studio up?)"
+        steps:
+          - script: |
+              set -e
+              ENDPOINT="${LLM_ENDPOINT:-http://localhost:1234/v1}"
+              MODEL="${LLM_MODEL:-gpt-oss-20b}"
+              echo "Probing LLM at ${ENDPOINT} (model ${MODEL})"
+              curl -sf --max-time 20 -X POST "${ENDPOINT}/chat/completions" \
+                -H "Content-Type: application/json" \
+                -H "Authorization: Bearer ${LLM_API_KEY:-none}" \
+                -d "{\"model\":\"${MODEL}\",\"temperature\":0,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" \
+                >/tmp/llm-preflight.out
+              echo "LLM reachable — response head:"; head -c 300 /tmp/llm-preflight.out; echo
+            displayName: "curl LLM (fail-fast gate)"
+            timeoutInMinutes: 2
 
       # E2E full — back-to-front: collector -> RabbitMQ -> annotator(external LLM) ->
       # OpenSearch -> search API -> Angular UI. Drives the REAL stack, no mocks.
@@ -67,6 +107,7 @@ stages:
       # must run on a docker-capable agent with enough CPU.
       - job: E2E-Full
         displayName: "E2E Full (back-to-front, Playwright)"
+        dependsOn: [LlmPreflight]
         steps:
           - script: |
               set -e
@@ -84,10 +125,13 @@ stages:
             displayName: "full e2e (real stack)"
             timeoutInMinutes: 30
           - script: |
-              docker compose -f docker-compose.e2e.full.yml down 2>/dev/null \
-                || docker-compose -f docker-compose.e2e.full.yml down 2>/dev/null \
+              # Down -v wipes the run's volumes (Postgres/OpenSearch/RabbitMQ state) so the
+              # next run starts clean, matching the "destroy with down -v and clean all" SOP
+              # the E2E-Full gate uses before the k8s deploy stage.
+              docker compose -f docker-compose.e2e.full.yml down -v 2>/dev/null \
+                || docker-compose -f docker-compose.e2e.full.yml down -v 2>/dev/null \
                 || true
-            displayName: "cleanup full stack"
+            displayName: "cleanup full stack (down -v)"
             condition: always()
 
   # ─────────────────────── Stage 2 : Build & Push ────────────────────────

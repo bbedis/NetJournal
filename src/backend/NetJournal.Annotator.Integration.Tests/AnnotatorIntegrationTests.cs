@@ -78,6 +78,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
         var bus = Substitute.For<IPublishEndpoint>();
         var handler = new AnnotateHandler(
             new PostgresArticleRepository(PostgresConnStr),
+            Substitute.For<IArticleBodyFetcher>(),
             llm,
             bus);
 
