@@ -19,40 +19,41 @@ public class CollectArticlesHandler(
 {
     public async Task<CollectResult> HandleAsync(CollectArticlesCommand command, CancellationToken ct)
     {
-        var allArticles = new List<Article>();
+        // Bounded parallel fan-out: each source runs a COMPLETE isolated pipeline (fetch -> insert
+        // its own batch -> publish its own new) so one source's 429/DB blip can neither abort nor
+        // delay the cycle or the other sources. The parallelism degree is command.MaxParallelSources
+        // (default 2). Aggregation is via Interlocked — the per-source batches never share a list, so
+        // there is no cross-task clobbering; the source_cache is already upserted inside each
+        // reader's FetchAsync, so nothing is written here but the articles.
+        var readersArray = readers as ISourceReader[] ?? readers.ToArray();
+        int retrieved = 0, fresh = 0;
 
-        foreach (var reader in readers)
-        {
-            if (allArticles.Count >= command.MaxArticles)
-                break;
-
-            var remaining = command.MaxArticles - allArticles.Count;
-            // Per-source isolation: one source failing (e.g. an upstream 429 "Too Many
-            // Requests" from a rate-limited feed) must NOT abort the whole cycle. Skip it,
-            // log a warning, and keep collecting from the remaining sources. Cancellation is
-            // rethrown so shutdown is never swallowed.
-            try
+        await Parallel.ForEachAsync(
+            readersArray,
+            new ParallelOptions { MaxDegreeOfParallelism = command.MaxParallelSources, CancellationToken = ct },
+            async (reader, token) =>
             {
-                var articles = (await reader.FetchAsync(remaining, ct))
-                    .Take(remaining)
-                    .ToList();
-                allArticles.AddRange(articles);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogWarning(ex, "Source '{SourceType}' failed this cycle; skipping and continuing",
-                    reader.SourceType);
-            }
-        }
+                try
+                {
+                    var articles = (await reader.FetchAsync(command.MaxArticles, token)).ToList();
+                    Interlocked.Add(ref retrieved, articles.Count);
+                    if (articles.Count == 0)
+                        return;
 
-        var newArticlesList = await repo.InsertUniqueAsync(allArticles, ct);
-        var newArticles = newArticlesList.ToArray();
-        var newCount = newArticles.Length;
-        foreach (var article in newArticles)
-        {
-            await publishEndpoint.Publish(new ArticleCollected(article.Id), ct);
-        }
+                    var newArticles = (await repo.InsertUniqueAsync(articles, token)).ToList();
+                    Interlocked.Add(ref fresh, newArticles.Count);
+                    foreach (var article in newArticles)
+                        await publishEndpoint.Publish(new ArticleCollected(article.Id), token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Per-source isolation: a single source failing must not abort or delay the
+                    // cycle. Skip it and keep the others; cancellation is rethrown so shutdown
+                    // is never swallowed.
+                    logger.LogWarning(ex, "Source '{SourceType}' failed this cycle; isolated", reader.SourceType);
+                }
+            });
 
-        return new CollectResult(allArticles.Count, newCount);
+        return new CollectResult(Volatile.Read(ref retrieved), Volatile.Read(ref fresh));
     }
 }

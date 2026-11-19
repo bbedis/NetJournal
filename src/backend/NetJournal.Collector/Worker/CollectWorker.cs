@@ -22,11 +22,13 @@ public class CollectWorker(
         var intervalHours = config.GetValue<int>("Collector:PollingIntervalHours", 6);
         var intervalMinutes = config.GetValue<int>("Collector:PollingIntervalMinutes", 0);
         var maxArticles = config.GetValue<int>("Collector:MaxArticlesPerCycle", 2000);
+        // Bounded parallel fan-out degree; a per-source cap is passed through unchanged.
+        var maxParallel = config.GetValue<int>("Collector:MaxParallelSources", 2);
         var interval = ResolveInterval(intervalMinutes, intervalHours);
 
         logger.LogInformation(
-            "Collector worker started. Interval: {IntervalMinutes} min, MaxArticles: {Max}",
-            interval.TotalMinutes, maxArticles);
+            "Collector worker started. Interval: {IntervalMinutes} min, MaxArticlesPerCycle: {Max} (per-source cap), MaxParallel: {P}",
+            interval.TotalMinutes, maxArticles, maxParallel);
 
         await WaitForBusReady(ct);
 
@@ -34,7 +36,7 @@ public class CollectWorker(
         {
             try
             {
-                var result = await handler.HandleAsync(new CollectArticlesCommand(maxArticles), ct);
+                var result = await handler.HandleAsync(new CollectArticlesCommand(maxArticles, maxParallel), ct);
                 logger.LogInformation(
                     "Collection complete: {Retrieved} retrieved, {New} new articles",
                     result.Retrieved, result.New);

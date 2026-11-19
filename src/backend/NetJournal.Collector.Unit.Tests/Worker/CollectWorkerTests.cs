@@ -1,6 +1,13 @@
-using System;
 using FluentAssertions;
+using MassTransit;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
+using NetJournal.Collector.Application.Commands;
+using NetJournal.Collector.Application.Messaging;
 using NetJournal.Collector.Worker;
+using NetJournal.Shared;
+using NSubstitute;
 using Xunit;
 
 namespace NetJournal.Collector.Unit.Tests.Worker;
@@ -47,5 +54,51 @@ public class CollectWorkerTests
         var interval = CollectWorker.ResolveInterval(pollingIntervalMinutes: 0, pollingIntervalHours: 6);
 
         interval.Should().Be(TimeSpan.FromHours(6));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ShouldPassMaxParallelSources_FromConfig_ToCommand()
+    {
+        // The worker reads Collector:MaxParallelSources (default 2) and threads it into every
+        // CollectArticlesCommand, so the parallel fan-out degree is config-driven and the handler
+        // stays unit-testable without an IConfiguration. Capture the first cycle's command, then
+        // stop the worker cleanly on cancellation.
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Collector:MaxArticlesPerCycle"] = "3000",
+                ["Collector:MaxParallelSources"] = "2",
+                ["Collector:PollingIntervalHours"] = "6",
+                ["Collector:PollingIntervalMinutes"] = "0",
+            })
+            .Build();
+
+        var handler = Substitute.For<ICommandHandler<CollectArticlesCommand, CollectResult>>();
+        CollectArticlesCommand? captured = null;
+        var firstCycle = new TaskCompletionSource();
+        handler.HandleAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                captured = ci.Arg<CollectArticlesCommand>();
+                firstCycle.TrySetResult();
+                return new CollectResult(0, 0);
+            });
+
+        var gate = Substitute.For<IBusReadyGate>();
+        gate.IsReady.Returns(true);
+
+        var cts = new CancellationTokenSource();
+        var worker = new CollectWorker(handler, Substitute.For<IPublishEndpoint>(), gate,
+            config, NullLogger<CollectWorker>.Instance);
+
+        await worker.StartAsync(cts.Token);
+        await firstCycle.Task.WaitAsync(TimeSpan.FromSeconds(5)); // the first cycle issued a command
+        cts.Cancel();
+        await worker.StopAsync(CancellationToken.None);           // loop exits on cancellation
+
+        captured.Should().NotBeNull();
+        captured!.MaxArticles.Should().Be(3000);
+        captured.MaxParallelSources.Should().Be(2);
+        cts.Dispose();
     }
 }
