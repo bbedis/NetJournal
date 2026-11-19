@@ -1,53 +1,24 @@
-using System.Net.Http.Headers;
 using System.Text.Json;
-using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Domain.ValueObjects;
-using NetJournal.Collector.Infrastructure.RateLimiting;
-using Polly;
-using NetJournal.Collector.Infrastructure.Sources;
+using NetJournal.Shared.Domain.Entities;
 
 namespace NetJournal.Collector.Infrastructure.Sources;
 
-public class ApiReader : ISourceReader
+// JSON API reader: keeps only the JSON parse. The conditional GET, 304/cooldown handling, the
+// 5 MiB guard and the honest User-Agent now live in the injected <see cref="ConditionalFetcher"/>.
+public sealed class ApiReader(string url, string? sourceName, SourceConfig sourceConfig, ConditionalFetcher fetcher)
+    : ISourceReader
 {
-    private static readonly HttpClient s_httpClient = new();
-
-    static ApiReader()
-    {
-        s_httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("NetJournal-Collector/1.0");
-    }
-
-    private readonly Uri _url;
-    private readonly string _sourceName;
-    private readonly Dictionary<string, string> _queryParameters;
-    private readonly ResiliencePipeline _pipeline;
-
     public string SourceType => "api";
-
-    public ApiReader(string url, string? sourceName, SourceConfig sourceConfig, Dictionary<string, string>? queryParameters = null)
-    {
-        _url = new(url);
-        _sourceName = sourceName ?? _url.Host;
-        _queryParameters = queryParameters ?? [];
-        _pipeline = RateLimiterFactory.Create(sourceConfig);
-    }
 
     public async Task<IEnumerable<Article>> FetchAsync(int maxItems, CancellationToken ct = default)
     {
-        var queryString = BuildQueryString();
-        var response = await _pipeline.ExecuteAsync(async token =>
-            await s_httpClient.GetStringAsync($"{_url}?{queryString}", token), ct);
+        var result = await fetcher.FetchAsync(ct);
+        if (result.Kind != FetchResultKind.Content || result.Content is null)
+            return [];
 
-        var json = JsonDocument.Parse(response);
-        var articles = ExtractArticles(json);
-
-        return articles.Take(maxItems);
-    }
-
-    private string BuildQueryString()
-    {
-        var pairs = _queryParameters.Select(kvp => $"{kvp.Key}={Uri.EscapeDataString(kvp.Value)}");
-        return string.Join("&", pairs);
+        var json = JsonDocument.Parse(result.Content);
+        return ExtractArticles(json).Take(maxItems);
     }
 
     private IEnumerable<Article> ExtractArticles(JsonDocument json)
@@ -83,7 +54,7 @@ public class ApiReader : ISourceReader
                 title: item.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
                 content: content,
                 url: url,
-                sourceName: _sourceName,
+                sourceName: sourceName,
                 sourceType: "api",
                 publishedAt: publishedAt);
         }

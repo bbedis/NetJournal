@@ -26,6 +26,10 @@ try
             : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured");
     builder.Services.AddSingleton<IArticleRepository, PostgresArticleRepository>(
         _ => new PostgresArticleRepository(postgresConnStr));
+    // Per-source conditional-GET cache (ETag / Last-Modified / 429 cooldown). Shared across
+    // collector replicas so a stored cooldown and a stored validator apply cluster-wide.
+    builder.Services.AddSingleton<ISourceCacheRepository, SourceCacheRepository>(
+        _ => new SourceCacheRepository(postgresConnStr));
 
     var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
     if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
