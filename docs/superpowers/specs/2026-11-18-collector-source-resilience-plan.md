@@ -1,7 +1,7 @@
 # Collector source resilience + parallel per-source collection — implementation plan
 
 Date: 2026-11-18 · Spec : [`2026-11-18-collector-source-resilience-design.md`](./2026-11-18-collector-source-resilience-design.md) (APPROVED, rev b)
-· Status : **À FAIRE** — Phases 0–5, TDD strict.
+· Status : **EXECUTÉ (2026-11-19)** — Phases 0–5, TDD strict. Suite vert: `dotnet test src/backend/` (46 collector + 82 autres unit/integration, exit 0).
 
 Objectif : implémenter la spec approuvée — collection **polie, cheap, non-blockante et
 parallèle** : conditional GET (`If-None-Match`/`If-Modified-Since`) avec cache ETag partagé

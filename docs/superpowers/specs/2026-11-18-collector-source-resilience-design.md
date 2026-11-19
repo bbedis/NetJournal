@@ -1,6 +1,6 @@
 # Collector source resilience + parallel per-source collection — design
 
-Date: 2026-11-18 · Status: **APPROVED (revised twice)** — cooldown-state + parallel per-source added per user direction; **PLANNED** (2026-11-18 → `2026-11-18-collector-source-resilience-plan.md`)
+Date: 2026-11-18 · Status: **APPROVED — IMPLEMENTED** (plan: `2026-11-18-collector-source-resilience-plan.md`, executed 2026-11-19) — cooldown-state + parallel per-source added per user direction
 
 ## REV 2026-11-18 b (parallèle per-source — supersedes "handler séquentiel")
 
