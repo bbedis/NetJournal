@@ -1,0 +1,152 @@
+# docker-compose.collector.real.yml — COLLECTOR-ONLY real-sources verification.
+#
+# Proves the COLLECTOR fetches from REAL RSS feeds and persists them to Postgres,
+# WITHOUT the full LLM pipeline (no annotator, no OpenSearch, no frontend, no LM Studio).
+# It is the lightweight, fast counterpart to docker-compose.e2e.full.yml: the collector is
+# the only app service, and a `verify` service asserts one row per real feed in `articles`.
+#
+# Pipeline exercised:
+#   Collector (9 real feeds) ──▶ Postgres (articles, source_cache) ──▶ verify
+#   Collector ──▶ RabbitMQ (ArticleCollected, no consumer here — harmless)
+#
+# The collector needs no LLM, so no host LM Studio is required. The only precondition is
+# internet egress from the collector container to reach the real feeds.
+#
+# Usage:
+#   ./scripts/run-e2e-collector.sh
+#   # or manually:
+#   docker compose -f docker-compose.collector.real.yml up --build --abort-on-container-exit \
+#     --exit-code-from verify
+#   docker compose -f docker-compose.collector.real.yml down -v
+#
+# Live-strict: a dead/blocked feed FAILS the verify gate (it is the proof the collector
+# reaches that source). 304/cooldown cannot be forced on live feeds, so they are NOT asserted
+# here — they are covered deterministically by the collector unit tests (ConditionalFetcher /
+# RateLimiterFactory / CollectArticlesHandler). This gate proves the fetch -> persist path runs
+# per feed.
+
+services:
+  # ── Infrastructure (versions mirror docker-compose.e2e.full.yml / k8s) ──
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: netjournal
+      POSTGRES_PASSWORD: netjournal
+      POSTGRES_DB: netjournal
+    volumes:
+      # Creates `articles` AND `source_cache` (ETag / Last-Modified / 429-cooldown cache).
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - collector-real
+
+  # RabbitMQ: the collector publishes ArticleCollected; keeping the broker up keeps the
+  # publish path clean (no per-source publish-exception noise). No consumer in this stack.
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+    networks:
+      - collector-real
+
+  # ── Collector: the ONLY app service — fetches REAL RSS, persists to Postgres ──
+  # Same 9-feed config as docker-compose.e2e.full.yml so the collector wiring is exercised
+  # identically (0: Google News Business, 1-8: the 8 economy/finance feeds the verify gate
+  # asserts). Polling is faster here (2 min) so the verify budget sees many cycles.
+  collector:
+    image: ghcr.io/bbedis/netjournal-collector:latest
+    build:
+      context: .
+      dockerfile: docker/Collector.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - "Collector__Sources__Count=9"
+      - "Collector__Sources__0__Type=rss"
+      - "Collector__Sources__0__Url=https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"
+      - "Collector__Sources__0__RateLimit=10"
+      - "Collector__Sources__0__Name=Google News Business"
+      - "Collector__Sources__1__Type=rss"
+      - "Collector__Sources__1__Url=https://www.lemonde.fr/economie/rss_full.xml"
+      - "Collector__Sources__1__RateLimit=5"
+      - "Collector__Sources__1__Name=Le Monde Économie"
+      - "Collector__Sources__2__Type=rss"
+      - "Collector__Sources__2__Url=https://www.bfmtv.com/rss/economie/"
+      - "Collector__Sources__2__RateLimit=5"
+      - "Collector__Sources__2__Name=BFM Business Économie"
+      - "Collector__Sources__3__Type=rss"
+      - "Collector__Sources__3__Url=https://www.franceinfo.fr/economie.rss"
+      - "Collector__Sources__3__RateLimit=5"
+      - "Collector__Sources__3__Name=France Info Économie"
+      - "Collector__Sources__4__Type=rss"
+      - "Collector__Sources__4__Url=https://www.franceinfo.fr/titres.rss"
+      - "Collector__Sources__4__RateLimit=5"
+      - "Collector__Sources__4__Name=France Info À la une"
+      - "Collector__Sources__5__Type=rss"
+      - "Collector__Sources__5__Url=https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
+      - "Collector__Sources__5__RateLimit=5"
+      - "Collector__Sources__5__Name=CNBC Finance"
+      - "Collector__Sources__6__Type=rss"
+      - "Collector__Sources__6__Url=https://feeds.finance.yahoo.com/rss/2.0/headline?s=AAPL&region=US&lang=en-US"
+      - "Collector__Sources__6__RateLimit=5"
+      - "Collector__Sources__6__Name=Yahoo Finance (AAPL)"
+      - "Collector__Sources__7__Type=rss"
+      - "Collector__Sources__7__Url=https://www.ft.com/rss/home/international"
+      - "Collector__Sources__7__RateLimit=5"
+      - "Collector__Sources__7__Name=FT Home"
+      - "Collector__Sources__8__Type=rss"
+      - "Collector__Sources__8__Url=https://fr.investing.com/rss/news.rss"
+      - "Collector__Sources__8__RateLimit=5"
+      - "Collector__Sources__8__Name=Investing.com FR"
+      # Per-source cap (post-semantics-change: MaxArticlesPerCycle is per-source). Small so a
+      # cycle finishes fast and the verify sees many cycles within its budget.
+      - "Collector__MaxArticlesPerCycle=3"
+      - "Collector__MaxParallelSources=2"
+      - "Collector__PollingIntervalMinutes=2"
+    networks:
+      - collector-real
+
+  # ── Verify: the gate — polls `articles` for >=1 row per real feed, exits 0/1 ──
+  # Uses the postgres:17 image (ships psql + bash); no browser, no LLM. It is the single
+  # source of the pass/fail: `--exit-code-from verify` propagates its exit code.
+  verify:
+    image: postgres:17
+    depends_on:
+      postgres:
+        condition: service_healthy
+      collector:
+        condition: service_started
+    environment:
+      - PGHOST=postgres
+      - PGUSER=netjournal
+      - PGPASSWORD=netjournal
+      - PGDATABASE=netjournal
+      # Interpolated so the run script's documented override works
+      # (`TIMEOUT_SECONDS=3600 ./scripts/run-e2e-collector.sh`).
+      - POLL_SECONDS=${POLL_SECONDS:-5}
+      - TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-1800}
+    volumes:
+      - ./scripts/verify-collector-real-feeds.sh:/verify/verify-collector-real-feeds.sh:ro
+    entrypoint: ["bash", "/verify/verify-collector-real-feeds.sh"]
+    networks:
+      - collector-real
+
+networks:
+  # Distinct name so this project's network never collides with docker-compose.e2e.full.yml
+  # if both are brought up together.
+  collector-real:
+    driver: bridge

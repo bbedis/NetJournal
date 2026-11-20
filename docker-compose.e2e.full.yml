@@ -70,8 +70,8 @@ services:
       - e2e
 
   # ── Collector: fetches REAL RSS, persists to Postgres, publishes ArticleCollected ──
-  # Bounded to a single business feed + a small per-cycle cap so a handful of real
-  # articles flow through the pipeline (serial LLM), keeping the run finite.
+  # Nine real feeds (Google Business + 8 economy/finance) at a small per-source cap, so a
+  # handful of real articles flow through the pipeline (serial LLM), keeping the run finite.
   collector:
     image: ghcr.io/bbedis/netjournal-collector:latest
     build:
@@ -87,13 +87,52 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
-      # Restrict to the business feed (single element via __Count) so the "Business"
-      # gate has live material, and keep the cycle finite.
-      - "Collector__Sources__Count=1"
+      # Nine REAL feeds. __Count truncates the dev 40-source list to exactly these so
+      # the serial local-LLM cycle stays finite.
+      #   0: Google Business — feeds the full-flow "Business" readiness gate.
+      #   1-8: the 8 verified economy/finance feeds (T4.2); the per-feed DB gate
+      #   (collector-real-feeds.spec.ts) asserts one row each by source_name.
+      - "Collector__Sources__Count=9"
       - "Collector__Sources__0__Type=rss"
       - "Collector__Sources__0__Url=https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"
       - "Collector__Sources__0__RateLimit=10"
-      - "Collector__MaxArticlesPerCycle=8"
+      - "Collector__Sources__0__Name=Google News Business"
+      - "Collector__Sources__1__Type=rss"
+      - "Collector__Sources__1__Url=https://www.lemonde.fr/economie/rss_full.xml"
+      - "Collector__Sources__1__RateLimit=5"
+      - "Collector__Sources__1__Name=Le Monde Économie"
+      - "Collector__Sources__2__Type=rss"
+      - "Collector__Sources__2__Url=https://www.bfmtv.com/rss/economie/"
+      - "Collector__Sources__2__RateLimit=5"
+      - "Collector__Sources__2__Name=BFM Business Économie"
+      - "Collector__Sources__3__Type=rss"
+      - "Collector__Sources__3__Url=https://www.franceinfo.fr/economie.rss"
+      - "Collector__Sources__3__RateLimit=5"
+      - "Collector__Sources__3__Name=France Info Économie"
+      - "Collector__Sources__4__Type=rss"
+      - "Collector__Sources__4__Url=https://www.franceinfo.fr/titres.rss"
+      - "Collector__Sources__4__RateLimit=5"
+      - "Collector__Sources__4__Name=France Info À la une"
+      - "Collector__Sources__5__Type=rss"
+      - "Collector__Sources__5__Url=https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
+      - "Collector__Sources__5__RateLimit=5"
+      - "Collector__Sources__5__Name=CNBC Finance"
+      - "Collector__Sources__6__Type=rss"
+      - "Collector__Sources__6__Url=https://feeds.finance.yahoo.com/rss/2.0/headline?s=AAPL&region=US&lang=en-US"
+      - "Collector__Sources__6__RateLimit=5"
+      - "Collector__Sources__6__Name=Yahoo Finance (AAPL)"
+      - "Collector__Sources__7__Type=rss"
+      - "Collector__Sources__7__Url=https://www.ft.com/rss/home/international"
+      - "Collector__Sources__7__RateLimit=5"
+      - "Collector__Sources__7__Name=FT Home"
+      - "Collector__Sources__8__Type=rss"
+      - "Collector__Sources__8__Url=https://fr.investing.com/rss/news.rss"
+      - "Collector__Sources__8__RateLimit=5"
+      - "Collector__Sources__8__Name=Investing.com FR"
+      # Per-source cap (post-semantics-change: MaxArticlesPerCycle is per-source) — small
+      # so 9 feeds x cap stay finite through the serial LLM. Bounded parallel fan-out.
+      - "Collector__MaxArticlesPerCycle=3"
+      - "Collector__MaxParallelSources=2"
       - "Collector__PollingIntervalMinutes=10"
     networks:
       - e2e
@@ -186,6 +225,9 @@ services:
       - SEARCH_API_URL=http://search:8080
       - E2E_GATE_QUERY=Business
       - E2E_GATE_TIMEOUT_MS=1800000
+      # Per-feed DB gate (collector-real-feeds.spec.ts) queries the collector's Postgres
+      # directly — the collector writes rows here, so the gate reaches the same DB.
+      - PG_URL=postgres://netjournal:netjournal@postgres:5432/netjournal
       - LLM_ENDPOINT=http://host.docker.internal:1234/v1
       - LLM_MODEL=${LLM_MODEL:-gpt-oss-20b}
       - LLM_API_KEY=${LLM_API_KEY:-none}
