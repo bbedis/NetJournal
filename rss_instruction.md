@@ -1,3 +1,8 @@
+> MAJ 2026-11-20 — le reader réel ne fait plus appel à `System.ServiceModel.Syndication` ;
+> il passe par `CodeHollow.FeedReader` (voir l'exemple ci-dessous). Raison : Syndication
+> rejetait les pubDate réels "UTC"/"+0200"/"-0500" (XmlException → feed entier perdu).
+> Source : `src/backend/NetJournal.Collector/Infrastructure/Sources/RssReader.cs`.
+
 Pour un vrai RSS Reader, ton modèle est trop minimaliste. Selon les flux, tu peux avoir :
 Title
 Link
@@ -20,84 +25,74 @@ public sealed record RssItem(
     string? Author,
     DateTimeOffset? PublishedAt,
     IReadOnlyList<string> Categories);
-Puis ton reader :
-using System.ServiceModel.Syndication;
-using System.Xml;
+Puis ton reader — la version RÉELLE
+(`src/backend/NetJournal.Collector/Infrastructure/Sources/RssReader.cs`) passe par
+`CodeHollow.FeedReader`, PAS `System.ServiceModel.Syndication`. Motif : Syndication ne
+reconnaissait que les designateurs "GMT"/"Z" de pubDate et lèchait une `XmlException`
+sur "UTC"/"+0200"/"-0500" (flux FR/US réels) → le feed entier partait en SILENCE. Le
+fetch, le conditional GET (ETag/Last-Modified), le guard 5 MiB et le User-Agent honnête
+vivent dans le `ConditionalFetcher` injecté ; le reader ne garde que le parse.
 
-public sealed class RssReader(HttpClient httpClient)
+using System.Globalization;
+using System.IO;
+using CodeHollow.FeedReader;
+
+public async Task<IReadOnlyList<RssItem>> ReadAsync(string url, CancellationToken ct = default)
 {
-    public async Task<IReadOnlyList<RssItem>> ReadAsync(
-        string url,
-        CancellationToken ct = default)
+    var bytes = await fetcher.FetchAsync(ct);        // ConditionalFetcher
+    if (bytes.Kind != FetchResultKind.Content || bytes.Content is null)
+        return [];
+
+    // pubDate parsé sous la culture du thread : fr-FR faussait un flux valide. On épingle
+    // InvariantCulture autour du parse synchro — pas d'await dans la fenêtre, donc sous le
+    // fan-out parallèle chaque task pose/restaure sur son propre thread (pas d'interleave).
+    var previous = CultureInfo.CurrentCulture;
+    try
     {
-        await using var stream =
-            await httpClient.GetStreamAsync(url, ct);
-
-        using var reader =
-            XmlReader.Create(stream);
-
-        var feed = SyndicationFeed.Load(reader);
-
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        var feed = FeedReader.ReadFromStream(new MemoryStream(bytes.Content));
         return feed.Items
             .Select(item =>
             {
-                var content =
-                    (item.Content as TextSyndicationContent)
-                    ?.Text;
-
-                var summary =
-                    item.Summary?.Text;
+                // fallback contenu vide -> Description
+                var content = string.IsNullOrWhiteSpace(item.Content)
+                    ? item.Description
+                    : item.Content;
 
                 return new RssItem(
-                    Id:
-                        item.Id,
-
-                    Title:
-                        item.Title?.Text ?? "",
-
-                    Link:
-                        item.Links
-                            .FirstOrDefault()
-                            ?.Uri
-                            .ToString(),
-
-                    Summary:
-                        summary,
-
-                    Content:
-                        content,
-
-                    Author:
-                        item.Authors
-                            .FirstOrDefault()
-                            ?.Name,
-
-                    PublishedAt:
-                        item.PublishDate,
-
-                    Categories:
-                        item.Categories
-                            .Select(x => x.Name)
-                            .ToList());
+                    Id:          item.Id,
+                    Title:       item.Title ?? "",
+                    Link:        item.Link ?? item.Id,
+                    Summary:     item.Description,
+                    Content:     content,
+                    Author:      item.Authors.FirstOrDefault()?.Name,
+                    PublishedAt: ToUtcInstant(item.PublishingDate),
+                    Categories:  item.Categories.Select(c => c.Name).ToList());
             })
+            .Where(i => !string.IsNullOrWhiteSpace(i.Link))
             .ToList();
     }
+    finally
+    {
+        CultureInfo.CurrentCulture = previous;
+    }
 }
+
+// Gotcha non-évidant : CodeHollow renvoie la VALEUR UTC correcte mais un Kind non-Utc
+// (Local/Unspecified). Stocké dans une colonne timestamptz Postgres, Npgsql le
+// ré-interprète par Kind. On estampille Kind=Utc avec SpecifyKind — PAS ToUniversalTime
+// (la valeur est déjà UTC ; un convert ré-shift de 2h).
+static DateTime? ToUtcInstant(DateTime? d)
+    => d is null ? null : DateTime.SpecifyKind(d.Value, DateTimeKind.Utc);
 Quelques subtilités importantes :
-item.Content peut être :
-TextSyndicationContent
-XmlSyndicationContent
-null
-Très souvent :
-blogs → Summary rempli
-WordPress → contenu HTML dans extensions
-Atom → Content
-RSS basiques → seulement Description
-Du coup beaucoup font un fallback :
+`CodeHollow` normalise RSS 2.0 / RSS 1.0 / Atom / JSON Feed en champs string, donc
+plus de `TextSyndicationContent` / `XmlSyndicationContent` : on a `item.Content` et
+`item.Description`. Beaucoup font le fallback (contenu vide -> Description) :
 var content =
-    (item.Content as TextSyndicationContent)?.Text
-    ?? item.Summary?.Text;
-Ça évite les articles vides.
+    string.IsNullOrWhiteSpace(item.Content)
+        ? item.Description
+        : item.Content;
+Ça évite les articles vides (blogs/Atom → Content ; RSS basique → Description only).
 Encore un point moderne : Content contient souvent du HTML brut :
 <p>Hello</p>
 <img src="...">

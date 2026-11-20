@@ -681,20 +681,39 @@ versions d'infra de `k8s/10-12` (`postgres:17`, `rabbitmq:3.13-management`,
 utilise l'image poussée/cachée sinon reconstruit localement (même Dockerfile) ;
 pour forcer l'image **déployée**, passer `pull_policy: always` (image à pousser sur ghcr).
 
-La *readiness gate* est live-strict : elle attend que le pipeline produise,
-annotate et indexe ≥1 article pour `E2E_GATE_QUERY` (défaut `"Business"`, piloté
-par le feed Business réel, `Collector__Sources__Count=1`, `MaxArticlesPerCycle=8`).
-Elle ne se contente plus de `total > 0` : elle exige **au moins un facet non vide**
-(companies/persons/countries/cities/events/tags), car un LLM qui tombe en panne
-dégrade vers des métadonnées vides — sans cette assertion, le test passerait sur
-des données creuses. Un LLM silencieux en panne fait donc échouer la suite.
+Il y a **deux portes live-strict**, toutes deux en E2E :
 
-Runner : `docker/e2e.full.Dockerfile` (lance `llm-smoke` + `full-flow`), one-shot
-`scripts/run-e2e-full.sh`. Prérequis : LM Studio (ou serveur OpenAI compatible)
-avec `LLM_MODEL` chargé sur l'hôte + egress internet pour le RSS. C'est la **seule**
-porte d'entrée E2E : un job `LlmPreflight` rapide (curl du endpoint) précède `E2E-Full`
-dans le pipeline et bloque build/deploy si le LLM est down. (L'ancien smoke au fixture,
-`docker-compose.e2e.yml` + `E2E_GATE_QUERY=Angular`, a été supprimé.)
+1. *Porte full-flow* — attend que le pipeline produise, annote et indexe ≥1 article
+   pour `E2E_GATE_QUERY` (défaut `"Business"`, alimenté par le feed Google News
+   Business réel, source 0). Elle ne se contente pas de `total > 0` : elle exige
+   **au moins un facet non vide** (companies/persons/countries/cities/events/tags),
+   car un LLM qui tombe en panne dégrade vers des métadonnées vides — sans cette
+   assertion, le test passerait sur des données creuses. Un LLM silencieux en panne
+   fait donc échouer la suite.
+
+2. *Porte per-feed DB* (`collector-real-feeds.spec.ts`) — interroge la table
+   `articles` de Postgres (même DB que le collector) et exige **≥1 rangée par
+   `source_name` réel** sur les 8 flux écon/finance (sources 1..8 : Le Monde, BFM,
+   France Info x2, CNBC, Yahoo, FT, Investing.com). Live-strict : un feed mort/bloqué
+   fait échouer la porte (pas de hollow-pass). Elle ne couvre PAS le 304/cooldown
+   (non forçable sur les flux live) — c'est aux tests unitaires du collector
+   (`ConditionalFetcherTests` / `RateLimiterFactoryTests` / `CollectArticlesHandlerTests`).
+
+Le collector tourne sur **9 flux réels** (`Collector__Sources__Count=9` : 0 = Google
+News Business, 1..8 = 8 flux écon/finance vérifiés), cap **par source**
+`Collector__MaxArticlesPerCycle=3` sous un éventail parallèle borné
+`Collector__MaxParallelSources=2` — le cycle reste fini à travers le LLM sérial.
+
+Runner : `docker/e2e.full.Dockerfile` (lance `llm-smoke` + `full-flow` +
+`collector-real-feeds`), one-shot `scripts/run-e2e-full.sh`. Un conteneur collector-only,
+SANS LLM, existe aussi : `docker-compose.collector.real.yml`
+(+ `scripts/run-e2e-collector.sh` / `verify-collector-real-feeds.sh`) qui prouve
+*fetch → persist* par feed sans l'annotator ni OpenSearch. Prérequis : LM Studio (ou
+serveur OpenAI compatible) avec `LLM_MODEL` chargé sur l'hôte + egress internet pour le
+RSS. C'est la **seule** porte d'entrée E2E : un job `LlmPreflight` rapide (curl du
+endpoint) précède `E2E-Full` dans le pipeline et bloque build/deploy si le LLM est down.
+(L'ancien smoke au fixture, `docker-compose.e2e.yml` + `E2E_GATE_QUERY=Angular`, a été
+supprimé.)
 
 Configuration (ConfigMap)
 
@@ -709,7 +728,7 @@ data:
   OPENSEARCH_HOST: "opensearch-service"
   # LLM__ENDPOINT / LLM__MODEL / LLM__APIKEY ne sont PAS ici : serveur externe,
   # fournis via netjournal-secrets (voir scripts/provision-k8s-secrets.sh).
-  COLLECTOR_SOURCES: "[{\"type\":\"rss\",\"url\":\"http://rss.lemonde.fr\",\"rateLimit\":10}, ...]"
+  COLLECTOR_SOURCES: "[{\"type\":\"rss\",\"url\":\"https://www.lemonde.fr/economie/rss_full.xml\",\"rateLimit\":10}, ...]"
 
 
 12. Commandes utiles
