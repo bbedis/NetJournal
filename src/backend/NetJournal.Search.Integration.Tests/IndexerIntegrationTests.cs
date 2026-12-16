@@ -21,7 +21,10 @@ namespace NetJournal.Search.Integration.Tests;
 
 public class IndexerIntegrationTests : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:15")
+    // postgres:17 — the version k8s/10-postgres.yaml, every e2e stack and the other four
+    // integration suites use. It was 15 here alone, so this suite tested a database no
+    // environment actually runs.
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17")
         .WithUsername("postgres")
         .WithPassword("postgres")
         .Build();

@@ -335,6 +335,85 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       **238 tests, 0 échec** (inchangé — les tests API postent du JSON anonyme, le binding
       DTO est équivalent).
 
+- [x] 🟠 **T8.7** **Audit k8s/compose complet (tous services, pas seulement Market) +
+      correctifs.** Demandé par l'utilisateur : « check all k8s for all NetJournal not just
+      market ». Lecture seule d'abord, puis correctifs des bugs uniquement — **aucune**
+      fonctionnalité de phase 6/7 n'a été ajoutée.
+
+      **Bugs corrigés :**
+      1. `k8s/10-postgres.yaml` : `market_provider_usage` + `market_instrument_source`
+         absentes (ajoutées au `docker/init-db.sql` le 2026-12-16 avec la chaîne de fallback
+         et le compteur de quotas) → sur un cluster, la passe `collect` aurait échoué à la
+         première recherche de chaîne.
+      2. `k8s/10-postgres.yaml` : `source_cache` **jamais** présente (pré-existant, hors
+         Market) → le fetch conditionnel du Collector n'avait aucune table sur k8s.
+         Les 9 tables + tous les index sont maintenant identiques aux deux fichiers
+         (vérifié par normalisation + diff).
+      3. `docker-compose.market.dev.yml` : `Market__Cors__AllowedOrigins=<url>` — **deux**
+         erreurs : préfixe `Market:` inexistant (le code lit `Cors:AllowedOrigins`) **et**
+         forme scalaire, qui bind à un `string[]` **vide**. Corrigé en
+         `Cors__AllowedOrigins__0=http://localhost:4200`.
+      4. `docker-compose.market.dev.yml` : 5 clés provider passées alors que le seed active
+         **6** providers à clé — `FMP_API_KEY` manquait.
+      5. Commentaire périmé « the five market_* tables » → plus de compteur codé en dur.
+
+      **Nouveau test (garde) :** `NetJournal.Market.Unit.Tests/Infrastructure/CorsConfigurationTests.cs`
+      — 3 cas pilotant le **vrai** provider `AddEnvironmentVariables` (`AddInMemoryCollection`
+      stocke les clés littéralement et ne prouverait rien) : la forme scalaire ne bind pas,
+      la forme indexée bind, le préfixe `Market:` n'atteint pas la section.
+
+      **Constaté, NON corrigé (décision utilisateur requise) :**
+      - le configmap prod porte **40** des **48** flux dev (8 manquants : lemonde, bfmtv,
+        franceinfo ×2, cnbc, yahoo-finance AAPL, ft.com, investing.com) — drop volontaire ou
+        dérive, **inconnu** ;
+      - `scripts/provision-k8s-secrets.sh` ne provisionne **aucune** clé de provider market ;
+      - Search n'a **aucun** origin CORS en prod (`appsettings.json` = `[]`), frontend
+        same-origin donc fonctionnel ;
+      - dérive d'images : dev compose `postgres:15` / `rabbitmq:3` / `opensearch:2` vs k8s
+        `postgres:17` / `rabbitmq:3.13` / `opensearch:2.17.0` ;
+      - `docker-compose.dev.yml` ne monte **pas** `init-db.sql` et n'a ni collector ni
+        annotator.
+
+      Vérifié : `dotnet test src/backend/` → 9 suites, **240 tests, 0 échec**
+      (Market.Unit 54→57 avec les 3 nouveaux cas ; Market.Integration 32→31 car le template
+      vide `UnitTest1.cs` laissé par `dotnet new` a été supprimé).
+      `docker compose -f docker-compose.market.dev.yml config` → exit 0.
+      **Aucun cluster k8s n'a été contacté** : tout ceci est lu dans les fichiers.
+
+- [x] 🟠 **T8.8** **Les 4 décisions prises après T8.7** (utilisateur : « add them »).
+
+      1. **8 flux RSS manquants en prod** ajoutés à `k8s/01-configmap.yaml` (index 40-47),
+         champ par champ depuis `appsettings.Development.json`. Vérifié : 48 = 48, index
+         contigus 0..47, **0 divergence de champ** (Type/Url/RateLimit/Name).
+      2. **Clés providers market** dans `scripts/provision-k8s-secrets.sh` :
+         `EODHD_API_KEY`, `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY`, `TIINGO_API_KEY`,
+         `MARKETSTACK_API_KEY`, `FMP_API_KEY`. Vide autorisé mais **averti** à la fin, car
+         une clé vide échoue en auth silencieusement (lacune 23). Boucle POSIX simple —
+         pas de `declare -A`, inexistant sur le bash 3.2 de macOS. `k8s/SECRETS.md` à jour.
+      3. **Versions d'images épinglées** sur celles que k8s et les stacks e2e utilisent déjà :
+         dev compose `postgres:15`→`17`, `rabbitmq:3-management`→`3.13-management`,
+         `opensearch:2`→`2.17.0`, `opensearch-dashboards:2`→`2.17.0`,
+         `node:20-alpine`→`22-alpine` ; `Search.Integration.Tests` `postgres:15`→`17`
+         (seule suite qui testait une base qu'aucun environnement ne fait tourner).
+         Chaque tag vérifié existant via `docker manifest inspect` — cela prouve que le tag
+         existe, **pas** qu'il est le plus récent en amont.
+      4. **`docker-compose.dev.yml` réécrit.** Cassé bien au-delà des deux lacunes signalées :
+         le contexte de build `search` était `./src` alors que `Search.Dockerfile` fait
+         `COPY src/backend/...` → l'image ne pouvait pas se construire ; le frontend montait
+         `./frontend/netjournal-app`, chemin inexistant. Les deux corrigés, `init-db.sql`
+         monté, `collector` + `annotator` ajoutés. Le collector ne reçoit **aucun**
+         `Collector__Sources__*` : appsettings reste la source unique — une troisième liste
+         recopiée à la main est précisément la dérive qui avait laissé 8 flux en retard.
+
+      Vérifié : `docker compose -f docker-compose.dev.yml build search` **réussit** ; le même
+      build avec l'ancien contexte `./src` échoue sur
+      `"/src/backend/NetJournal.Shared": not found`. `docker compose config` propre sur les
+      deux stacks dev. `Search.Integration.Tests` sur `postgres:17` → 9 tests, 0 échec.
+      La boucle de clés du script a été **extraite du script livré** et exécutée avec un
+      stdin pipé : 6 clés lues dans l'ordre, vides suivis correctement.
+      **La stack dev complète n'a pas été démarrée** — seule l'image search a été construite,
+      donc le câblage collector/annotator est validé en configuration, pas observé à l'exécution.
+
 ## Phase 9 — Sync docs (SDD step 4)
 
 - [ ] 🟢 **T9.1** Spec → statut `APPROVED — IMPLEMENTED` (date) ; plan → `EXECUTÉ` +

@@ -4,6 +4,18 @@ Les valeurs de `netjournal-secrets` ne sont volontairement pas stockées dans Gi
 
 Le script demande aussi la configuration LLM **externe** — `LLM__ENDPOINT`, `LLM__MODEL`, `LLM__APIKEY` — qui pointent l’annotateur vers n’importe quel serveur compatible OpenAI (Ollama, LM Studio, GPT, …). Il n’y a plus de runtime d’inférence déployé dans le cluster : l’URL du LLM est un input par environnement (elle n’est plus codée dans le ConfigMap). La clé d’API peut être vide pour Ollama/LM Studio qui l’ignorent.
 
+Le script demande ensuite les **clés des providers de données de marché** (NetJournal.Market) :
+`EODHD_API_KEY`, `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY`, `TIINGO_API_KEY`,
+`MARKETSTACK_API_KEY`, `FMP_API_KEY`. La table `market_provider.auth_header` ne stocke que le
+**nom** de la variable d'environnement ; la valeur est résolue depuis l'environnement de l'hôte
+et ne passe ni par Git ni par la base.
+
+**Une clé vide n'est pas une erreur.** Le provider est appelé avec un `apikey=` vide, répond
+401/403, et la chaîne de fallback passe au provider suivant — la collecte continue donc, avec
+moins de sources que prévu, sans que rien ne signale le problème. Le script affiche donc un
+avertissement listant les variables laissées vides. Les deux providers sans clé
+(`frankfurter`, `yahoo`) ne sont pas demandés.
+
 Pour réappliquer le manifeste généré :
 
 ```bash

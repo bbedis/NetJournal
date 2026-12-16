@@ -1,7 +1,16 @@
-version: "3.8"
+# Local development stack — the whole pipeline, built from the working tree.
+#
+# Image tags are pinned to the versions k8s/ and docker-compose.e2e.full.yml already run, so
+# a bug cannot reproduce here and vanish there. Each tag below was checked to exist upstream
+# with `docker manifest inspect`; that proves the tag exists, NOT that it is the newest one.
+#
+# The collector is deliberately given NO Collector__Sources__* override: the dev feed list in
+# NetJournal.Collector/appsettings.Development.json stays the single source of truth for this
+# stack. A third hand-copied feed list is exactly the drift that had left k8s/01-configmap.yaml
+# eight feeds behind (SPEC.md gap 1).
 services:
   postgres:
-    image: postgres:15
+    image: postgres:17
     ports:
       - "5432:5432"
     environment:
@@ -9,13 +18,31 @@ services:
       POSTGRES_PASSWORD: netjournal
       POSTGRES_DB: netjournal
     volumes:
+      # Named, so `down -v` reliably wipes it. Applied only on FIRST volume creation: a
+      # pre-existing pgdata keeps its old schema — `docker compose down -v` to re-materialise.
       - pgdata:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - netjournal
   rabbitmq:
-    image: rabbitmq:3-management
+    image: rabbitmq:3.13-management
     ports:
+      - "5672:5672"
       - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+    networks:
+      - netjournal
   opensearch:
-    image: opensearchproject/opensearch:2
+    image: opensearchproject/opensearch:2.17.0
     environment:
       - discovery.type=single-node
       - DISABLE_INSTALL_DEMO_CONFIG=true
@@ -23,45 +50,125 @@ services:
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
     ports:
       - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    networks:
+      - netjournal
   opensearch-dashboards:
-    image: opensearchproject/opensearch-dashboards:2
+    image: opensearchproject/opensearch-dashboards:2.17.0
     environment:
       - "OPENSEARCH_HOSTS=http://opensearch:9200"
       - "DISABLE_SECURITY_DASHBOARDS_PLUGIN=true"
     ports:
       - "5601:5601"
     depends_on:
-      - opensearch
-  search:
+      opensearch:
+        condition: service_healthy
+    networks:
+      - netjournal
+
+  # ── Collector: fetches the dev feed list, persists to Postgres, publishes ArticleCollected ──
+  collector:
+    image: ghcr.io/bbedis/netjournal-collector:latest
     build:
-      context: ./src
-      dockerfile: ../docker/Search.Dockerfile
+      context: .
+      dockerfile: docker/Collector.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      # Small caps so a dev `up` stays gentle on the feeds and on the local LLM.
+      - Collector__MaxArticlesPerCycle=3
+      - Collector__MaxParallelSources=2
+      # Unset = the 6-hour default. Set to a positive minute value to make dev loop faster.
+      - Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-0}
+    networks:
+      - netjournal
+
+  # ── Annotator: consumes ArticleCollected, enriches via the host LLM, publishes Done ──
+  annotator:
+    image: ghcr.io/bbedis/netjournal-annotator:latest
+    build:
+      context: .
+      dockerfile: docker/Annotator.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    # Reach the host's LM Studio from inside the container.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+    networks:
+      - netjournal
+
+  # ── Search: consumes AnnotatorDoneMessage -> indexes to OpenSearch; serves the HTTP API ──
+  search:
+    image: ghcr.io/bbedis/netjournal-search:latest
+    build:
+      # Repo root, NOT ./src: Search.Dockerfile COPYs src/backend/... so the context has to
+      # contain src/. With ./src the build failed on the first COPY.
+      context: .
+      dockerfile: docker/Search.Dockerfile
+    pull_policy: if_not_present
     ports:
       - "5000:8080"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - ConnectionStrings__OpenSearch=http://opensearch:9200
       - OpenSearch__IndexName=netjournal-articles
-    depends_on:
-      - postgres
-      - rabbitmq
-      - opensearch
+      # One key per origin: a bare Cors__AllowedOrigins=<url> binds to an EMPTY string[].
+      - Cors__AllowedOrigins__0=http://localhost:4200
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/ || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
     networks:
       - netjournal
+
+  # ── Frontend: ng serve against the working tree (hot reload) ──
   frontend:
-    image: node:20-alpine
+    image: node:22-alpine
     working_dir: /app
     ports:
       - "4200:4200"
     volumes:
-      - ./frontend/netjournal-app:/app
+      # src/frontend/..., not frontend/... — the latter path does not exist.
+      - ./src/frontend/netjournal-app:/app
     command: npx ng serve --host 0.0.0.0 --port 4200
     depends_on:
-      - search
+      search:
+        condition: service_healthy
     networks:
       - netjournal
+
 networks:
   netjournal:
     driver: bridge

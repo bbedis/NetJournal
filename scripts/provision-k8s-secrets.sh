@@ -29,6 +29,25 @@ printf '\n'
 read -r -s -p "LLM API key (blank for Ollama/LM Studio that ignore it): " llm_api_key
 printf '\n'
 
+# Market data providers (NetJournal.Market). market_provider.auth_header stores these ENV
+# VAR NAMES and the factory resolves the values from the environment — the values never
+# reach the repo or the database. Blank is allowed but NOT harmless: an empty key makes the
+# provider answer 401/403 and the fallback chain walk on, so the blanks are reported at the
+# end rather than left to surface as missing quotes (SPEC.md gap 23).
+#
+# Plain POSIX loop, no associative array: the script runs under /usr/bin/env bash, which on
+# macOS is bash 3.2 where `declare -A` does not exist.
+market_key_names="EODHD_API_KEY TWELVEDATA_API_KEY ALPHAVANTAGE_API_KEY TIINGO_API_KEY MARKETSTACK_API_KEY FMP_API_KEY"
+market_key_env=""
+market_key_blank=""
+for name in $market_key_names; do
+  read -r -s -p "$name (market provider, blank to skip): " value
+  printf '\n'
+  market_key_env="${market_key_env}${name}=${value}
+"
+  if [ -z "$value" ]; then market_key_blank="$market_key_blank $name"; fi
+done
+
 api_key="$(openssl rand -hex 32)"
 {
   printf 'CONNECTIONSTRINGS__POSTGRES=%s\n' "$postgres_connection"
@@ -41,9 +60,10 @@ api_key="$(openssl rand -hex 32)"
   printf 'LLM__ENDPOINT=%s\n' "$llm_endpoint"
   printf 'LLM__MODEL=%s\n' "$llm_model"
   printf 'LLM__APIKEY=%s\n' "$llm_api_key"
+  printf '%s' "$market_key_env"
 } > "$env_file"
 
-unset postgres_connection postgres_password rabbitmq_connection rabbitmq_user rabbitmq_password api_key llm_endpoint llm_model llm_api_key
+unset postgres_connection postgres_password rabbitmq_connection rabbitmq_user rabbitmq_password api_key llm_endpoint llm_model llm_api_key market_key_env value
 kubectl -n "$namespace" create secret generic netjournal-secrets \
   --from-env-file="$env_file" \
   --dry-run=client -o yaml > "$manifest_path"
@@ -52,3 +72,9 @@ kubectl apply -f "$manifest_path" >/dev/null
 printf 'Secret manifest created at %s and applied in namespace %s. Reapply it with: kubectl apply -f %s\n' \
   "$manifest_path" "$namespace" "$manifest_path"
 printf 'Restart affected workloads after completing credential rotation. Keep this YAML out of Git and remove it from shared disks.\n'
+if [ -n "$market_key_blank" ]; then
+  printf '\nWARNING: no key supplied for:%s\n' "$market_key_blank"
+  printf 'Those market providers will be called with an empty key and fail auth. The fallback\n'
+  printf 'chain moves to the next source, so collection still runs — with fewer sources than\n'
+  printf 'intended. Set the variable and re-run to enable them.\n'
+fi

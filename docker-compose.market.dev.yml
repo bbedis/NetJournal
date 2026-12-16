@@ -36,7 +36,7 @@ services:
     ports:
       - "5433:5432" # 5432 belongs to docker-compose.dev.yml
     volumes:
-      # init-db.sql (alphabetically first) creates articles + the five market_* tables;
+      # init-db.sql (alphabetically first) creates articles + the market_* tables;
       # seed-market.sql then loads the verified providers and the curated instrument list.
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
       - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
@@ -60,7 +60,13 @@ services:
       - MARKET__RUNMODE=api
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - Market__MaxParallelFetches=1
-      - Market__Cors__AllowedOrigins=http://localhost:4200
+      # Two things must both hold, or the origin list is silently empty and the browser
+      # blocks every call:
+      #   1. no Market: prefix — the code reads Cors:AllowedOrigins (Market/Program.cs:93);
+      #   2. an index per element — a bare Cors__AllowedOrigins=<url> binds to an EMPTY
+      #      string[], the binder wants one key per origin.
+      # Both are asserted by CorsConfigurationTests; changing either breaks it there first.
+      - Cors__AllowedOrigins__0=http://localhost:4200
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,6 +88,7 @@ services:
       - ALPHAVANTAGE_API_KEY=${ALPHAVANTAGE_API_KEY:-}
       - TIINGO_API_KEY=${TIINGO_API_KEY:-}
       - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
+      - FMP_API_KEY=${FMP_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
