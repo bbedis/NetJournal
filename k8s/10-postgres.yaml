@@ -39,6 +39,15 @@ data:
       created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Counts HTTP ATTEMPTS per provider per GMT day, incremented BEFORE the request: a call
+    -- that 404s or 429s still costs its allowance, so deriving usage from market_quote
+    -- under-counted every failed call.
+    CREATE TABLE IF NOT EXISTS market_provider_usage (
+      provider_id UUID NOT NULL REFERENCES market_provider(id),
+      usage_date  DATE NOT NULL,
+      calls       INT  NOT NULL DEFAULT 0,
+      PRIMARY KEY (provider_id, usage_date)
+    );
     CREATE TABLE IF NOT EXISTS market_instrument (
       id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       symbol           TEXT NOT NULL,
@@ -57,6 +66,18 @@ data:
       UNIQUE (provider_id, symbol)
     );
     CREATE INDEX IF NOT EXISTS idx_market_instrument_kind_country ON market_instrument(kind, country);
+    -- Ordered fetch plan: try position 0, then 1, 2 ... on failure. provider_symbol is per row
+    -- because the same instrument is not spelled the same way everywhere (GSPC.INDX on EODHD
+    -- vs ^GSPC on Yahoo and FMP). No rows for an instrument = fetched from its own provider_id.
+    CREATE TABLE IF NOT EXISTS market_instrument_source (
+      id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      instrument_id   UUID NOT NULL REFERENCES market_instrument(id),
+      provider_id     UUID NOT NULL REFERENCES market_provider(id),
+      provider_symbol TEXT NOT NULL,
+      position        INT  NOT NULL,
+      UNIQUE (instrument_id, position),
+      UNIQUE (instrument_id, provider_id)
+    );
     CREATE TABLE IF NOT EXISTS market_quote (
       id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       instrument_id  UUID NOT NULL REFERENCES market_instrument(id),
