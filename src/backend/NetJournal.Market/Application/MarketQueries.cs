@@ -1,0 +1,76 @@
+using NetJournal.Market.Application.Commands;
+using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared;
+
+namespace NetJournal.Market.Application;
+
+// CQRS surface for the management API (all /api/market/*). Commands/queries are never exposed
+// as endpoint params (house rule); validators live in Validators/.
+
+public record GetProvidersQuery : IQuery<IEnumerable<MarketProvider>>;
+
+public record GetProviderByIdQuery(Guid Id) : IQuery<MarketProvider?>;
+
+public record CreateProviderCommand(
+    string Name,
+    string BaseUrl,
+    string? AuthHeader,
+    int? RatePerMin,
+    int? RatePerDay,
+    int? RatePerMonth,
+    bool Enabled) : ICommand<MarketProvider>;
+
+public record UpdateProviderCommand(
+    Guid Id,
+    string Name,
+    string BaseUrl,
+    string? AuthHeader,
+    int? RatePerMin,
+    int? RatePerDay,
+    int? RatePerMonth,
+    bool Enabled) : ICommand<MarketProvider>;
+
+public record DeleteProviderCommand(Guid Id) : ICommand<bool>;
+
+public record GetInstrumentsQuery : IQuery<IEnumerable<MarketInstrument>>;
+
+public record GetInstrumentByIdQuery(Guid Id) : IQuery<MarketInstrument?>;
+
+public record CreateInstrumentCommand(
+    string Symbol,
+    string Name,
+    string Kind,
+    string? Continent,
+    string? Country,
+    string? Currency,
+    Guid ProviderId,
+    string FetchFrequency,
+    bool Enabled) : ICommand<MarketInstrument>;
+
+public record UpdateInstrumentCommand(
+    Guid Id,
+    string Symbol,
+    string Name,
+    string Kind,
+    string? Continent,
+    string? Country,
+    string? Currency,
+    Guid ProviderId,
+    string FetchFrequency,
+    bool Enabled) : ICommand<MarketInstrument>;
+
+public record DeleteInstrumentCommand(Guid Id) : ICommand<bool>;
+
+public record TestInstrumentCommand(Guid Id) : ICommand<MarketQuote>;
+
+public record GetQuotesQuery(Guid InstrumentId, DateOnly? From, DateOnly? To) : IQuery<IEnumerable<MarketQuote>>;
+
+public record GetRunsQuery : IQuery<IEnumerable<MarketRun>>;
+
+public record TriggerCollectCommand : ICommand<CollectMarketResult>;
+
+public record GetArticlesQuery : IQuery<IEnumerable<MarketArticle>>;
+
+public record PublishArticleCommand(Guid Id) : ICommand<MarketArticle?>;
+
+public record RejectArticleCommand(Guid Id) : ICommand<MarketArticle?>;

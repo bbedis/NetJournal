@@ -1,11 +1,18 @@
 # NetJournal — System Reality Spec (SDD source of truth)
 
-Date: 2026-12-15 · Status: **ACTIVE — derived from static analysis of the code on this date**
+Date: 2026-12-15 · Amended: 2026-12-16 (adds NetJournal.Market) · Status: **ACTIVE**
 
 **Provenance**: written by reverse-engineering the implementation, not from memory.
 Spot-verified against source (queue names, endpoints, config keys, scraper heuristic).
-NOT verified at runtime — no service was started, no test suite executed for this document.
+The 2026-12-15 sections were NOT verified at runtime — no service was started, no test suite
+executed for them. The **Market sections added 2026-12-16 were**: the dev stack was started,
+a real collection pass ran against live providers, the test suite was executed, and the
+provider coverage in §1.3 of the market design spec was confirmed by live calls.
 Where this spec and the code disagree, the code wins and this file must be corrected in the same commit.
+
+> Moved to the repository root on 2026-12-16 (was
+> `docs/superpowers/specs/2026-12-15-system-reality-spec.md`) so it sits beside `CLAUDE.md`.
+> Dated feature specs and plans stay under `docs/superpowers/specs/`.
 
 ---
 
@@ -13,9 +20,11 @@ Where this spec and the code disagree, the code wins and this file must be corre
 
 Spec-Driven Development loop for every feature or behavior change:
 
-1. **Spec** — update the relevant section below (or add a dated feature spec in this
-   folder that amends it) BEFORE writing code. A spec change is a commit-able artifact.
-2. **Plan** — dated `*-plan.md` in this folder, listing files to touch and tests to write.
+1. **Spec** — update the relevant section below (or add a dated feature spec under
+   `docs/superpowers/specs/` that amends it) BEFORE writing code. A spec change is a
+   commit-able artifact.
+2. **Plan** — dated `*-plan.md` under `docs/superpowers/specs/`, listing files to touch and
+   tests to write.
 3. **Code + tests** — implement per plan; TDD where practical (xUnit, Bogus/NSubstitute/
    FluentAssertions; In-Memory only in tests).
 4. **Sync** — if reality diverged from the approved spec during implementation, update
@@ -39,7 +48,7 @@ Rules that are invariant across all specs (from CLAUDE.md, enforced here as spec
 
 ## 2. System overview
 
-Four .NET 10 projects + one Angular 21 app. Data flow:
+Five .NET 10 projects + one Angular 21 app. Data flow:
 
 ```
 RSS feeds (~49, all type=rss)
@@ -55,18 +64,40 @@ Search API ◀──index── OpenSearch ◀──AnnotatorDoneMessage── A
 Angular 21 SPA (search page + article detail)
 ```
 
-Kubernetes orchestration (`k8s/`): **all four workloads are Deployments** — collector
+Kubernetes orchestration (`k8s/`): **all four original workloads are Deployments** — collector
 included: `22-collector.yaml` runs `CollectWorker`'s in-code infinite loop ("Deployment
 unique, pas de CronJob", comment in that file). No K8s CronJob exists today. Dev via
 `docker-compose.*.yml`; schema from `docker/init-db.sql` (mirrored in `k8s/10-postgres.yaml`).
 No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(4 GHCR images)→Deploy(secret
 gate + sed tag pin + kubectl apply).
 
+**NetJournal.Market (added 2026-12-16)** is a fifth .NET project that has **no k8s manifest,
+no pipeline job and no admin app yet** — it is implemented and locally verified only. It is
+one image with three run modes selected by `Market:RunMode`:
+
+```
+free market-data providers (8 verified, §1.3 of the market design spec)
+      │  MarketCollectWorker — run mode `collect`, one pass then exit
+      ▼
+PostgreSQL  market_provider / market_instrument / market_instrument_source /
+            market_provider_usage / market_quote / market_collection_run
+      │
+      ├── MarketApiService  — run mode `api` (Web SDK, :5001 in dev)
+      │        ▲ HTTP CRUD + runs + articles review
+      │        └── market-admin (Angular) — DOES NOT EXIST YET
+      │
+      └── MarketArticlesWorker — run mode `articles`: picks instruments that moved,
+           builds a context from market_quote + NetJournal article headlines, asks the
+           local LLM for a FR and an EN draft, stores them as `draft` for human review
+```
+
 ---
 
 ## 3. Contracts (as implemented)
 
-### 3.1 HTTP API — NetJournal.Search only (Web SDK)
+### 3.1 HTTP API — NetJournal.Search and NetJournal.Market (both Web SDK)
+
+**NetJournal.Search**
 
 | Route | Method | Request | Response |
 |---|---|---|---|
@@ -82,6 +113,37 @@ gate + sed tag pin + kubectl apply).
   make minimal-API startup boot (`Program.cs:98-108`).
 - All search handlers delegate to `ISearchRepository` → OpenSearch. Postgres is read only
   for the by-id route and for `IndexerConsumer` reloads.
+
+**NetJournal.Market** (added 2026-12-16 — read from `NetJournal.Market/Program.cs:127-237`)
+
+| Route | Method | Request | Notes |
+|---|---|---|---|
+| `/` | GET | — | plain text `NetJournal Market API v1 - Running` |
+| `/api/market/providers` | GET / POST | POST body `ProviderRequest` | list / create |
+| `/api/market/providers/{id:guid}` | GET / PUT / DELETE | PUT body `ProviderRequest` | read / update / delete |
+| `/api/market/instruments` | GET / POST | POST body `InstrumentRequest` | list / create |
+| `/api/market/instruments/{id:guid}` | GET / PUT / DELETE | PUT body `InstrumentRequest` | read / update / delete |
+| `/api/market/instruments/{id:guid}/test` | POST | — | one live fetch, returns a `MarketQuote`, persists nothing |
+| `/api/market/instruments/{id:guid}/quotes` | GET | optional `from` / `to` (`DateOnly`) | quotes for the instrument, filtered in memory |
+| `/api/market/runs` | GET | — | the 50 most recent `market_collection_run` rows |
+| `/api/market/collect/trigger` | POST | — | runs one pass by dispatching `CollectMarketCommand(1)` |
+| `/api/market/articles` | GET | — | all `market_article` rows (no status filter) |
+| `/api/market/articles/{id:guid}/publish` | POST | — | status → `published`, `published_at = now` |
+| `/api/market/articles/{id:guid}/reject` | POST | — | status → `rejected`, `published_at = null` |
+
+- Same `X-API-Key` / CORS / Swagger / `ValidationFilter<T>` conventions as Search
+  (`MarketProviderValidator` in `Validators/`).
+- Dispatched via `IDispatcher`, no MediatR. Routes bind the HTTP DTOs from
+  `Application/MarketRequests.cs` (`ProviderRequest`, `InstrumentRequest`) and build the
+  command inside the route — the same shape as Search's `ArticleSearchRequest`
+  (`Search/Program.cs:182-188`). **No command or query is ever an endpoint parameter**
+  (invariant **I2**).
+- `/test` resolves the provider through `IMarketProviderRepository` and calls the factory
+  with `instrument.ProviderId` **only** — it does **not** walk the `market_instrument_source`
+  chain, and it does **not** increment `market_provider_usage`. So a `/test` call is a real
+  provider call that is invisible to the quota counter.
+- `/collect/trigger` goes through `CollectMarketHandler`, which skips disabled and
+  quota-exhausted providers; the request itself is never refused when quota is gone.
 
 ### 3.2 Messaging (MassTransit 8.3.6, RabbitMQ; default topic exchange per message type)
 
@@ -100,11 +162,40 @@ gate + sed tag pin + kubectl apply).
 - SQL (`docker/init-db.sql`): `articles` (url UNIQUE, url_hash TEXT UNIQUE, metadata JSONB, GIN index; naive `TIMESTAMP` columns) + `source_cache` (TIMESTAMPTZ columns, `ON CONFLICT DO UPDATE`). No migrations tool.
 - OpenSearch: no index template/mapping in repo — index created implicitly on first write; facet queries rely on `.keyword` dynamic-mapping subfields (`netjournal-articles` default index name).
 
+**Market tables (added 2026-12-16, 7 tables, all `TIMESTAMPTZ`, all in the same
+`docker/init-db.sql` and mirrored in `k8s/10-postgres.yaml`):**
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `market_provider` | `name` UNIQUE, `base_url`, `auth_header`, `rate_per_min/day/month`, `enabled` | `auth_header` holds an **env-var name**, never a key value |
+| `market_provider_usage` | PK `(provider_id, usage_date)`, `calls` | one row per provider per GMT day; incremented **before** each HTTP attempt so a 404/429/quota-rejected call is never invisible |
+| `market_instrument` | `symbol`, `kind`, `continent`, `country`, `currency`, `provider_id`, `fetch_frequency`, `enabled`, `last_fetched_at`, `next_attempt_at` | `provider_id` is the single-source fallback when no chain rows exist |
+| `market_instrument_source` | PK-ish `UNIQUE(instrument_id, position)`, `UNIQUE(instrument_id, provider_id)`, `provider_symbol` | the ordered fetch chain. `provider_symbol` is per-row because the same instrument is not spelled the same way everywhere (`GSPC.INDX` on EODHD vs `^GSPC` on Yahoo/FMP) |
+| `market_quote` | `instrument_id`, `quote_date`, `open/high/low/close` (`close` NOT NULL), `volume`, `currency`, `provider` | |
+| `market_collection_run` | `run_mode`, `started_at`, `finished_at`, `status`, `instruments_total`, `quotes_written`, `errors` JSONB | one row per pass |
+| `market_article` | `topic_key`, `language`, `title`, `body`, `status` (default `draft`), `model`, `instruments` JSONB, `news_refs` JSONB, `published_at` | human review gate: only `published` leaves the system |
+
+Quota accounting is in HTTP **attempts**, not quotes written — a fully failed run still
+consumes the day. `market_provider_usage` exists precisely because the earlier counter
+counted quotes and made a 100%-failed run look like a free day.
+
 ### 3.4 Config keys (code-read names)
 
 - Collector: `ConnectionStrings:Postgres|RabbitMQ`, `Collector:Sources[]`, `Collector:PollingIntervalHours|PollingIntervalMinutes`, `Collector:MaxArticlesPerCycle` (**per source**, not per cycle), `Collector:MaxParallelSources` (default 2), `Collector:UserAgent`.
 - Annotator: `ConnectionStrings:*`, `Llm:Endpoint` (default `http://localhost:1234/v1`), `Llm:Model` (`gpt-oss-20b`), `Llm:ApiKey` (`none`), `Llm:MaxAttempts` (3), `Llm:RetryDelayMs` (1500), `Retry:IntervalMinutes` (5), `Retry:StaleMinutes` (15), `Retry:BatchSize` (50).
 - Search: `ConnectionStrings:Postgres|RabbitMQ|OpenSearch`, `OpenSearch:IndexName`, `Cors:AllowedOrigins`, `Authentication:ApiKey`.
+- Market: `Market:RunMode` (`api` | `collect` | `articles` — read before any other DI so the
+  three workloads share one image), `Market:PollingIntervalMinutes` (**collect only** —
+  unset/0 → one pass then exit, the K8s CronJob contract; > 0 → repeat, for the dev compose
+  stack. `MarketArticlesWorker` ignores it and always one-passes),
+  `Market:MaxParallelFetches` (default 1 — one independent chain walk per instrument),
+  `ConnectionStrings:Postgres` (falls back to a Development default, else
+  throws), `Llm:Endpoint|Model|ApiKey` (same LM Studio defaults as Annotator),
+  `Cors:AllowedOrigins`, `Authentication:ApiKey`.
+- Market provider keys are **never** in config, appsettings or the database:
+  `market_provider.auth_header` stores the env-var name (e.g. `EODHD_API_KEY`) and the
+  factory resolves the value from the host environment. Locally the values live in a
+  gitignored `.env` at the repo root.
 
 ---
 
@@ -176,12 +267,38 @@ gate + sed tag pin + kubectl apply).
   preprocessor (Cypress 16 + Node 22, `node:` scheme); Vitest runs fine. Playwright deps
   installed but unused.
 
+### 4.5 Market (one image, three run modes — added 2026-12-16)
+
+- `Program.cs` branches on `Market:RunMode` **before** building DI: `collect` → host with
+  `MarketCollectWorker`; `articles` → host with `MarketArticlesWorker`; `api` →
+  `WebApplication`. Both workers call `IHostApplicationLifetime.StopApplication()` in a
+  `finally` so the CronJob pod completes; a pass exception sets `Environment.ExitCode = 1`.
+  `Market:PollingIntervalMinutes` is read by the collect worker only — the articles worker
+  always runs a single pass and exits.
+- **collect** (`CollectMarketHandler`): resolves the `market_instrument_source` chain for
+  every enabled instrument (falling back to the instrument's own `provider_id` when no chain
+  rows exist), then `Parallel.ForEachAsync` walks each chain — skipping disabled and
+  quota-exhausted providers with a recorded reason, counting the call in
+  `market_provider_usage` **before** the request, `break`ing on the first success. A 429 sets
+  a bounded in-run cooldown and moves to the next source; total failure writes one cooldown
+  row, success writes the quote and schedules `next_attempt_at = +24 h`. Per-instrument
+  try/catch: one bad instrument never blocks another.
+- **articles** (`GenerateMarketArticlesHandler`): picks instruments that moved, builds a
+  context from `market_quote` + NetJournal article headlines, asks the local LLM for a FR and
+  an EN draft, stores them as `draft`. Reports `{Candidates, ArticlesWritten,
+  UnverifiedFigures}` — unverified figures are counted and **not** silently published.
+- **api**: see §3.1. No OpenSearch, no RabbitMQ — Market talks to Postgres only.
+- Provider coverage and the free-tier limits are recorded in
+  `docs/superpowers/specs/2026-12-15-market-intelligence-design.md` §1.3, verified by live
+  calls, not by reading pricing pages alone.
+
 ---
 
-## 5. Known gaps & deviations (reality audit, 2026-12-15)
+## 5. Known gaps & deviations (reality audit, 2026-12-15; §5.1 added 2026-12-16)
 
 Tracked here so specs don't accidentally enshrine them as intended behavior. Each is a
-candidate for a future feature spec — none is fixed by this document.
+candidate for a future feature spec — none is fixed by this document. Numbering is
+continuous across §5 and §5.1.
 
 1. **Two hand-mirrored copies of the 49-source RSS list** (dev `appsettings.Development.json`
    vs prod `k8s/01-configmap.yaml`) — drift risk; not diffed line-by-line here.
@@ -212,6 +329,32 @@ candidate for a future feature spec — none is fixed by this document.
 14. **Cycle total unbounded**: `MaxArticlesPerCycle` is per-source; cross-source total =
     sources × cap (semantic change from the sequential era, documented in code).
 
+### 5.1 Market gaps (open as of 2026-12-16)
+
+15. **No k8s manifest, no pipeline job, no admin app.** `NetJournal.Market` exists only in
+    `NetJournal.sln`, the two docker-compose stacks and `docker/init-db.sql`. `k8s/` and
+    `azure-pipelines.yml` do not mention it.
+16. **EODHD index symbols unverified.** 8 of the 27 instruments have a chain whose first
+    source has not been confirmed by a live call: `IXIC / DJI / FCHI / GDAXI / FTSE / N225 /
+    HSI .INDX` plus `TTE.PA`, `SAP.XETRA`, `HSBA.LSE`, `RR.LSE`. Tracked as **T8.5 (Bloquant)**
+    in the market plan; 8 EODHD calls will settle it. Until then the Yahoo fallback is what
+    is actually serving those instruments.
+17. **Crude oil (BZ.F / CL.F) has exactly one source** — Yahoo. Yahoo is unofficial, needs no
+    key, and 429s unpredictably; there is no second provider for it. Accepted trade-off, not
+    an oversight: EODHD's commodities endpoint would cost 10 of 20 daily calls.
+18. **Seed assumes a fresh volume.** `market_instrument` is `UNIQUE (provider_id, symbol)`, so
+    re-running `docker/seed-market.sql` against an existing volume fails or half-inserts. The
+    seed file says so in its header.
+19. **`market_provider_usage` has no retention or pruning** — one row per provider per day,
+    growing forever.
+20. **The EODHD 500-call welcome bonus is not accounted for.** Whether it lifts the 20/day cap
+    is **unknown and was not guessed**; the code paces against `rate_per_day` from the seed.
+21. **`/instruments/{id}/test` is an uncounted provider call.** It bypasses both the fallback
+    chain and `market_provider_usage`, so manual testing silently spends free-tier quota.
+22. **Dead null-check in the article routes**: `PublishArticleCommandHandler` /
+    `RejectArticleCommandHandler` throw `NotFoundException` when the row is missing, so the
+    `article is null ? Results.NotFound(...)` branch in `Program.cs` can never run.
+
 ---
 
 ## 6. Verification status
@@ -221,7 +364,19 @@ candidate for a future feature spec — none is fixed by this document.
   `/` (`Search/Program.cs:152-195`); `Collector:Sources` absent from `appsettings.json`,
   present in `appsettings.Development.json:13`; scraper year XPath (`Scraper.cs:90`);
   `Llm:*` keys + defaults (`LlmClient.cs:26-28`).
+- **Runtime-verified 2026-12-16 (Market only)**: the dev stack was started on a fresh
+  volume (7 `market_*` tables, 27 instruments, 60 chain rows); a real collection pass ran
+  against live providers and 8 quotes were written; `dotnet test src/backend/` →
+  **9 suites, 238 tests, 0 failures** (Shared.Unit 4, Annotator.Unit 19, Search.Unit 53,
+  Market.Unit 54, Annotator.Integration 6, Collector.Unit 50, Shared.Integration 11,
+  Search.Integration 9, Market.Integration 32); `./scripts/run-e2e-market.sh` →
+  "all assertions passed", exit 0. Provider coverage in the market design spec §1.3 was
+  confirmed by live calls to each provider, not read off pricing pages.
 - **Everything else**: single-pass static analysis by exploration agents; plausible and
   internally consistent, but not independently re-verified and not runtime-observed.
-- **Not checked**: test-project internals, k8s/compose contents beyond env keys, CI
-  (`azure-pipelines.yml`), `wiki/`, `graphify-out/`.
+- **Not checked**: k8s/compose contents beyond env keys, CI (`azure-pipelines.yml`),
+  `wiki/`, `graphify-out/`.
+- **Known unexplained**: the collect container logged `Hosting environment: Production` while
+  `docker inspect` shows `ASPNETCORE_ENVIRONMENT=Development`; the api container logged
+  `Development`. Low impact (collect serves no HTTP and the API-key guard only runs in the
+  `api` branch) but **not diagnosed**.

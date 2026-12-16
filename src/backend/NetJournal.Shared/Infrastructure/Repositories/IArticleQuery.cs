@@ -24,4 +24,12 @@ public interface IArticleQuery
     /// retry) without re-draining freshly-annotated rows every tick. Default null = no age filter.
     /// </param>
     Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, DateTime? olderThanUtc = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Headlines whose title matches <paramref name="term"/> (case-insensitive substring),
+    /// newest first, capped at <paramref name="limit"/>. Backs the Market service's news
+    /// context for AI-written market articles: callers depend on this abstraction, never on
+    /// raw SQL (rule I1). An empty or whitespace <paramref name="term"/> yields nothing.
+    /// </summary>
+    Task<IEnumerable<Article>> SearchByTitleAsync(string term, int limit, CancellationToken ct = default);
 }

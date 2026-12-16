@@ -1,0 +1,73 @@
+# docker-compose.market.e2e.yml — MARKET end-to-end verification (deterministic).
+#
+# Proves the seeded database + the management API work end to end: init-db.sql creates the
+# market_* tables, seed-market.sql loads the verified providers and the curated instruments,
+# and the API reads and writes all of it.
+#
+# Pipeline exercised:
+#   Postgres (init-db + seed) ──▶ Market api ──▶ verify (CRUD + validation assertions)
+#
+# Deliberately excluded (decision #8): NO live provider call and NO LLM. Provider endpoints
+# are external and rate-limited, and article quality is gated separately by the T5.4 spike,
+# so neither belongs in a gate that must pass on every pipeline run. The collect pipeline
+# itself is covered by NetJournal.Market.Integration.Tests (Testcontainers + faked provider).
+# The market-admin app (plan Phase 6) does not exist yet, so nothing here asserts its UI.
+#
+# Usage:
+#   ./scripts/run-e2e-market.sh
+#   # or manually:
+#   docker compose -f docker-compose.market.e2e.yml up --build --abort-on-container-exit \
+#     --exit-code-from verify
+#   docker compose -f docker-compose.market.e2e.yml down -v
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: netjournal
+      POSTGRES_PASSWORD: netjournal
+      POSTGRES_DB: netjournal
+    volumes:
+      # Applied in alphabetical order: init-db.sql (schema) then seed-market.sql (data).
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+      - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  market:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    build:
+      context: .
+      dockerfile: docker/Market.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development # API key guard off in Development (decision #10)
+      - MARKET__RUNMODE=api
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - Market__MaxParallelFetches=1
+    # No healthcheck: the aspnet runtime image ships no curl/wget we can rely on, so readiness
+    # is polled by `verify` instead (same approach as the collector stacks).
+
+  # The gate: waits for the API, then runs curl assertions. Exits 0 on pass, 1 on any failure.
+  verify:
+    image: curlimages/curl:latest
+    depends_on:
+      market:
+        # service_started, not service_healthy: the API has no healthcheck (see above), so
+        # readiness is polled by the script itself.
+        condition: service_started
+    environment:
+      - MARKET_URL=http://market:8080
+    volumes:
+      - ./scripts/verify-market-e2e.sh:/verify/verify-market-e2e.sh:ro
+    entrypoint: ["sh", "/verify/verify-market-e2e.sh"]
+
+# No named volume: this stack is always torn down with `down -v`, so the schema and the seed
+# are rebuilt from the files on every run. That is the point — it proves init-db.sql and
+# seed-market.sql are correct, not that a previous volume happened to be.
