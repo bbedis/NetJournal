@@ -109,8 +109,11 @@ PostgreSQL  market_provider / market_instrument / market_instrument_source /
 - Validation: `ValidationFilter<T>` (FluentValidation) on both search routes.
 - Auth: `X-API-Key` header, fixed-time compare, enforced on `/api/*` **only when**
   `Authentication:ApiKey` is set; required config outside Development.
-- CORS from `Cors:AllowedOrigins`. Swagger (Swashbuckle) dev-only; it exists mainly to
-  make minimal-API startup boot (`Program.cs:98-108`).
+- CORS from `Cors:AllowedOrigins` — a JSON array in `appsettings.Development.json`
+  (`localhost:4200`, `localhost:8080`) and `[]` in `appsettings.json`, so **prod registers no
+  origins**; the frontend is same-origin there. Set by env var as
+  `Cors__AllowedOrigins__0=...` — one key per origin (see §3.4). Swagger (Swashbuckle)
+  dev-only; it exists mainly to make minimal-API startup boot (`Program.cs:98-108`).
 - All search handlers delegate to `ISearchRepository` → OpenSearch. Postgres is read only
   for the by-id route and for `IndexerConsumer` reloads.
 
@@ -196,6 +199,16 @@ counted quotes and made a 100%-failed run look like a free day.
   `market_provider.auth_header` stores the env-var name (e.g. `EODHD_API_KEY`) and the
   factory resolves the value from the host environment. Locally the values live in a
   gitignored `.env` at the repo root.
+- **Two env-var rules that bite silently** (both were wrong at some point, neither fails
+  loudly):
+  1. `Cors:AllowedOrigins` has **no `Market:` prefix** — the env var is
+     `Cors__AllowedOrigins__0`, not `Market__Cors__AllowedOrigins`. A prefixed key lands on
+     `Market:Cors:AllowedOrigins`, which nothing reads.
+  2. A `string[]` bound from env vars needs **one key per element**. A bare
+     `Cors__AllowedOrigins=<url>` yields an **empty** array, not a one-element one.
+  Both are asserted by `NetJournal.Market.Unit.Tests/Infrastructure/CorsConfigurationTests`,
+  which drives the real EnvironmentVariables provider (`AddInMemoryCollection` stores keys
+  literally and would prove nothing).
 
 ---
 
@@ -216,9 +229,10 @@ counted quotes and made a 100%-failed run look like a free day.
   `articles|data|root`, `url|link`, `published_at|publishedDate`), `scraper`
   (HtmlAgilityPack anchors). All share `ConditionalFetcher` (5 MiB guard, honest UA,
   Polly: 5 retries exponential 2 s, 30 s timeout, per-source rate limit).
-- Sources: **49 RSS feeds**, configured in `appsettings.Development.json` (dev) and mirrored
-  as `COLLECTOR__SOURCES__N__*` env in `k8s/01-configmap.yaml` (prod). No `api`/`scraper`
-  source is configured anywhere — those code paths run zero instances today.
+- Sources: **48 RSS feeds** in `appsettings.Development.json` (dev), all `type=rss`. The prod
+  mirror `k8s/01-configmap.yaml` carries only **40** of them — the two lists have drifted
+  (gap 1). No `api`/`scraper` source is configured anywhere — those code paths run zero
+  instances today.
 
 ### 4.2 Annotator (Worker SDK, no HTTP)
 
@@ -300,8 +314,12 @@ Tracked here so specs don't accidentally enshrine them as intended behavior. Eac
 candidate for a future feature spec — none is fixed by this document. Numbering is
 continuous across §5 and §5.1.
 
-1. **Two hand-mirrored copies of the 49-source RSS list** (dev `appsettings.Development.json`
-   vs prod `k8s/01-configmap.yaml`) — drift risk; not diffed line-by-line here.
+1. **Two hand-mirrored RSS lists.** Dev `appsettings.Development.json` carries **48** feeds;
+   prod `k8s/01-configmap.yaml` now carries the same **48**, field for field (verified). The
+   drift that existed until 2026-12-16 — prod was 8 feeds short — is fixed, but the *risk* is
+   not: the two files are still maintained by hand and nothing diffs them. The dev compose
+   stack deliberately sets no `Collector__Sources__*` override so appsettings stays the single
+   source of truth there.
 2. **Scraper year heuristic hardcoded** `/2025`/`/2026` (`Scraper.cs:90`) — silently stops
    matching in 2027. `api`/`scraper` readers configured zero times.
 3. **No OpenSearch index template/mapping in repo** — facets depend on dynamic `.keyword`
@@ -354,6 +372,51 @@ continuous across §5 and §5.1.
 22. **Dead null-check in the article routes**: `PublishArticleCommandHandler` /
     `RejectArticleCommandHandler` throw `NotFoundException` when the row is missing, so the
     `article is null ? Results.NotFound(...)` branch in `Program.cs` can never run.
+23. **A missing provider key is not an error.** `MarketDataProviderFactory.ResolveKey` returns
+    `string.Empty` when the env var is absent, so the provider is called with an empty
+    `apikey=`, answers 401/403, and the chain walks on. On a cluster where no market keys are
+    provisioned (the current state — `scripts/provision-k8s-secrets.sh` knows none of them),
+    every keyed provider fails and only `frankfurter` + `yahoo` work, with the reason buried
+    in per-instrument logs.
+24. **`Market:RunMode` unset defaults to `api`.** A market workload deployed without the env
+    var becomes an HTTP server instead of a worker, and the CronJob would serve traffic and
+    never collect.
+25. **The articles pass writes nothing until two days of quotes exist.** `BuildCandidate`
+    returns null when there is no previous close, so a first collection day yields zero
+    articles. Correct — a move needs a baseline — but surprising.
+26. **The untraceable-figure count is discarded.** `CountUntraceableNumbers` runs after
+    generation and its result reaches only a log line and the pass result; `market_article`
+    has no column for it, so the review UI cannot see which drafts carry unverified figures.
+
+### 5.2 Fixed during this audit (kept here so the reasoning is not lost)
+
+- `k8s/10-postgres.yaml` was missing `market_provider_usage` and
+  `market_instrument_source`, then `source_cache`. All 9 tables and every index are now
+  byte-identical to `docker/init-db.sql` (verified by normalising and diffing both).
+- `docker-compose.market.dev.yml` set `Market__Cors__AllowedOrigins=<url>` — wrong prefix
+  *and* wrong array form, so CORS was empty. Now `Cors__AllowedOrigins__0`.
+- `docker-compose.market.dev.yml` passed 5 provider keys while the seed enables 6 keyed
+  providers; `FMP_API_KEY` was missing.
+
+### 5.3 Fixed 2026-12-16, second pass (the four decisions taken after §5.2)
+
+- **The 8 prod-missing RSS feeds** added to `k8s/01-configmap.yaml` as indices 40-47, field
+  for field from dev (closes the drift in gap 1).
+- **Market provider keys** are now prompted by `scripts/provision-k8s-secrets.sh`
+  (`EODHD_API_KEY`, `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY`, `TIINGO_API_KEY`,
+  `MARKETSTACK_API_KEY`, `FMP_API_KEY`) and documented in `k8s/SECRETS.md`. Blank is allowed
+  but the script now **warns** which ones were left empty, because a blank key fails auth
+  silently (gap 23).
+- **Image versions pinned** to what k8s and the e2e stacks already run: dev compose
+  `postgres:15`→`17`, `rabbitmq:3-management`→`3.13-management`, `opensearch:2`→`2.17.0`,
+  `opensearch-dashboards:2`→`2.17.0`, `node:20-alpine`→`22-alpine`; and
+  `Search.Integration.Tests` `postgres:15`→`17` — the lone suite testing a database no
+  environment ran. Every tag was checked to exist via `docker manifest inspect`; that proves
+  the tag exists, **not** that it is the newest upstream.
+- **`docker-compose.dev.yml` rebuilt.** Broken beyond the two gaps reported: the `search`
+  build context was `./src` while `Search.Dockerfile` COPYs `src/backend/...`, so the image
+  could not build at all; the frontend mounted `./frontend/netjournal-app`, a path that does
+  not exist. Both fixed, `init-db.sql` mounted, `collector` + `annotator` added.
 
 ---
 
@@ -366,16 +429,32 @@ continuous across §5 and §5.1.
   `Llm:*` keys + defaults (`LlmClient.cs:26-28`).
 - **Runtime-verified 2026-12-16 (Market only)**: the dev stack was started on a fresh
   volume (7 `market_*` tables, 27 instruments, 60 chain rows); a real collection pass ran
-  against live providers and 8 quotes were written; `dotnet test src/backend/` →
-  **9 suites, 238 tests, 0 failures** (Shared.Unit 4, Annotator.Unit 19, Search.Unit 53,
-  Market.Unit 54, Annotator.Integration 6, Collector.Unit 50, Shared.Integration 11,
-  Search.Integration 9, Market.Integration 32); `./scripts/run-e2e-market.sh` →
+  against live providers and 8 quotes were written; `./scripts/run-e2e-market.sh` →
   "all assertions passed", exit 0. Provider coverage in the market design spec §1.3 was
   confirmed by live calls to each provider, not read off pricing pages.
+- **Test suite, re-run 2026-12-16 after the audit fixes**: `dotnet test src/backend/` →
+  **9 suites, 240 tests, 0 failures** (Shared.Unit 4, Annotator.Unit 19, Search.Unit 53,
+  Market.Unit 57, Annotator.Integration 6, Collector.Unit 50, Shared.Integration 11,
+  Search.Integration 9, Market.Integration 31). Market.Unit is +3 from
+  `CorsConfigurationTests`; Market.Integration is −1 because the empty `UnitTest1.cs`
+  template left by `dotnet new` was deleted.
+- **Diffed mechanically 2026-12-16**: `docker/init-db.sql` vs the `01-init.sql` block of
+  `k8s/10-postgres.yaml` — all 9 tables and every index identical; dev RSS list vs
+  `k8s/01-configmap.yaml` — 48 vs 40 (gap 1).
 - **Everything else**: single-pass static analysis by exploration agents; plausible and
   internally consistent, but not independently re-verified and not runtime-observed.
-- **Not checked**: k8s/compose contents beyond env keys, CI (`azure-pipelines.yml`),
-  `wiki/`, `graphify-out/`.
+- **Executed 2026-12-16 (second pass)**: `docker compose -f docker-compose.dev.yml build
+  search` succeeds; the same build with the old `./src` context fails with
+  `"/src/backend/NetJournal.Shared": not found`. `docker compose config` clean on both dev
+  stacks. `docker manifest inspect` confirms all five pinned tags exist.
+  `Search.Integration.Tests` re-run on `postgres:17` → 9 tests, 0 failures. The
+  `provision-k8s-secrets.sh` key loop was extracted from the shipped script and run with
+  piped input: 6 keys read in order, blanks tracked.
+- **Not checked**: CI (`azure-pipelines.yml`) beyond reading it, `wiki/`,
+  `graphify-out/`. The k8s manifests were read and their env/images enumerated, but **no
+  cluster was contacted** — nothing here was observed running on Kubernetes. The full dev
+  stack was **not started**: only the search image was built, so collector/annotator wiring
+  in `docker-compose.dev.yml` is config-validated, not runtime-observed.
 - **Known unexplained**: the collect container logged `Hosting environment: Production` while
   `docker inspect` shows `ASPNETCORE_ENVIRONMENT=Development`; the api container logged
   `Development`. Low impact (collect serves no HTTP and the API-key guard only runs in the

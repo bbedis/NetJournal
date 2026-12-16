@@ -89,7 +89,8 @@ try
             app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "NetJournal Market API v1"));
         }
 
-        // CORS (spec §5): Market:Cors__AllowedOrigins includes the admin app origin.
+        // CORS (spec §5): Cors:AllowedOrigins — no Market: prefix, so the env var is
+        // Cors__AllowedOrigins. Includes the admin app origin.
         var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
         if (allowedOrigins.Length > 0)
         {

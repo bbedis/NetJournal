@@ -26,6 +26,16 @@ data:
     CREATE INDEX IF NOT EXISTS idx_metadata_gin ON articles USING GIN (metadata);
     CREATE INDEX IF NOT EXISTS idx_url_hash ON articles USING btree (url_hash);
 
+    -- Per-source mutable collection state (collector): last HTTP validators seen (conditional
+    -- GET) + 429 cooldown (next_attempt_at; NULL = eligible now). Shared across replicas.
+    CREATE TABLE IF NOT EXISTS source_cache (
+      source_url      TEXT        PRIMARY KEY,
+      etag            TEXT,
+      last_modified   TIMESTAMPTZ,
+      next_attempt_at TIMESTAMPTZ,
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     -- Market intelligence (NetJournal.Market) — same DDL as docker/init-db.sql (mirror).
     CREATE TABLE IF NOT EXISTS market_provider (
       id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
