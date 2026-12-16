@@ -60,8 +60,9 @@ metals/FX) + Tiingo (1000/day) + Twelve Data (800/day) + EODHD (20/day) + Alpha 
    list must be **quota-budgeted**: the DB stores each provider's limits and the scheduler
    never exceeds them. "Most known enterprises in all countries" must therefore be a
    **curated seed list (~60–120 instruments)**, not an exhaustive universe.
-3. **Commodities**: oil (Brent/WTI) is only reachable on the verified free tier via
-   **EODHD** (20/day — expensive: oil + gold alone eat 2 calls/day). **Gold/silver** via
+3. **Commodities**: oil (Brent/WTI) is reachable on the free tier via **Yahoo** (superseded
+   2026-12-16 — see §1.3; EODHD's commodities endpoint costs 5 calls per request) or
+   **EODHD** (20/day). **Gold/silver** via
    **Frankfurter XAU/XAG** (free, no quota). Twelve Data free has **no commodities** and
    its Basic plan is "not licensed for commercial use" — **decision (user, 2026-12-15):
    the project targets free/personal use with no commercial licence, so TD Basic is
@@ -74,12 +75,63 @@ metals/FX) + Tiingo (1000/day) + Twelve Data (800/day) + EODHD (20/day) + Alpha 
    with its cron")**: registry holds **all** candidate providers — the six verified ones
    (Frankfurter, EODHD, Twelve Data, Alpha Vantage, Tiingo, Marketstack) seeded
    `enabled=true` (Marketstack's 100/mo budget is tiny — admin may disable it), plus
-   Finnhub / FMP / Polygon / Stooq / Yahoo seeded `enabled=false` as placeholders. A
+   Finnhub / FMP / Polygon / Stooq / Yahoo seeded `enabled=false` as placeholders.
+   **Updated 2026-12-16 (§1.3): Yahoo and FMP are activated** — their limits and coverage
+   were verified from their own pages and by live call. Finnhub / Polygon / Stooq stay
+   placeholders (Stooq is not fetchable at all). A
    placeholder is activated only after its real limits are **verified from its own
    pages** and recorded in `market_provider` (rate_per_min/day/month) —
    anti-hallucination rule: no building or enabling on unverified numbers. Provider per
    instrument stays **data, not code** (§3); the scheduler paces every provider by its
    own quota windows (§4).
+
+### 1.3 Verified free-tier coverage (2026-12-16 — re-check after the first live run)
+
+The first live collection run proved the §1.2 assignments wrong for 19 of 27 instruments, so
+coverage was re-verified against each provider's own pricing page **and** by a live call with
+the project's keys. What follows is what was observed, not what the marketing pages claim.
+
+| Asset class | Free sources that work | Verified how |
+|---|---|---|
+| Global indices | EODHD `SYMBOL.INDX`, Yahoo (8/8), FMP (6/8) | live: `GSPC.INDX`, `^GSPC`×8, FMP×6 |
+| Crude (Brent/WTI) | Yahoo `BZ=F` / `CL=F`; EODHD commodities endpoint at **5 calls per request** | live |
+| Metals | Frankfurter (rate is *ounces per USD*), Yahoo `GC=F` / `SI=F` | live |
+| US equities | Tiingo, Yahoo, Polygon, Finnhub, Marketstack, FMP, Alpha Vantage | live, prices agree across sources |
+| Non-US equities | EODHD (`MC.PA` live-verified), Yahoo (9/9) | live |
+
+Ruled out, with the reason:
+
+- **Stooq** answers with a JavaScript proof-of-work challenge ("This site requires JavaScript
+  to verify your browser") — not fetchable programmatically.
+- **Alpha Vantage** returns `LVMHF` (US OTC) and `HSBC` (US ADR) where the local listing was
+  wanted; its index endpoints are premium ("this is a premium API endpoint").
+- **Finnhub** — indices: "Market data subscription required for CFD indices"; Paris/Tokyo:
+  "You don't have access to this resource." US equities only.
+- **Polygon** and **Marketstack** — US equities only on the free tier.
+- **FMP** for commodities and non-US equities — "Premium Query Parameter: Special Endpoint".
+  Its old `/api/v3/quote` is retired; `/stable/quote` is the live one.
+
+Cross-validation that makes this trustworthy rather than hopeful: `^GSPC` on 2026-12-15 is
+**6893.46** from EODHD, FMP and Yahoo — identical; `AAPL` is **327.68** from Tiingo, Yahoo,
+Polygon and Marketstack — identical.
+
+Consequences recorded as decisions (user, 2026-12-16):
+
+1. **Crude moves to Yahoo.** EODHD's commodities endpoint costs 5 calls per request, so
+   Brent + WTI would have taken 10 of its 20 daily calls. EODHD goes back to **8/20**, indices
+   only. Yahoo is the only source for crude and has **no verified free fallback** — recorded
+   as a known single point of failure, not hidden.
+2. **Yahoo is unofficial** — no published quota, no SLA, and its terms restrict commercial
+   use. It is seeded as a primary *and* a fallback, and nothing depends on it alone.
+3. **Every instrument carries an ordered fetch chain** (`market_instrument_source`), because a
+   provider that is disabled, out of quota, 429s or 404s must hand the instrument to the next
+   source instead of losing the day. `provider_symbol` is stored per row: the same instrument
+   is not spelled the same way everywhere.
+4. **Quota is counted in HTTP attempts, not quotes** (`market_provider_usage`). A 404 or 429
+   still costs the provider its allowance — EODHD's own docs bill 404s — so deriving usage
+   from `market_quote.collected_at` made a fully-failed run look like a free day.
+5. **Marketstack stays out of every daily chain** at 100 requests/month; it is a monthly
+   reference only.
 
 ---
 
@@ -99,7 +151,7 @@ cron-driven and writes directly to Postgres; F2 reads Postgres) — messaging st
 it is needed today. If a later feature needs decoupling, add contracts then (I1 keeps
 MassTransit as the only messaging abstraction).
 
-Architecture rules inherited (CLAUDE.md / reality-spec I1–I5):
+Architecture rules inherited (CLAUDE.md / `SPEC.md` I1–I5):
 
 - Postgres confined to repositories: `IMarketInstrumentRepository`, `IMarketQuoteRepository`,
   `IMarketArticleRepository` → Dapper wrappers in `NetJournal.Market/Infrastructure`.
@@ -326,6 +378,101 @@ when a number cannot be traced to the inputs. This is a review aid, not a guaran
 analytical French articles may be shallow. The plan includes a quality spike (generate
 2–3 samples for Brent and XAU, user reviews) before the CronJob is wired.
 
+### 6.1 Quality benchmark — BNP Paribas Economic Research (fetched 2026-12-16)
+
+Reference point requested by the user: `https://economic-research.bnpparibas.com/en`.
+Findings below are **what the fetched pages actually showed**; anything not visible in
+the capture is marked as unknown (see *Limits* at the end). No article text was guessed.
+
+**What the site is.** An in-house bank research unit, not journalism. Institutional
+research for professional readers (asset/portfolio managers, strategists, treasury,
+policy officials). Bilingual FR/EN, RSS, per-topic newsletters, PDF download and a
+text-to-speech player on every article.
+
+**Product families (verified from the nav + dated items):**
+
+| Family | Cadence | Format observed |
+|---|---|---|
+| Eco Week | weekly, dated | cyclical digests: *EcoNews*, *Markets Overview* |
+| Eco Perspectives / Eco Flash / Eco Insight | cyclical + non-cyclical | thematic essays, country analyses |
+| Scenario and forecasts (nowcasts) | dated editions, cadence not stated on page | GDP nowcast per economy, chart + short prose |
+| Charts of the Week | weekly | single-figure question → answer |
+| Eco Charts, Pocket Atlas, reference data | reference | indicator tables |
+| EcoTV, Macro Waves (podcast), Inflation Tracker | multimedia | video / audio / tracker |
+
+**Article anatomy (consistent across every item seen):**
+publication date, named author, one-line teaser (1–3 sentences), reading-time label,
+topic + country tags, PDF, share widgets. Headlines often follow a `Country | Subject`
+pattern.
+
+**The three recurring shapes we should imitate:**
+
+1. **Digest (EcoNews, ~11 min read)** — organised *geographically*, nested:
+   ADVANCED ECONOMIES (EU → Eurozone → France, Germany, Italy → UK, US, Japan) then
+   EMERGING ECONOMIES, then COMMODITIES, then a forward calendar. Each entry is a bolded
+   mini-headline plus a bolded one-line takeaway, then 1–3 short paragraphs of ~60–120
+   words of figures. Ends not with a conclusion but with a **"To watch:"** calendar of
+   ~8 upcoming releases, plus an abbreviation key (y/y, m/m, bp, pp).
+2. **Single-figure essay (Charts of the Week, ~4 min)** — opens with the number and
+   answers its own question immediately (*"€215 billion: this is the record amount…"*
+   → *"does this flow back into the EU? Not really."*), then a **methodology section**
+   that states openly why the figure had to be reconstructed, chart credit line naming
+   every upstream source plus `BNP Paribas estimates`.
+3. **Thematic note (Eco Week, ~9 min, ~900 words)** — three headed sections building
+   benefits → costs → synthesis. Every number carries a source *and* a sample/period
+   (*122 countries with a numerical rule by end-2024, of which 85 EMDEs*; *"1.3% of trend
+   GDP after five years"*; premia *down ~30 bps after six months, 75 bps after a year*).
+   Footnotes carry methodological caveats, including endogeneity bias. No forecasts, no
+   scenario ranges, no probability-weighted risks — it is a synthesis, and says so by
+   its form.
+
+**The finding that matters most for F2:** one of the articles is explicitly labelled
+*"Article conceived and verified by us, generated by AI."* — a major bank ships
+AI-written research in production, with human verification and disclosure. That is the
+same posture as our `status='draft'` → human `publish` gate. It is a precedent, not a
+licence to publish unreviewed.
+
+**Where we can beat them (and where we cannot).** Honest split:
+
+- *Cannot*: proprietary in-house estimates ("BNP Paribas estimates"), named senior
+  authors, charts, PDF, audio, a decade of source relationships. Do not pretend parity.
+- *Can, and should*: **figure discipline**. Their digests cite no bibliography and no
+  links to primary sources — attribution is inline prose only. Our F2 invariant is
+  stronger: every number must be traceable to a row we can name, and the post-generation
+  numeric check flags anything untraceable. That is a real differentiator, not a
+  downgrade.
+- *Can*: **cadence and coverage consistency.** Their weekly shape is fixed and
+  predictable. Ours is CronJob-driven, so the FR/EN prompts should hard-code the same
+  fixed skeleton rather than let the model improvise structure.
+- *Should not copy*: their forecasting language. We have no model and no in-house data
+  to forecast with. Articles describe *observed* moves from our own quotes, never
+  project them.
+
+**Concrete prompt implications (fold into step 4 above):**
+
+1. Fixed skeleton, same every run, per language: `Titre` (Country|Subject style) →
+   `Chapeau` (one line, leads with the number) → `Ce qui a bougé` (the figures, with
+   the window they cover) → `Contexte` (only headlines we actually hold) →
+   `À surveiller` (what would change the picture — phrased as questions, not forecasts)
+   → `Limites et sources` (names the input rows; states what the data cannot show) →
+   not-investment-advice disclaimer.
+2. Every figure inline with its unit and window (`+3,4 % sur une séance`, `en date du
+   14/12/2026`). A number without a window is a defect.
+3. Digest mode for multi-instrument runs mirrors their geographic nesting; single-topic
+   mode mirrors the Charts-of-the-Week single-figure essay.
+4. Disclosure line in the article metadata that the text is LLM-generated and
+   human-reviewed — same practice as the benchmark, and honest about it.
+5. Length: their digests are ~11 min read but *dense*; the thematic note is ~900 words.
+   Keep our 600–1200 word target but prefer density over length — no padding.
+
+**Limits of this benchmark (stated, not filled in).** The captures were truncated: the
+*Markets Overview* body is delivered as an image and its text was not readable; the
+China and nowcast pages were cut off after their first one or two sections; the
+forecast-revision tables, if any, were not observed. Publication cadence of the nowcast
+product is not stated on the page. So: structure, tagging, disclosure and sourcing
+practice are **verified**; full body text of the longer pieces is **not**. Conclusions
+above rest only on what was read.
+
 ## 7. Deployment artifacts (docker, k8s, crons, azure-pipelines)
 
 All conventions below mirror what exists today (verified in repo 2026-12-15):
@@ -437,7 +584,9 @@ Test→Build→Deploy pipeline with secret-key gate and `sed` tag pinning.
 ## 10. Verification status of this document
 
 - Platform limits in §1: fetched from provider pages on 2026-12-15 (URLs in table).
-  Finnhub/FMP/Stooq/Yahoo rows are **explicitly unverified**.
-- Everything in §2–§8 is **proposal**, not implemented fact. Nothing has been coded,
-  run, or tested for this feature. Current-state claims about the existing system refer
-  to `2026-12-15-system-reality-spec.md` (itself static-analysis derived).
+  Finnhub/FMP/Stooq/Yahoo rows were **explicitly unverified** at that date; §1.3
+  (2026-12-16) re-checks them against live calls and supersedes §1 where they disagree.
+- §2–§8 were **proposal** when written. As of 2026-12-16 the backend is implemented and
+  locally verified (see T8.4 in the plan); the k8s manifests, the pipeline job and the
+  Angular admin app are still **not built**. Current-state claims about the existing system
+  refer to `SPEC.md` at the repository root (itself static-analysis derived).

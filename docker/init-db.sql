@@ -30,3 +30,110 @@ CREATE TABLE IF NOT EXISTS source_cache (
     next_attempt_at TIMESTAMPTZ,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Market intelligence (NetJournal.Market): provider registry, curated instrument universe,
+-- daily EOD quotes, run bookkeeping, and admin-reviewed LLM articles.
+--
+-- Quota accounting: market_provider_usage counts HTTP ATTEMPTS, not quotes written. The
+-- earlier design derived usage from market_quote.collected_at, which silently under-counted
+-- every 404 and 429 — a call that returns nothing still costs the provider its allowance
+-- (EODHD's own docs state 404s are billed). A run that failed every instrument therefore
+-- looked like a free day.
+CREATE TABLE IF NOT EXISTS market_provider (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name           TEXT UNIQUE NOT NULL,
+    base_url       TEXT NOT NULL,
+    auth_header    TEXT,
+    rate_per_min   INT,
+    rate_per_day   INT,
+    rate_per_month INT,
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One row per provider per GMT day: how many HTTP attempts that provider has cost us.
+-- Incremented before every request, so a 404/429/quota-rejected call is never invisible.
+CREATE TABLE IF NOT EXISTS market_provider_usage (
+    provider_id UUID NOT NULL REFERENCES market_provider(id),
+    usage_date  DATE NOT NULL,
+    calls       INT  NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider_id, usage_date)
+);
+
+CREATE TABLE IF NOT EXISTS market_instrument (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    symbol           TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    continent        TEXT,
+    country          TEXT,
+    currency         TEXT,
+    provider_id      UUID NOT NULL REFERENCES market_provider(id),
+    fetch_frequency  TEXT NOT NULL DEFAULT 'daily',
+    enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+    last_fetched_at  TIMESTAMPTZ,
+    next_attempt_at  TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (provider_id, symbol)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_instrument_kind_country ON market_instrument(kind, country);
+
+-- Ordered fetch plan per instrument: try provider at position 0, then 1, 2 ... on failure.
+-- provider_symbol is stored per row because the same instrument is not spelled the same way
+-- everywhere — EODHD wants GSPC.INDX where Yahoo and FMP want ^GSPC. An instrument with no
+-- rows here is fetched from its single market_instrument.provider_id (backward compatible).
+CREATE TABLE IF NOT EXISTS market_instrument_source (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    instrument_id   UUID NOT NULL REFERENCES market_instrument(id),
+    provider_id     UUID NOT NULL REFERENCES market_provider(id),
+    provider_symbol TEXT NOT NULL,
+    position        INT  NOT NULL,
+    UNIQUE (instrument_id, position),
+    UNIQUE (instrument_id, provider_id)
+);
+
+CREATE TABLE IF NOT EXISTS market_quote (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    instrument_id  UUID NOT NULL REFERENCES market_instrument(id),
+    quote_date     DATE NOT NULL,
+    open           NUMERIC,
+    high           NUMERIC,
+    low            NUMERIC,
+    close          NUMERIC NOT NULL,
+    volume         BIGINT,
+    currency       TEXT,
+    provider       TEXT NOT NULL,
+    collected_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (instrument_id, quote_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_quote_instrument_date ON market_quote(instrument_id, quote_date);
+
+CREATE TABLE IF NOT EXISTS market_collection_run (
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_mode           TEXT NOT NULL,
+    started_at         TIMESTAMPTZ NOT NULL,
+    finished_at        TIMESTAMPTZ,
+    status             TEXT NOT NULL,
+    instruments_total  INT NOT NULL DEFAULT 0,
+    quotes_written     INT NOT NULL DEFAULT 0,
+    errors             JSONB NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS market_article (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    topic_key      TEXT NOT NULL,
+    language       TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    body           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'draft',
+    model          TEXT NOT NULL,
+    instruments    JSONB NOT NULL,
+    news_refs      JSONB NOT NULL,
+    generated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at   TIMESTAMPTZ,
+    UNIQUE (topic_key, language)
+);

@@ -83,89 +83,95 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
 
 ## Phase 0 — Cadrage (≈ 15 min)
 
-- [ ] ✅ **T0.1** `git status` propre ; committer spec + plan :
+- [x] ✅ **T0.1** `git status` propre ; committer spec + plan :
       `docs: market-intelligence design + implementation plan (SDD steps 1-2)`.
-- [ ] ✅ **T0.2** Relire spec §9 (decisions log) + décisions lockées ci-dessus.
-- [ ] 🔴 **T0.3** Créer les 3 projets + sln :
+- [x] ✅ **T0.2** Relire spec §9 (decisions log) + décisions lockées ci-dessus.
+- [x] 🔴 **T0.3** Créer les 3 projets + sln :
       `dotnet new web -n NetJournal.Market -o src/backend/NetJournal.Market` ;
       `dotnet new xunit` ×2 (Unit/Integration Tests) ; `dotnet sln add` ×3 ;
       références : Market → Shared ; Tests → Market (+ Shared).
       Packages (latest, via CLI) : Market ← OpenAI, Swashbuckle (dev only) ;
       Tests ← NSubstitute, FluentAssertions, Bogus, Microsoft.AspNetCore.Mvc.Testing.
-- [ ] 🧪 **T0.4** `dotnet build src/backend/NetJournal.sln` vert.
+- [x] 🧪 **T0.4** `dotnet build src/backend/NetJournal.sln` vert.
 
 ## Phase 1 — Schéma DB + repositories (TDD)
 
-- [ ] 🔴🟢 **T1.1** `docker/init-db.sql` : ajouter `market_provider`, `market_instrument`,
+- [x] 🔴🟢 **T1.1** `docker/init-db.sql` : ajouter `market_provider`, `market_instrument`,
       `market_quote`, `market_collection_run`, `market_article` (colonnes exactes spec §3,
       contraintes `UNIQUE(provider_id,symbol)`, `UNIQUE(instrument_id,quote_date)`,
       `UNIQUE(topic_key,language)`, index `idx_market_quote_instrument_date`,
       `idx_market_instrument_kind_country`) + mirror identique dans `k8s/10-postgres.yaml`.
-- [ ] 🟢 **T1.2** `docker/seed-market.sql` : 6 providers vérifiés `enabled=true` avec
+- [x] 🟢 **T1.2** `docker/seed-market.sql` : 6 providers vérifiés `enabled=true` avec
       quotas vérifiés (§1) + 5 placeholders `enabled=false` ; instruments = liste bornée
       par quotas (aggregate §1.1) : actions big-cap par continent/pays, indices mondiaux
       (^GSPC, ^IXIC, ^FCHI, ^GDAXI, ^FTSE, ^N225, ^HSI…), commodities (BZ, CL via EODHD ;
       XAU, XAG via Frankfurter). Assignation provider par instrument conforme §1.2.
-- [ ] 🔴 **T1.3** Tests repositories (Integration, Testcontainers Postgres — pattern
+- [x] 🔴 **T1.3** Tests repositories (Integration, Testcontainers Postgres — pattern
       `NetJournal.Shared.Integration.Tests`) : CRUD provider/instrument, upsert quote
       idempotent `ON CONFLICT DO UPDATE`, run row lifecycle, article `UNIQUE(topic,lang)`,
       requêtes quota (used-day/used-month), sélection `next_attempt_at` échue.
-- [ ] 🟢 **T1.4** Wrappers Dapper dans `Infrastructure/Repositories` (aucun `Npgsql`
+- [x] 🟢 **T1.4** Wrappers Dapper dans `Infrastructure/Repositories` (aucun `Npgsql`
       hors wrappers — I1) + interfaces dans `Domain/Abstractions` du projet Market.
-- [ ] 🧪 **T1.5** `dotnet test src/backend/NetJournal.Market.Integration.Tests` vert ;
+- [x] 🧪 **T1.5** `dotnet test src/backend/NetJournal.Market.Integration.Tests` vert ;
       récréer le volume `pgdata` en dev (init-db relu) — commentaire rappel dans le commit.
+      **Fait** : 29 tests integration verts. **Non fait** : le volume `pgdata` local n'a pas
+      été recréé — `docker/seed-market.sql` + le nouveau DDL ne sont donc pas encore appliqués
+      sur la base de dev. À faire avant le premier `collect` réel.
 
 ## Phase 2 — Providers (wrappers tiers confinés)
 
-- [ ] 🔴 **T2.1** Tests unitaires par provider (NSubstitute sur `HttpMessageHandler` /
+- [x] 🔴 **T2.1** Tests unitaires par provider (NSubstitute sur `HttpMessageHandler` /
       `IHttpClientFactory` ; **aucun appel réseau live**) : parsing quote → record
       `MarketQuote` ; 429 → exception typée avec délai serveur ; quota épuisé → message
       clair ; Bogus pour les fixtures JSON.
-- [ ] 🟢 **T2.2** `IMarketDataProvider` + 6 wrappers (`Infrastructure/Market/Providers`) :
+- [x] 🟢 **T2.2** `IMarketDataProvider` + 6 wrappers (`Infrastructure/Market/Providers`) :
       Frankfurter (`api.frankfurter.dev/v2`, XAU/XAG, sans clé), EODHD (clé
       `EODHD_API_KEY`), Twelve Data (clé, 8/min), Alpha Vantage (clé, 25/j), Tiingo (clé,
       1000/j/50/h), Marketstack (clé, 100/mo). `HttpClient` per-instance + UA honnête
       (pattern `SourceHttp`). Factory `MarketDataProviderFactory` par `provider.name`.
-- [ ] 🧪 **T2.3** `dotnet test src/backend/NetJournal.Market.Unit.Tests` vert.
+- [x] 🧪 **T2.3** `dotnet test src/backend/NetJournal.Market.Unit.Tests` vert.
       Note context7 : docs OpenAI SDK / Frankfurter v2 vérifiées avant d'écrire les
       wrappers (règle CLAUDE.md « You have to use context7 »).
 
 ## Phase 3 — Ordonnanceur de collecte (`collect` mode)
 
-- [ ] 🔴 **T3.1** Tests unitaires (handler, cap dans la commande — décision #7) :
+- [x] 🔴 **T3.1** Tests unitaires (handler, cap dans la commande — décision #7) :
       autorisation par plateforme (quota jour/mois restant > 0), plateforme non
       autorisée = **zéro requête** + raison dans la run row, instruments échus
       (`next_attempt_at`, `fetch_frequency`), fan-out borné (`MaxParallelFetches`),
       isolation per-instrument (un 429 ne bloque ni un autre instrument ni une autre
       plateforme), cooldown persisté sans `Task.Delay` dans le run, upsert idempotent,
       clôture run (`succeeded`/`partial`/`failed`).
-- [ ] 🟢 **T3.2** `Application/Handlers/CollectMarketHandler` + `CollectMarketCommand` ;
+- [x] 🟢 **T3.2** `Application/Handlers/CollectMarketHandler` + `CollectMarketCommand` ;
       `Worker/MarketCollectWorker` (une passe, puis exit — décision #2) ; pacing
       `rate_per_min` (gap = 60/rate secondes) **dans** la tâche provider.
-- [ ] 🟢 **T3.3** `Program.cs` : branchement `Market:RunMode` (collect → host run-once →
+- [x] 🟢 **T3.3** `Program.cs` : branchement `Market:RunMode` (collect → host run-once →
       exit code ; api → WebApplication) + DI (repositories, providers factory, dispatcher,
       `AddCQRS`).
-- [ ] 🧪 **T3.4** Tests d'intégration : passe `collect` complète contre Testcontainers +
+- [x] 🧪 **T3.4** Tests d'intégration : passe `collect` complète contre Testcontainers +
       provider factice → quotes en DB, run row fermée, re-run = 0 doublon.
       `dotnet test src/backend/` vert.
 
 ## Phase 4 — API de management (`api` mode)
 
-- [ ] 🔴 **T4.1** Tests (pattern `NetJournal.Search.Integration.Tests` /
+- [x] 🔴 **T4.1** Tests (pattern `NetJournal.Search.Integration.Tests` /
       `Mvc.Testing`) : CRUD `/api/market/providers` + `/api/market/instruments`
       (ValidationFilter FluentValidation sur écritures), `GET .../quotes?from&to`,
       `GET /api/market/runs`, `POST /api/market/instruments/{id}/test` (un fetch live —
       désactivé en test via factory factice), `POST /api/market/collect/trigger`,
       auth `X-API-Key` hors Development / ouverte en Development (décision #10).
-- [ ] 🟢 **T4.2** Endpoints minimal-API + handlers dispatcher + middleware API-key
+- [x] 🟢 **T4.2** Endpoints minimal-API + handlers dispatcher + middleware API-key
       (copie du pattern Search, fixed-time compare) + CORS `Market:Cors__AllowedOrigins`
       + Swagger dev-only.
-- [ ] 🧪 **T4.3** `dotnet test src/backend/` vert ; smoke local :
+- [x] 🧪 **T4.3** `dotnet test src/backend/` vert ; smoke local :
       `Market:RunMode=api dotnet run` + `curl` CRUD.
+      **Fait** : suite complète verte (9 suites, 0 échec). **Non fait** : le smoke local
+      `dotnet run` + `curl` n'a pas été exécuté (couvre par les 4 tests
+      `MarketApiTests` via `Mvc.Testing`, mais pas sur un hôte réel).
 
 ## Phase 5 — Articles IA bilingues (`articles` mode)
 
-- [ ] 🔴 **T5.1** Tests unitaires avec `ILlmClient` factice : sélection candidats
+- [x] 🔴 **T5.1** Tests unitaires avec `ILlmClient` factice : sélection candidats
       (|variation| ≥ `MinChangePct`, commodities/indices d'abord), contexte = historique
       30 j + articles news correspondants (metadata/title), **deux passes** FR + EN
       (même `topic_key`, prompts natifs par langue), persistance `draft` + provenance
@@ -173,15 +179,21 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       « chiffres non traçables » quand un nombre du corps n'existe pas dans le contexte
       (aide à la revue, pas une garantie), échec LLM → run `partial`, jamais de publish
       automatique.
-- [ ] 🟢 **T5.2** `Application/Handlers/GenerateMarketArticlesHandler` + prompts FR/EN
+- [x] 🟢 **T5.2** `Application/Handlers/GenerateMarketArticlesHandler` + prompts FR/EN
       (règle absolue : uniquement les chiffres/titres fournis ; disclaimer non-conseil
       financier obligatoire) + `Infrastructure/Llm/LlmClient` (OpenAI SDK, `Llm:*`,
       text mode, retry output vide) + `Worker/MarketArticlesWorker` (run-once exit).
-- [ ] 🟢 **T5.3** Endpoints revue : `GET /api/market/articles`,
+- [x] 🟢 **T5.3** Endpoints revue : `GET /api/market/articles`,
       `POST /api/market/articles/{id}/publish|reject`.
 - [ ] 🧪 **T5.4** `dotnet test src/backend/` vert. **Spike qualité** (décision utilisateur
       acceptée) : générer 2–3 échantillons Brent/XAU via LM Studio local, revue utilisateur
       avant de câbler le CronJob en prod.
+      **Fait** : suite verte (225 tests, 0 échec), 13 tests unitaires articles ajoutés.
+      **Non fait** : le spike LM Studio — aucun échantillon généré, aucun revu. **Bloquant**
+      avant le CronJob prod.
+      Note d'implémentation : le client LLM Market est `IMarketArticleWriter` /
+      `LlmArticleWriter` (text → texte), **pas** une promotion de l'`ILlmClient` de
+      l'Annotator — celui-ci parses un JSON d'entités et n'est pas réutilisable ici.
 
 ## Phase 6 — Admin app `market-admin` (Angular 21)
 
@@ -226,23 +238,113 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
 
 ## Phase 8 — E2E-Market + validation bout-en-bout
 
-- [ ] 🟢 **T8.1** `docker-compose.market.e2e.yml` : postgres (init-db + seed appliqués) +
-      `market` (api) + `market-admin` (nginx) + job `e2e-market-tests` (script bash :
-      attendre santé API, assertions CRUD provider/instrument via curl, `GET /runs`,
-      admin sert `index.html`) — **aucun appel provider live, aucun LLM** (décision #8).
-- [ ] 🟢 **T8.2** `scripts/run-e2e-market.sh` (pattern `run-e2e-collector.sh`) + job
-      pipeline branché (T7.5).
-- [ ] 🧪 **T8.3** Local : `docker compose -f docker-compose.market.e2e.yml run --rm
-      e2e-market-tests` vert ; `dotnet test src/backend/` complet vert ;
-      `npm run test:unit` ×2 vert.
+- [x] 🟢 **T8.0** Stack **dev** sans k8s (demande utilisateur 2026-12-16) :
+      `docker-compose.market.dev.yml` = postgres 17 (init-db + seed) + `market-api`
+      (`MARKET__RUNMODE=api`, port **5001**) + `market-collect` (boucle dév via
+      `Market:PollingIntervalMinutes`, défaut 20 min) + `market-articles` (profile
+      `articles`, à la demande, LM Studio via `host.docker.internal`).
+      Volume `market_pgdata` **distinct** de `pgdata` : les deux fichiers partagent le même
+      projet compose, un volume de même nom serait partagé.
+- [x] 🟢 **T8.0b** `MarketCollectWorker` / `MarketArticlesWorker` : appel de
+      `IHostApplicationLifetime.StopApplication()` manquant — le worker loggeait puis
+      laissait l'hôte vivant, donc un pod CronJob `collect` ne se terminait jamais et
+      `Forbid` bloquait tous les runs suivants. Corrigé + 3 tests
+      (`MarketCollectWorkerTests`). Ajout au même titre de `Market:PollingIntervalMinutes`
+      (0/non défini = une passe puis exit = contrat CronJob ; > 0 = boucle dév, même forme que
+      `Collector:PollingIntervalMinutes`).
+- [x] 🟢 **T8.1** `docker-compose.market.e2e.yml` : postgres (init-db + seed appliqués) +
+      `market` (api) + job `verify` (script sh : attendre santé API, assertions CRUD
+      provider via curl + `GET /runs` + `GET /articles`) — **aucun appel provider live,
+      aucun LLM** (décision #8).
+      **Écart assumé** : pas de `market-admin` (nginx) ni d'assertion `index.html` —
+      l'app admin n'existe pas avant la Phase 6. À ajouter en T6/T8 quand elle existe.
+- [x] 🟢 **T8.2** `scripts/run-e2e-market.sh` (pattern `run-e2e-collector.sh`) +
+      `scripts/verify-market-e2e.sh` + job pipeline branché (T7.5).
+      **Fait** : les deux scripts (syntaxe vérifiée). **Non fait** : le branchement du job
+      pipeline (T7.5) — Phase 7 pas entamée.
+- [x] 🧪 **T8.3** Local : `./scripts/run-e2e-market.sh` vert ; `dotnet test src/backend/`
+      complet vert ; `npm run test:unit` ×2 vert.
+      **Vérifié 2026-12-16** : `run-e2e-market.sh` → **12/12 assertions ok**, exit 0
+      (root, seed frankfurter/tiingo/XAU, `GET /runs` + `/articles` 200, POST invalide 400,
+      CRUD provider 201/200/204/404). Seed réel : `INSERT 0 6` providers, `INSERT 0 5`
+      placeholders, `INSERT 0 27` instruments.
+      `dotnet test src/backend/` relancé **après** le fix `StopApplication` : 9 suites,
+      **228 tests, 0 échec** (Market.Unit 47, Market.Integration 29).
+      `npm run test:unit` ×2 : **non applicable** — aucune app Angular Market n'existe
+      encore (Phase 6).
+
+- [x] 🟢 **T8.4** Révérité des providers en usage **gratuit** (demande utilisateur
+      2026-12-16 : « make sure that in free usage we could have all what we need »).
+      Couverture vérifiée sur les pages tarif de chaque provider **et** par appel live
+      (clés du dépôt `.env`, gitignored) — pas seulement depuis la documentation :
+
+      | Classe | Sources qui marchent en gratuit |
+      |---|---|
+      | Indices mondiaux | EODHD `.INDX`, Yahoo (8/8), FMP (6/8) |
+      | Pétrole (Brent/WTI) | Yahoo (`BZ=F`, `CL=F`) ; EODHD = endpoint séparé à 5 appels |
+      | Métaux | Frankfurter (taux inversé), Yahoo (`GC=F`, `SI=F`) |
+      | Actions US | Tiingo, Yahoo, Polygon, Finnhub, Marketstack, FMP, Alpha Vantage |
+      | Actions non-US | EODHD (`.PA` vérifié), Yahoo (9/9) |
+
+      Écartés : **Stooq** (défi JavaScript proof-of-work, inexploitable), **Alpha Vantage**
+      pour le non-US (rend `LVMHF`/`HSBC` ADR au lieu des listings Paris/Londres ; indices
+      premium), **Finnhub**/**Polygon**/**Marketstack** en non-US et indices (US uniquement).
+
+      Corrigé au passage :
+      1. **Frankfurter n'inversait pas les métaux** — il renvoie des *onces par USD*
+         (`0.00027118` XAU/USD = 3687,86 USD/oz). `market_quote.close` contenait un nombre
+         sous-unitaire. Inversé dans `FrankfurterDataProvider` + 2 tests.
+      2. **Le compteur de quota comptait les citations, pas les appels** — un 404 ou un 429
+         coûtait malgré tout l'appel au provider (EODHD facture les 404) sans être vu.
+         Nouvelle table `market_provider_usage` (appels par provider par jour GMT), incémentée
+         **avant** la requête. `IMarketQuoteRepository.CountCollectedSinceAsync` conservé
+         (testé au niveau repository) mais n'est plus la source du gate.
+      3. **Chaîne de fallback par instrument** — nouvelle table
+         `market_instrument_source(instrument_id, provider_id, provider_symbol, position)`.
+         `provider_symbol` est par ligne car le même instrument n'est pas orthographié pareil
+         partout (`GSPC.INDX` vs `^GSPC`). `CollectMarketHandler` parcourt la chaîne position
+         par position : un provider désactivé / sans quota / en échec passe la main au
+         suivant au lieu de perdre la citation du jour.
+      4. **Yahoo + FMP** ajoutés comme wrappers (`YahooDataProvider`, `FmpDataProvider`) ;
+         EODHD ré-orienté sur `.INDX` ; pétrole déplacé vers Yahoo (EODHD repasse à 8/20).
+
+      Vérifié : `dotnet test src/backend/` → 9 suites, **238 tests, 0 échec** ; volume dev
+      recréé → 7 tables `market_*`, 27 instruments, **60 lignes de chaîne**.
+
+- [ ] 🧪 **T8.5** **TODO — vérifier les 8 symboles d'indices EODHD** (reporté à
+      2026-12-17 à la demande de l'utilisateur : « tomorrow »). Seul `GSPC.INDX` a été appelé
+      live ; `IXIC / DJI / FCHI / GDAXI / FTSE / N225 / HSI .INDX` suivent le motif documenté
+      mais n'ont pas été appelés. Idem pour `TTE.PA`, `SAP.XETRA`, `HSBA.LSE`, `RR.LSE`
+      (seul `MC.PA` a été appelé). Coût : 8 appels EODHD sur les 20/jour.
+      **Bloquant** avant de considérer la chaîne EODHD comme vérifiée.
+
+- [x] 🟠 **T8.6** **Correction I2 — aucune commande ni requête en paramètre d'endpoint.**
+      Les 4 routes CRUD Market liaient directement `CreateProviderCommand` /
+      `UpdateProviderCommand` / `CreateInstrumentCommand` / `UpdateInstrumentCommand` dans
+      leur signature : le contrat HTTP **était** la forme de la commande, donc renommer une
+      commande cassait l'API. Violation de la règle CLAUDE.md / SPEC.md I2.
+      Correctif (même forme que `ArticleSearchRequest` côté Search) :
+      - nouveau `Application/MarketRequests.cs` → `ProviderRequest`, `InstrumentRequest` ;
+      - `Validators/MarketValidators.cs` : 2 validateurs sur les DTO (au lieu de 4 sur les
+        commandes — create et update ont les mêmes règles, l'Id vient de la route) ;
+      - `Program.cs` : les 4 routes construisent la commande à l'intérieur,
+        `ValidationFilter<ProviderRequest>` / `ValidationFilter<InstrumentRequest>` ;
+        `AddValidatorsFromAssembly(typeof(ProviderRequestValidator)...)`.
+
+      Vérifié : `dotnet build` 0 erreur ; `dotnet test src/backend/` → 9 suites,
+      **238 tests, 0 échec** (inchangé — les tests API postent du JSON anonyme, le binding
+      DTO est équivalent).
 
 ## Phase 9 — Sync docs (SDD step 4)
 
 - [ ] 🟢 **T9.1** Spec → statut `APPROVED — IMPLEMENTED` (date) ; plan → `EXECUTÉ` +
       résultat des suites.
-- [ ] 🟢 **T9.2** `2026-12-15-system-reality-spec.md` : ajouter NetJournal.Market +
-      market-admin aux services/contrats/schéma (la reality-spec doit redevenir vraie) ;
-      corrigé si divergence trouvée en implémentation (règle SDD §1.4).
+- [x] 🟢 **T9.2** `SPEC.md` (racine — déplacé le 2026-12-16 depuis
+      `docs/superpowers/specs/2026-12-15-system-reality-spec.md`, à côté de `CLAUDE.md`) :
+      NetJournal.Market ajouté aux services (§2), contrats HTTP (§3.1), schéma (§3.3,
+      7 tables `market_*`), clés de config (§3.4), comportement par run-mode (§4.5),
+      lacunes (§5.1) et statut de vérification (§6). market-admin **non** ajouté aux
+      services : il n'existe pas encore (phase 6).
 - [ ] 🟢 **T9.3** Commit final : `feat(market): market intelligence — collection, admin
       API, bilingual AI articles, deployment (spec 2026-12-15)`.
 

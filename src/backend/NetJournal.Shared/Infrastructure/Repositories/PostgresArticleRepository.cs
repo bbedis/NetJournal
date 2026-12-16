@@ -157,6 +157,30 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         return rows.Select(MapFrom).ToList();
     }
 
+    public async Task<IEnumerable<Article>> SearchByTitleAsync(string term, int limit, CancellationToken ct = default)
+    {
+        if (limit <= 0 || string.IsNullOrWhiteSpace(term))
+            return Array.Empty<Article>();
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        // Parameterized ILIKE (case-insensitive) on title, newest first. No index on title yet:
+        // this is a daily-cadence read of a few thousand rows, not a search path — add one only
+        // if the Market article CronJob makes it hot.
+        const string sql = @"SELECT * FROM articles
+                             WHERE title ILIKE @Pattern
+                             ORDER BY published_at DESC NULLS LAST
+                             LIMIT @Limit";
+        var rows = await conn.QueryAsync<ArticleRow>(sql, new
+        {
+            Pattern = $"%{term.Trim()}%",
+            Limit = limit
+        }).ConfigureAwait(false);
+
+        return rows.Select(MapFrom).ToList();
+    }
+
     public async Task UpdateAsync(Article article, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(article);

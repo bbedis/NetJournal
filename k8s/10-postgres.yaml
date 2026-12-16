@@ -25,6 +25,77 @@ data:
     CREATE INDEX IF NOT EXISTS idx_published ON articles(published_at DESC);
     CREATE INDEX IF NOT EXISTS idx_metadata_gin ON articles USING GIN (metadata);
     CREATE INDEX IF NOT EXISTS idx_url_hash ON articles USING btree (url_hash);
+
+    -- Market intelligence (NetJournal.Market) — same DDL as docker/init-db.sql (mirror).
+    CREATE TABLE IF NOT EXISTS market_provider (
+      id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      name           TEXT UNIQUE NOT NULL,
+      base_url       TEXT NOT NULL,
+      auth_header    TEXT,
+      rate_per_min   INT,
+      rate_per_day   INT,
+      rate_per_month INT,
+      enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS market_instrument (
+      id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      symbol           TEXT NOT NULL,
+      name             TEXT NOT NULL,
+      kind             TEXT NOT NULL,
+      continent        TEXT,
+      country          TEXT,
+      currency         TEXT,
+      provider_id      UUID NOT NULL REFERENCES market_provider(id),
+      fetch_frequency  TEXT NOT NULL DEFAULT 'daily',
+      enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+      last_fetched_at  TIMESTAMPTZ,
+      next_attempt_at  TIMESTAMPTZ,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (provider_id, symbol)
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_instrument_kind_country ON market_instrument(kind, country);
+    CREATE TABLE IF NOT EXISTS market_quote (
+      id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      instrument_id  UUID NOT NULL REFERENCES market_instrument(id),
+      quote_date     DATE NOT NULL,
+      open           NUMERIC,
+      high           NUMERIC,
+      low            NUMERIC,
+      close          NUMERIC NOT NULL,
+      volume         BIGINT,
+      currency       TEXT,
+      provider       TEXT NOT NULL,
+      collected_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (instrument_id, quote_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_quote_instrument_date ON market_quote(instrument_id, quote_date);
+    CREATE TABLE IF NOT EXISTS market_collection_run (
+      id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      run_mode           TEXT NOT NULL,
+      started_at         TIMESTAMPTZ NOT NULL,
+      finished_at        TIMESTAMPTZ,
+      status             TEXT NOT NULL,
+      instruments_total  INT NOT NULL DEFAULT 0,
+      quotes_written     INT NOT NULL DEFAULT 0,
+      errors             JSONB NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE IF NOT EXISTS market_article (
+      id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      topic_key      TEXT NOT NULL,
+      language       TEXT NOT NULL,
+      title          TEXT NOT NULL,
+      body           TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'draft',
+      model          TEXT NOT NULL,
+      instruments    JSONB NOT NULL,
+      news_refs      JSONB NOT NULL,
+      generated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      published_at   TIMESTAMPTZ,
+      UNIQUE (topic_key, language)
+    );
 ---
 apiVersion: v1
 kind: Service

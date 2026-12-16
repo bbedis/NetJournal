@@ -1,0 +1,111 @@
+# docker-compose.market.dev.yml — MARKET-ONLY local development stack (no k8s).
+#
+# The dev counterpart of the Collector's stacks: postgres + the Market service, with the
+# collection scheduled by an in-process interval instead of a k8s CronJob.
+#
+# Pipeline exercised:
+#   market-collect ──▶ Postgres (market_provider / market_instrument / market_quote /
+#                     market_collection_run)
+#   market-api    ──▶ same tables, read + write through the management API
+#
+# No LLM is required for `collect` or `api`. The `articles` service is the only one that
+# reaches a model, and it is behind a profile so `docker compose up` never fires it —
+# article quality is gated by the T5.4 spike before any scheduled run.
+#
+# Provider API keys are NEVER stored in this file or in the database: the env var NAMES are
+# what `market_provider.auth_header` holds, and the values are passed through from the host
+# environment (empty = that provider cannot fetch, and says so in the run row).
+#
+# Usage:
+#   docker compose -f docker-compose.market.dev.yml up --build          # api + scheduled collect
+#   docker compose -f docker-compose.market.dev.yml run --rm market-articles   # one article pass
+#   docker compose -f docker-compose.market.dev.yml down
+#   docker volume rm src_market_pgdata                                  # full reset
+#
+# The volume is deliberately NOT the `pgdata` volume of docker-compose.dev.yml: both files
+# live in the same compose project, so an identically-named volume would be shared and the
+# market tables would land in (or collide with) the main dev database.
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: netjournal
+      POSTGRES_PASSWORD: netjournal
+      POSTGRES_DB: netjournal
+    ports:
+      - "5433:5432" # 5432 belongs to docker-compose.dev.yml
+    volumes:
+      # init-db.sql (alphabetically first) creates articles + the five market_* tables;
+      # seed-market.sql then loads the verified providers and the curated instrument list.
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+      - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
+      - market_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  market-api:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    build:
+      context: .
+      dockerfile: docker/Market.Dockerfile
+    pull_policy: if_not_present
+    ports:
+      - "5001:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development # API key guard is off in Development (decision #10)
+      - MARKET__RUNMODE=api
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - Market__MaxParallelFetches=1
+      - Market__Cors__AllowedOrigins=http://localhost:4200
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  market-collect:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=collect
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      # 0/unset = one pass then exit (the k8s CronJob contract). A positive value turns the
+      # same worker into the dev schedule, mirroring Collector:PollingIntervalMinutes.
+      - Market__PollingIntervalMinutes=${MARKET_COLLECT_INTERVAL_MINUTES:-20}
+      - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
+      # Keys by host env var name — the same names market_provider.auth_header stores.
+      - EODHD_API_KEY=${EODHD_API_KEY:-}
+      - TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}
+      - ALPHAVANTAGE_API_KEY=${ALPHAVANTAGE_API_KEY:-}
+      - TIINGO_API_KEY=${TIINGO_API_KEY:-}
+      - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # On-demand only: `docker compose -f docker-compose.market.dev.yml run --rm market-articles`.
+  # Needs LM Studio on the host (same reach as docker-compose.e2e.full.yml).
+  market-articles:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    profiles: ["articles"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=articles
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
+      - Market__Articles__Languages=${MARKET_ARTICLES_LANGUAGES:-fr,en}
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  market_pgdata:
