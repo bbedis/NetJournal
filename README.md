@@ -4,6 +4,8 @@ NetJournal is a self-hosted, autonomous news and financial intelligence monitori
 
 Each collected article is automatically enriched using an external OpenAI-compatible LLM (a local Ollama/LM Studio server by default, or a hosted model like GPT, pointed to via `Llm:Endpoint`), which extracts structured metadata (companies, people, countries, cities, events, dates, and tags). These enriched articles are stored in a PostgreSQL database and indexed in OpenSearch to enable fast, advanced faceted searches.
 
+**📊 Current Status:** All core features complete and verified. See [PROGRESS.md](./PROGRESS.md) for latest test results, resolved issues, and runtime state.
+
 ---
 
 ## 🚀 Key Features
@@ -145,3 +147,19 @@ Deployments are orchestrated via Azure Pipelines to a local `kubeadm` cluster:
 2. The setup uses local persistent volumes (PV/PVC) for PostgreSQL only — the LLM runs externally, so no model-storage volume is needed.
 3. Auto-scaling (HPA) triggers extra replicas for `search` and `annotator` services based on real-time resource usage.
 4. Before first deploy or credential rotation, run `scripts/provision-k8s-secrets.sh`; never commit the generated credentials. See [k8s/SECRETS.md](k8s/SECRETS.md).
+
+---
+
+## 📄 License
+
+NetJournal is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 2 of
+the License, or (at your option) any later version.
+
+Copyright (C) 2026  Bacem BADIS
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU General Public License for more details.
+
+The full text is in [LICENSE](LICENSE).

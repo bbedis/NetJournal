@@ -1,3 +1,4 @@
+using MassTransit;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
@@ -49,13 +50,26 @@ public class UpdateProviderCommandHandler(IMarketProviderRepository providers)
     }
 }
 
-public class DeleteProviderCommandHandler(IMarketProviderRepository providers)
+public class DeleteProviderCommandHandler(
+    IMarketProviderRepository providers,
+    IMarketInstrumentRepository instruments)
     : ICommandHandler<DeleteProviderCommand, bool>
 {
     public async Task<bool> HandleAsync(DeleteProviderCommand command, CancellationToken ct)
     {
-        var existing = await providers.GetByIdAsync(command.Id, ct)
+        _ = await providers.GetByIdAsync(command.Id, ct)
             ?? throw new NotFoundException($"Provider {command.Id} not found.");
+
+        // market_instrument.provider_id is a plain FK with no ON DELETE, so Postgres would refuse
+        // the delete with a 23503 that surfaces as an unreadable 500. Say which rows block it.
+        var dependents = await instruments.GetByProviderAsync(command.Id, ct);
+        if (dependents.Any())
+        {
+            throw new BadRequestException(
+                $"Provider {command.Id} is still used by {dependents.Count()} instrument(s). " +
+                "Move or delete them first.");
+        }
+
         await providers.DeleteAsync(command.Id, ct);
         return true;
     }
@@ -103,13 +117,26 @@ public class UpdateInstrumentCommandHandler(IMarketInstrumentRepository instrume
     }
 }
 
-public class DeleteInstrumentCommandHandler(IMarketInstrumentRepository instruments)
+public class DeleteInstrumentCommandHandler(
+    IMarketInstrumentRepository instruments,
+    IMarketQuoteRepository quotes)
     : ICommandHandler<DeleteInstrumentCommand, bool>
 {
     public async Task<bool> HandleAsync(DeleteInstrumentCommand command, CancellationToken ct)
     {
-        var existing = await instruments.GetByIdAsync(command.Id, ct)
+        _ = await instruments.GetByIdAsync(command.Id, ct)
             ?? throw new NotFoundException($"Instrument {command.Id} not found.");
+
+        // Same constraint as the provider delete: market_quote.instrument_id has no ON DELETE,
+        // and the collected history is the reason to keep an instrument around at all.
+        var history = await quotes.GetByInstrumentAsync(command.Id, ct);
+        if (history.Any())
+        {
+            throw new BadRequestException(
+                $"Instrument {command.Id} has {history.Count()} collected quote(s). " +
+                "Disable it instead of deleting it.");
+        }
+
         await instruments.DeleteAsync(command.Id, ct);
         return true;
     }
@@ -170,7 +197,10 @@ public class GetArticlesQueryHandler(IMarketArticleRepository articles)
         => articles.GetAllAsync(ct);
 }
 
-public class PublishArticleCommandHandler(IMarketArticleRepository articles)
+public class PublishArticleCommandHandler(
+    IMarketArticleRepository articles,
+    IPublishEndpoint publisher,
+    ILogger<PublishArticleCommandHandler> logger)
     : ICommandHandler<PublishArticleCommand, MarketArticle?>
 {
     public async Task<MarketArticle?> HandleAsync(PublishArticleCommand command, CancellationToken ct)
@@ -178,11 +208,15 @@ public class PublishArticleCommandHandler(IMarketArticleRepository articles)
         var article = await articles.GetByIdAsync(command.Id, ct)
             ?? throw new NotFoundException($"Article {command.Id} not found.");
         await articles.SetStatusAsync(command.Id, "published", DateTime.UtcNow, ct);
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Review, ct);
         return article with { Status = "published", PublishedAt = DateTime.UtcNow };
     }
 }
 
-public class RejectArticleCommandHandler(IMarketArticleRepository articles)
+public class RejectArticleCommandHandler(
+    IMarketArticleRepository articles,
+    IPublishEndpoint publisher,
+    ILogger<RejectArticleCommandHandler> logger)
     : ICommandHandler<RejectArticleCommand, MarketArticle?>
 {
     public async Task<MarketArticle?> HandleAsync(RejectArticleCommand command, CancellationToken ct)
@@ -190,6 +224,30 @@ public class RejectArticleCommandHandler(IMarketArticleRepository articles)
         var article = await articles.GetByIdAsync(command.Id, ct)
             ?? throw new NotFoundException($"Article {command.Id} not found.");
         await articles.SetStatusAsync(command.Id, "rejected", null, ct);
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Review, ct);
         return article with { Status = "rejected" };
+    }
+}
+
+// Only drafts are editable: once published the row is content, not a work in progress. A null
+// Title/Body keeps what is stored, so the admin dialog can PUT the body alone.
+public class UpdateArticleCommandHandler(
+    IMarketArticleRepository articles,
+    IPublishEndpoint publisher,
+    ILogger<UpdateArticleCommandHandler> logger)
+    : ICommandHandler<UpdateArticleCommand, MarketArticle?>
+{
+    public async Task<MarketArticle?> HandleAsync(UpdateArticleCommand command, CancellationToken ct)
+    {
+        var article = await articles.GetByIdAsync(command.Id, ct)
+            ?? throw new NotFoundException($"Article {command.Id} not found.");
+        if (article.Status != "draft")
+            throw new BadRequestException($"Article {command.Id} is '{article.Status}'; only drafts can be edited.");
+
+        var title = command.Title ?? article.Title;
+        var body = command.Body ?? article.Body;
+        await articles.SetContentAsync(command.Id, title, body, ct);
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Review, ct);
+        return article with { Title = title, Body = body };
     }
 }

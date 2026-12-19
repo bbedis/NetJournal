@@ -17,4 +17,7 @@ public record MarketArticle(
     string Model,
     string Instruments,
     string NewsRefs,
-    DateTime? PublishedAt = null);
+    DateTime? PublishedAt = null,
+    // Set while an async rewrite is running, null when the row is idle. The console reads it to
+    // show a spinner that survives a reload.
+    DateTime? RegeneratingAt = null);

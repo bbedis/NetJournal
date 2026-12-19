@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using MassTransit;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using NetJournal.Market.Application.Commands;
@@ -33,6 +34,7 @@ public class CollectMarketHandler(
     IMarketProviderUsageRepository usage,
     IMarketRunRepository runs,
     IMarketDataProviderFactory providerFactory,
+    IPublishEndpoint publisher,
     ILogger<CollectMarketHandler> logger)
     : ICommandHandler<CollectMarketCommand, CollectMarketResult>
 {
@@ -49,7 +51,7 @@ public class CollectMarketHandler(
 
     public async Task<CollectMarketResult> HandleAsync(CollectMarketCommand command, CancellationToken ct)
     {
-        var now = DateTime.UtcNow;
+        var now = command.NowUtc ?? DateTime.UtcNow;
         var runId = Guid.NewGuid();
 
         await runs.InsertAsync(new MarketRun(
@@ -66,12 +68,22 @@ public class CollectMarketHandler(
         var allDue = (await instruments.GetDueAsync(now, ct)).ToList();
 
         var errors = new List<JsonObject>();
-        int instrumentsTotal = 0, quotesWritten = 0;
+        int instrumentsTotal = 0, quotesWritten = 0, skipped = 0;
 
         // Resolve the chains up front so a mis-seeded row is reported once, not per attempt.
         var plans = new List<(MarketInstrument Instrument, List<ChainLink> Chain)>();
         foreach (var instrument in allDue)
         {
+            // Market-hours gate: fetching before the session is final (close + publish lag)
+            // stores an intraday print as the day's close, and the cooldown then hides the
+            // real close. Re-arm the instrument at the ready instant instead of fetching.
+            if (SessionReadyUtc(instrument, now, command.EodPublishLagMinutes) is { } ready && ready > now)
+            {
+                await instruments.UpdateAsync(instrument with { NextAttemptAt = ready }, ct);
+                skipped++;
+                continue;
+            }
+
             var chain = await ResolveChainAsync(instrument, providerById, ct);
             if (chain.Count == 0)
             {
@@ -106,7 +118,7 @@ public class CollectMarketHandler(
                         continue;
                     }
 
-                    if (!await HasQuotaAsync(link.Provider, token))
+                    if (!await HasQuotaAsync(link.Provider, now, token))
                     {
                         providerErrors.Add(ErrorObject(instrument.Symbol, $"{link.Provider.Name}: quota exhausted"));
                         continue;
@@ -116,7 +128,7 @@ public class CollectMarketHandler(
 
                     // Counted BEFORE the request: a call that 404s or 429s still costs the
                     // provider its allowance, so it must not be invisible to the gate.
-                    await usage.RecordCallAsync(link.Provider.Id, DateOnly.FromDateTime(DateTime.UtcNow), token);
+                    await usage.RecordCallAsync(link.Provider.Id, DateOnly.FromDateTime(now), token);
 
                     try
                     {
@@ -150,16 +162,21 @@ public class CollectMarketHandler(
                     // The whole chain failed — cool the instrument down, not one provider.
                     await instruments.UpdateAsync(instrument with
                     {
-                        NextAttemptAt = DateTime.UtcNow + (cooldown ?? FailureCooldown)
+                        NextAttemptAt = now + (cooldown ?? FailureCooldown)
                     }, token);
                 }
                 else
                 {
-                    var fetchedAt = DateTime.UtcNow;
+                    // Anchor the next attempt to the next session-ready instant, not a blind
+                    // +24h: a fetch made just after today's close must not lock the
+                    // instrument until tomorrow morning, when the real close is out.
+                    var nextReady = SessionReadyUtc(instrument, now, command.EodPublishLagMinutes);
                     await instruments.UpdateAsync(instrument with
                     {
-                        LastFetchedAt = fetchedAt,
-                        NextAttemptAt = fetchedAt.AddHours(24) // daily fetch_frequency
+                        LastFetchedAt = now,
+                        NextAttemptAt = nextReady is null
+                            ? now.AddHours(24) // ungated: legacy daily cadence
+                            : nextReady.Value <= now ? nextReady.Value.AddDays(1) : nextReady.Value
                     }, token);
                 }
 
@@ -167,22 +184,59 @@ public class CollectMarketHandler(
                     errors.AddRange(providerErrors);
             });
 
-        var status = errors.Count == 0
-            ? "succeeded"
-            : quotesWritten > 0 ? "partial" : (instrumentsTotal == 0 ? "succeeded" : "partial");
+        // A run that attempted instruments and wrote no quote at all failed outright — it is
+        // not "partial", which means some of it landed. Nothing due is a success, not a failure.
+        var status = (Errors: errors.Count, Written: quotesWritten, Total: instrumentsTotal) switch
+        {
+            (0, _, _) => "succeeded",
+            (_, > 0, _) => "partial",
+            (_, 0, 0) => "succeeded",
+            _ => "failed"
+        };
 
         await runs.CompleteAsync(
-            runId, DateTime.UtcNow, status, instrumentsTotal, quotesWritten,
+            runId, now, status, instrumentsTotal, quotesWritten,
             JsonSerializer.Serialize(errors), ct);
 
         logger.LogInformation(
-            "Market collect finished: {Total} instruments, {Written} quotes, status {Status}",
-            instrumentsTotal, quotesWritten, status);
+            "Market collect finished: {Total} instruments, {Written} quotes, {Skipped} skipped (session not final), status {Status}",
+            instrumentsTotal, quotesWritten, skipped, status);
+
+        // The run is closed, so open consoles can be told the quotes moved.
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Collect, ct);
 
         return new CollectMarketResult(instrumentsTotal, quotesWritten);
     }
 
     private readonly record struct ChainLink(MarketProvider Provider, string Symbol);
+
+    // The instant today's session becomes final for this instrument: exchange close + publish
+    // lag, in the instrument's own timezone, expressed in UTC. Null = ungated (no market
+    // hours on the row, or an unresolvable zone — collection must not be blocked by a bad
+    // seed value, so an unknown zone degrades to the legacy cadence rather than guessing).
+    // Exchange close times come from the seed, not from a provider API — they are general
+    // knowledge and have not been re-verified per exchange.
+    private static DateTime? SessionReadyUtc(MarketInstrument instrument, DateTime utcNow, int lagMinutes)
+    {
+        if (instrument.MarketTz is not { Length: > 0 } tzId || instrument.MarketClose is not { } close)
+            return null;
+
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(tzId);
+            var local = TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz);
+            var readyLocal = local.Date + close.ToTimeSpan() + TimeSpan.FromMinutes(lagMinutes);
+            return TimeZoneInfo.ConvertTimeToUtc(readyLocal, tz);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return null;
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return null;
+        }
+    }
 
     // The chain is market_instrument_source when present, else the instrument's own provider.
     // A position whose provider row is missing is dropped rather than guessed at.
@@ -211,9 +265,9 @@ public class CollectMarketHandler(
     }
 
     // Day and month gates over market_provider_usage, in GMT (decision #6).
-    private async Task<bool> HasQuotaAsync(MarketProvider provider, CancellationToken ct)
+    private async Task<bool> HasQuotaAsync(MarketProvider provider, DateTime nowUtc, CancellationToken ct)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = DateOnly.FromDateTime(nowUtc);
         var gmtStartOfMonth = new DateOnly(today.Year, today.Month, 1);
 
         if (provider.RatePerDay is { } perDay)

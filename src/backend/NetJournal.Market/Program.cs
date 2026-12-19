@@ -1,4 +1,5 @@
 using FluentValidation;
+using MassTransit;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.OpenApi;
@@ -42,7 +43,7 @@ try
     {
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddSerilog();
-        ConfigureServices(builder.Configuration, builder.Environment, builder.Services);
+        ConfigureServices(builder.Configuration, builder.Environment, builder.Services, consumeMarketChanges: false);
         builder.Services.AddCQRS(typeof(Program).Assembly);
 
         // One worker per pipeline: `collect` harvests quotes, `articles` writes drafts.
@@ -66,12 +67,15 @@ try
         if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Authentication:ApiKey must be configured outside Development.");
 
-        ConfigureServices(builder.Configuration, builder.Environment, builder.Services);
+        ConfigureServices(builder.Configuration, builder.Environment, builder.Services, consumeMarketChanges: true);
         builder.Services.AddCQRS(typeof(Program).Assembly);
         builder.Services.AddValidatorsFromAssembly(typeof(ProviderRequestValidator).Assembly);
 
         builder.Services.AddProblemDetails();
         builder.Services.AddExceptionHandler<CustomExeptionHandler>();
+
+        // The console's live channel. SignalR stays in Infrastructure; Program only maps it.
+        builder.Services.AddSignalR();
 
         // Backs the dev-only Swagger middleware/UI below (same constraint as Search: minimal
         // APIs never register IApiExplorer, so AddControllers() is required for Swashbuckle).
@@ -81,6 +85,8 @@ try
         var app = builder.Build();
 
         app.UseExceptionHandler();
+
+        app.MapHub<NetJournal.Market.Infrastructure.Messaging.MarketHub>("/hubs/market");
 
         if (app.Environment.IsDevelopment())
         {
@@ -233,6 +239,12 @@ try
             return Results.Ok(articles);
         });
 
+        app.MapPut("/api/market/articles/{id:guid}", async (Guid id, ArticleUpdateRequest request, IDispatcher dispatcher, CancellationToken ct) =>
+        {
+            var article = await dispatcher.SendAsync(new UpdateArticleCommand(id, request.Title, request.Body), ct);
+            return Results.Ok(article);
+        }).AddEndpointFilter<ValidationFilter<ArticleUpdateRequest>>();
+
         app.MapPost("/api/market/articles/{id:guid}/publish", async (Guid id, IDispatcher dispatcher, CancellationToken ct) =>
         {
             var article = await dispatcher.SendAsync(new PublishArticleCommand(id), ct);
@@ -243,6 +255,17 @@ try
         {
             var article = await dispatcher.SendAsync(new RejectArticleCommand(id), ct);
             return article is null ? Results.NotFound(new { message = "Article non trouvé." }) : Results.Ok(article);
+        });
+
+        // Answers as soon as the rewrite is queued — one draft is one full LLM pass, and the
+        // request must not hang for as long as the model takes. The row carries regenerating_at
+        // until the pass finishes; the console polls the list and shows it there.
+        app.MapPost("/api/market/articles/{id:guid}/regenerate", async (Guid id, IDispatcher dispatcher, CancellationToken ct) =>
+        {
+            var article = await dispatcher.SendAsync(new RegenerateArticleCommand(id), ct);
+            return article is null
+                ? Results.NotFound(new { message = "Article non trouvé." })
+                : Results.Accepted($"/api/market/articles/{id}", article);
         });
 
         app.Run();
@@ -258,7 +281,8 @@ finally
     Log.CloseAndFlush();
 }
 
-static void ConfigureServices(IConfiguration config, IHostEnvironment env, IServiceCollection services)
+static void ConfigureServices(
+    IConfiguration config, IHostEnvironment env, IServiceCollection services, bool consumeMarketChanges)
 {
     var postgresConnStr = config.GetConnectionString("Postgres");
     if (string.IsNullOrWhiteSpace(postgresConnStr))
@@ -280,6 +304,36 @@ static void ConfigureServices(IConfiguration config, IHostEnvironment env, IServ
     // house abstraction (rule I1), and the LLM sits behind its own wrapper.
     services.AddSingleton<IArticleQuery>(_ => new PostgresArticleRepository(postgresConnStr));
     services.AddSingleton<IMarketArticleWriter, LlmArticleWriter>();
+
+    // Runs a regeneration off the request. Scoped, not singleton: it publishes through
+    // IPublishEndpoint, which MassTransit registers as scoped, and a singleton cannot consume
+    // a scoped service. Everything else it holds is a singleton, so nothing is lost.
+    services.AddScoped<IMarketArticleRegenerator, MarketArticleRegenerator>();
+
+    AddRabbitMq(config, env, services, consumeMarketChanges);
+}
+
+/// <summary>
+/// The broker leg: publishers in every run mode, the consumer only in `api` (it is the one
+/// process holding the SignalR hub). Same key and same Development fallback as the Annotator
+/// and Search — ConnectionStrings:RabbitMQ.
+/// </summary>
+static void AddRabbitMq(
+    IConfiguration config, IHostEnvironment env, IServiceCollection services, bool consume)
+{
+    var rabbitConnStr = config.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitConnStr))
+        rabbitConnStr = env.IsDevelopment()
+            ? "amqp://guest:guest@localhost:5672/"
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
+
+    services.AddMassTransit(x =>
+    {
+        if (consume)
+            x.AddConsumer<NetJournal.Market.Infrastructure.Messaging.MarketChangedConsumer>();
+
+        x.UsingRabbitMq((context, cfg) => cfg.Host(rabbitConnStr));
+    });
 }
 
 public partial class Program { }

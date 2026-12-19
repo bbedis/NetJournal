@@ -30,6 +30,7 @@ public sealed class PostgresMarketArticleRepository(string connectionString) : I
         public string Instruments { get; set; } = "[]";
         public string NewsRefs { get; set; } = "[]";
         public DateTime? PublishedAt { get; set; }
+        public DateTime? RegeneratingAt { get; set; }
     }
 
     public async Task InsertAsync(MarketArticle article, CancellationToken ct = default)
@@ -103,6 +104,19 @@ public sealed class PostgresMarketArticleRepository(string connectionString) : I
         await conn.ExecuteAsync(sql, new { Id = id, Status = status, PublishedAt = publishedAtUtc }).ConfigureAwait(false);
     }
 
+    public async Task SetContentAsync(Guid id, string title, string body, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        const string sql = @"
+            UPDATE market_article
+            SET title = @Title, body = @Body
+            WHERE id = @Id";
+
+        await conn.ExecuteAsync(sql, new { Id = id, Title = title, Body = body }).ConfigureAwait(false);
+    }
+
     private static MarketArticle MapFrom(ArticleRow row)
     {
         // Validate the stored JSON before mapping so a corrupt row fails loudly here instead of
@@ -112,6 +126,44 @@ public sealed class PostgresMarketArticleRepository(string connectionString) : I
 
         return new MarketArticle(
             row.Id, row.TopicKey, row.Language, row.Title, row.Body, row.Status, row.Model,
-            row.Instruments, row.NewsRefs, row.PublishedAt);
+            row.Instruments, row.NewsRefs, row.PublishedAt, row.RegeneratingAt);
+    }
+
+    public async Task SetRegeneratingAsync(Guid id, DateTime? startedAtUtc, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        const string sql = @"
+            UPDATE market_article
+            SET regenerating_at = @StartedAtUtc
+            WHERE id = @Id";
+
+        await conn.ExecuteAsync(sql, new { Id = id, StartedAtUtc = startedAtUtc }).ConfigureAwait(false);
+    }
+
+    public async Task SetRegeneratedAsync(
+        Guid id, string title, string body, string model,
+        string instruments, string newsRefs, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        const string sql = @"
+            UPDATE market_article
+            SET title = @Title,
+                body = @Body,
+                model = @Model,
+                instruments = CAST(@Instruments AS jsonb),
+                news_refs = CAST(@NewsRefs AS jsonb),
+                generated_at = now(),
+                regenerating_at = NULL
+            WHERE id = @Id";
+
+        await conn.ExecuteAsync(sql, new
+        {
+            Id = id, Title = title, Body = body, Model = model,
+            Instruments = instruments, NewsRefs = newsRefs
+        }).ConfigureAwait(false);
     }
 }

@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using MassTransit;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Market.Application.Articles;
 using NetJournal.Market.Application.Commands;
@@ -64,6 +65,7 @@ public class GenerateMarketArticlesHandlerTests
 
         var handler = new GenerateMarketArticlesHandler(
             instruments, quoteRepo, articles, news, writer, Config("fr", "en"),
+            Substitute.For<IPublishEndpoint>(),
             NullLogger<GenerateMarketArticlesHandler>.Instance);
 
         return (handler, articles, writer);
@@ -154,6 +156,7 @@ public class GenerateMarketArticlesHandlerTests
 
         var handler = new GenerateMarketArticlesHandler(
             instruments, quoteRepo, articleRepo, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
             NullLogger<GenerateMarketArticlesHandler>.Instance);
 
         var result = await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
@@ -262,6 +265,7 @@ public class GenerateMarketArticlesHandlerTests
 
         var handler = new GenerateMarketArticlesHandler(
             instruments, quoteRepo, articleRepo, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
             NullLogger<GenerateMarketArticlesHandler>.Instance);
 
         await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
@@ -285,6 +289,17 @@ public class GenerateMarketArticlesHandlerTests
     [Theory]
     [InlineData("TITRE: Mon titre\nCorps", "Mon titre", "Corps")]
     [InlineData("Première ligne\nCorps", "Première ligne", "Corps")]
+    // Observed live in the T5.4 spike (gpt-oss-20b): the model wraps the marker in
+    // markdown, drops the colon (fr), or uses the English "TITLE:" spelling.
+    [InlineData("**TITRE**\nNVIDIA clôture à 137,77 USD\n\n**CHAPEAU**\nLe titre…",
+        "NVIDIA clôture à 137,77 USD", "**CHAPEAU**\nLe titre…")]
+    [InlineData("**TITLE:** NVIDIA Shares Rise 11.75 %\n\n**LEAD:** NVIDIA…",
+        "NVIDIA Shares Rise 11.75 %", "**LEAD:** NVIDIA…")]
+    // The article is an HTML fragment: <h1> is the title and leaves the body with it.
+    [InlineData("<h1>NVIDIA clôt à 137,77 USD</h1>\n<p>Le titre a progressé.</p>",
+        "NVIDIA clôt à 137,77 USD", "<p>Le titre a progressé.</p>")]
+    [InlineData("<h1 id=\"t\">Nested <strong>markup</strong> in a title</h1><h2>Section</h2><p>Corps</p>",
+        "Nested markup in a title", "<h2>Section</h2><p>Corps</p>")]
     public void SplitTitleAndBody_HandlesMarkerAndFallback(string text, string title, string body)
     {
         var (gotTitle, gotBody) = GenerateMarketArticlesHandler.SplitTitleAndBody(text);
@@ -297,8 +312,74 @@ public class GenerateMarketArticlesHandlerTests
     [InlineData("Le cours est 191,4 dollars.", "191,4 dollars", 0)]
     [InlineData("Le cours est 191.4 dollars.", "191.4 dollars", 0)]
     [InlineData("Le cours est 999 dollars.", "191,4 dollars", 1)]
+    // Markup is not prose: a digit that lives inside a tag is never a claim about the world.
+    [InlineData("<p data-row=\"2\">Le cours est 191,4 dollars.</p>", "191,4 dollars", 0)]
+    [InlineData("<p style=\"margin:0\">Le cours est 999 dollars.</p>", "191,4 dollars", 1)]
     public void CountUntraceableNumbers_FlagsFiguresAbsentFromContext(string body, string context, int expected)
     {
         GenerateMarketArticlesHandler.CountUntraceableNumbers(body, context).Should().Be(expected);
+    }
+
+    // ---------- source excerpts ----------
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("   \n  ", "")]
+    // Markup is stripped and the body collapses to one line, so it reads as a single sentence
+    // in the context block rather than a wall of scraped HTML.
+    [InlineData("<p>Le cours\n  a bondi\tà 191,4 USD</p>", "Le cours a bondi à 191,4 USD")]
+    public void Excerpt_CollapsesMarkupAndWhitespace(string? content, string expected)
+        => GenerateMarketArticlesHandler.Excerpt(content).Should().Be(expected);
+
+    [Fact]
+    public void Excerpt_IsCutAtTheLimitAndMarkedTruncated()
+    {
+        var excerpt = GenerateMarketArticlesHandler.Excerpt(new string('x', 900));
+
+        excerpt.Length.Should().Be(701); // 700 characters of body, then the ellipsis
+        excerpt.Should().EndWith("…");
+    }
+
+    [Fact]
+    public async Task ExcerptOfEachSource_ReachesThePrompt()
+    {
+        var instrument = Instrument();
+        var quoteRepo = Substitute.For<IMarketQuoteRepository>();
+        quoteRepo.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
+            .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)]);
+
+        var instruments = Substitute.For<IMarketInstrumentRepository>();
+        instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
+
+        var news = Substitute.For<IArticleQuery>();
+        news.SearchByTitleAsync("Gold", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(
+            [Article.New("L'or atteint un record", "<p>La banque centrale a acheté 42 tonnes.</p>",
+                "https://n.test/1", "Reuters", "rss")]);
+
+        var articleRepo = Substitute.For<IMarketArticleRepository>();
+        articleRepo.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
+
+        string? prompt = null;
+        var writer = Substitute.For<IMarketArticleWriter>();
+        writer.Model.Returns("m");
+        writer.WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                prompt = (string)call[0];
+                return Task.FromResult("TITRE: t\nb");
+            });
+
+        var handler = new GenerateMarketArticlesHandler(
+            instruments, quoteRepo, articleRepo, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
+            NullLogger<GenerateMarketArticlesHandler>.Instance);
+
+        await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
+
+        // The title alone says a record was set; the body is what tells the model what happened.
+        prompt!.Should().Contain("42 tonnes");
+        // And it arrives as prose, not as the scraped markup it was collected in.
+        prompt.Should().NotContain("<p>La banque");
     }
 }

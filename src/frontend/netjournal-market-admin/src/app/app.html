@@ -1,0 +1,86 @@
+<header class="topbar" [class.is-scrolled]="scrolled()">
+  <a class="brand" routerLink="/dashboard">
+    <span class="brand-mark">
+      <span class="material-symbols-outlined" aria-hidden="true">candlestick_chart</span>
+    </span>
+    <span class="brand-text">
+      <span class="brand-name">NetJournal</span>
+      <span class="brand-sub">Market Intelligence</span>
+    </span>
+  </a>
+
+  <nav class="nav" aria-label="Main navigation">
+    @for (item of nav; track item.path) {
+      <a
+        [routerLink]="item.path"
+        routerLinkActive="active"
+        [ariaCurrentWhenActive]="'page'"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>
+        <span>{{ item.label }}</span>
+      </a>
+    }
+  </nav>
+
+  <div class="topbar-right">
+    <div class="swatches" role="group" aria-label="Colour palette">
+      @for (p of palettes; track p.id) {
+        <button
+          type="button"
+          class="swatch"
+          [attr.aria-pressed]="palette() === p.id"
+          (click)="setPalette(p.id)"
+        >
+          <span class="chip-dot" [style.background]="p.dot" aria-hidden="true"></span>
+          <span>{{ p.label }}</span>
+        </button>
+      }
+    </div>
+
+    <span class="pill" [title]="liveLabel">
+      <span
+        class="dot"
+        [class.dot-success]="liveConnected()"
+        [class.dot-muted]="!liveConnected()"
+        aria-hidden="true"
+      ></span>
+      {{ liveLabel }}
+    </span>
+
+    <span class="pill">
+      <span
+        class="dot"
+        [class.dot-success]="apiUp() === true"
+        [class.dot-danger]="apiUp() === false"
+        [class.dot-muted]="apiUp() === null"
+        aria-hidden="true"
+      ></span>
+      {{ healthLabel }}
+    </span>
+
+    @if (lastRunLabel; as label) {
+      <span class="pill">
+        <span class="dot" [class]="lastRunDot" aria-hidden="true"></span>
+        Last run {{ label }}
+      </span>
+    }
+
+    <button
+      type="button"
+      class="btn btn-primary"
+      (click)="collect()"
+      [disabled]="collecting()"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">
+        {{ collecting() ? 'hourglass_top' : 'play_arrow' }}
+      </span>
+      {{ collecting() ? 'Collecting…' : 'Collect now' }}
+    </button>
+  </div>
+</header>
+
+<!-- No .page here: each routed component owns its own page scaffold, so the shell must not
+     nest a second one around it. -->
+<main>
+  <router-outlet />
+</main>

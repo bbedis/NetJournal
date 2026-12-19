@@ -152,6 +152,21 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       provider factice → quotes en DB, run row fermée, re-run = 0 doublon.
       `dotnet test src/backend/` vert.
 
+> **Correctif post-plan (2026-12-18) — heures de marché par instrument.** Bug constaté en
+> live : la passe de 09:54 UTC stockait le snapshot intraday comme `close` du jour pour les
+> instruments européens/asiens encore ouverts, et `NextAttemptAt = fetchedAt + 24h` verrouillait
+> la ligne jusqu'au lendemain — la vraie clôture n'était jamais écrite (corrompt la règle
+> candidats T5.4 `|close−prev_close| ≥ 2%`). Fix : colonnes `market_tz` (zone IANA) +
+> `market_close` (heure locale) sur `market_instrument`, gérées par le seed et **exclues de
+> l'UPDATE admin** ; le handler ne collecte plus un instrument tant que sa session n'est pas
+> finale (close + lag de publication `Market:EodPublishLagMinutes`, défaut 15 min — **hypothèse,
+> pas une latence mesurée**) et réarme `next_attempt_at` sur l'instant prêt suivant au lieu du
+> +24h aveugle. Zone inconnue = non gaté (jamais deviner). XAU/XAG (référence ECB idempotente)
+> et BZ.F/CL.F (horaires CME non vérifiés) laissés non gatés. Vérifié live : passe 10:51 UTC =
+> 3 collectés (Asie, sessions finies), 20 sautés, réarmés 16:45/21:15 UTC ; 14 lignes
+> intraday corrompues du 12-18 supprimées, Asie re-collectée (valeurs identiques — étaient
+> post-clôture). Tests : 61 unitaires + 32 intégration verts.
+
 ## Phase 4 — API de management (`api` mode)
 
 - [x] 🔴 **T4.1** Tests (pattern `NetJournal.Search.Integration.Tests` /
@@ -197,16 +212,40 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
 
 ## Phase 6 — Admin app `market-admin` (Angular 21)
 
-- [ ] 🟢 **T6.1** Scaffold décision #11 : `npx @angular/cli@21 new netjournal-market-admin`
+- [x] 🟢 **T6.1** Scaffold décision #11 : `npx @angular/cli@21 new netjournal-market-admin`
       dans `src/frontend/` ; builder vitest (`@angular/build:unit-test`) copié de
       netjournal-app ; aliases `@core/*` `@shared/*` ; environments dev
       (`apiBaseUrl: http://localhost:5001` — port Market à figer en T4) / prod `''`.
-- [ ] 🔴🟢 **T6.2** Services core (`MarketApiService`, interceptors erreur — pattern
+      **Fait 2026-12-17** (+ compléments : `zone.js`, `@angular/platform-browser-dynamic`,
+      `@types/jasmine` ajoutés — requis par le setup vitest copié ; `runnerConfig:
+      vitest.config.ts` + `tsConfig` manquants dans la cible `test` d'angular.json,
+      sans quoi `ng test` n'exécutait pas `src/test.ts` ; `src/test.ts` +
+      `src/test-shim.ts` copiés de netjournal-app).
+- [x] 🔴🟢 **T6.2** Services core (`MarketApiService`, interceptors erreur — pattern
       netjournal-app) + pages : Providers (quotas éditables), Instruments (filtres
       kind/continent/pays, toggle enabled, test-fetch), Quotes (table/chart par
       instrument), Runs, Articles (revue draft → publish/reject, **onglets FR/EN** par
       topic). Specs vitest par composant/service (Bogus fixtures).
-- [ ] 🧪 **T6.3** `npm run test:unit --prefix src/frontend/netjournal-market-admin` vert.
+      **Fait 2026-12-17** — `MarketApiService` realigné sur le contrat backend réel
+      (quotes sous `/instruments/{id}/quotes`, articles sans filtre status, champs
+      `body`/`finishedAt`/`quotesWritten`…), pages instruments/quotes/runs créées,
+      articles réécrit (onglets FR/EN par topic, CKEditor 5 v49 `licenseKey: 'GPL'`,
+      imports corrigés), error interceptor copié, `provideHttpClient` branché.
+      **Écarts assumés** : Quotes = table seule (pas de chart — pas de librairie de
+      charting choisie) ; `PUT /api/market/articles/{id}` et l'endpoint d'export
+      DOCX/PDF **n'existent pas côté backend** (CKEDITOR_SETUP.md étapes 4-5, à faire —
+      Save 404 en l'état) ; `app.spec.ts` du scaffold supprimé (templateUrl externe
+      non résolvable en JIT vitest — même sort que netjournal-app, validation
+      utilisateur explicite).
+      **MàJ 2026-12-18** : l'édition inline est remplacée par une **modale de revue**
+      (`ArticleEditDialogComponent` — onglets Edit CKEditor / Preview) ouverte par le
+      bouton Edit de la carte draft ; l'export DOCX/PDF est **côté client**
+      (netjournal-app), hors périmètre market-admin (décision utilisateur). La modale
+      n'a pas de spec propre (template CKEditor non rendu en vitest) — le chemin Save
+      est couvert par la spec `MarketApiService.updateArticle`.
+- [x] 🧪 **T6.3** `npm run test:unit --prefix src/frontend/netjournal-market-admin` vert.
+      **Vérifié 2026-12-17** : 8 fichiers / **26 tests, 0 échec** (service API,
+      5 composants, interceptor) ; `ng build` development vert.
 
 ## Phase 7 — Déploiement (docker, k8s, crons, pipeline)
 
@@ -311,12 +350,14 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       Vérifié : `dotnet test src/backend/` → 9 suites, **238 tests, 0 échec** ; volume dev
       recréé → 7 tables `market_*`, 27 instruments, **60 lignes de chaîne**.
 
-- [ ] 🧪 **T8.5** **TODO — vérifier les 8 symboles d'indices EODHD** (reporté à
-      2026-12-17 à la demande de l'utilisateur : « tomorrow »). Seul `GSPC.INDX` a été appelé
-      live ; `IXIC / DJI / FCHI / GDAXI / FTSE / N225 / HSI .INDX` suivent le motif documenté
-      mais n'ont pas été appelés. Idem pour `TTE.PA`, `SAP.XETRA`, `HSBA.LSE`, `RR.LSE`
-      (seul `MC.PA` a été appelé). Coût : 8 appels EODHD sur les 20/jour.
-      **Bloquant** avant de considérer la chaîne EODHD comme vérifiée.
+- [x] 🧪 **T8.5** **Vérification EODHD — FAIT 2026-12-17** (appels live, cours de clôture
+      du jour) : `IXIC / DJI / FCHI / GDAXI / N225 / HSI .INDX` + `TTE.PA`, `SAP.XETRA`,
+      `HSBA.LSE`, `RR.LSE` → données retournées. **`FTSE.INDX` : symbole accepté mais
+      ZÉRO ligne** sur toutes les périodes essayées (free tier) ; l'endpoint search
+      n'indexe aucun code `.INDX`, orthographe correcte inconnue. **EODHD retiré de la
+      chaîne `^FTSE`** (yahoo 8/8 vérifié T8.4 en position 0, fmp en 1) — seed
+      `docker/seed-market.sql` + volume dev `market_pgdata` corrigés (DELETE 1,
+      renumérotation vérifiée par SELECT). Chaîne EODHD restante : vérifiée.
 
 - [x] 🟠 **T8.6** **Correction I2 — aucune commande ni requête en paramètre d'endpoint.**
       Les 4 routes CRUD Market liaient directement `CreateProviderCommand` /

@@ -34,3 +34,16 @@ public class InstrumentRequestValidator : AbstractValidator<InstrumentRequest>
         RuleFor(x => x.FetchFrequency).NotEmpty().Must(f => f is "daily" or "weekly");
     }
 }
+
+// A null field means "leave it alone"; an empty string means the admin cleared the field, which
+// would leave the published article without a headline.
+public class ArticleUpdateRequestValidator : AbstractValidator<ArticleUpdateRequest>
+{
+    public ArticleUpdateRequestValidator()
+    {
+        RuleFor(x => x.Title).NotEmpty().When(x => x.Title is not null);
+        RuleFor(x => x.Body).NotEmpty().When(x => x.Body is not null);
+        RuleFor(x => x).Must(x => x.Title is not null || x.Body is not null)
+            .WithMessage("At least one of title or body must be provided.");
+    }
+}

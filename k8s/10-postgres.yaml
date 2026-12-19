@@ -71,6 +71,11 @@ data:
       enabled          BOOLEAN NOT NULL DEFAULT TRUE,
       last_fetched_at  TIMESTAMPTZ,
       next_attempt_at  TIMESTAMPTZ,
+      -- Exchange session (IANA zone + local close time): the collect gate will not fetch
+      -- while the session is open, so an intraday print can never be stored as the day's
+      -- close. NULL = ungated (legacy +24h cadence). Seed-managed.
+      market_tz        TEXT,
+      market_close     TIME,
       created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (provider_id, symbol)
@@ -127,6 +132,7 @@ data:
       published_at   TIMESTAMPTZ,
       UNIQUE (topic_key, language)
     );
+    ALTER TABLE market_article ADD COLUMN IF NOT EXISTS regenerating_at TIMESTAMPTZ;
 ---
 apiVersion: v1
 kind: Service

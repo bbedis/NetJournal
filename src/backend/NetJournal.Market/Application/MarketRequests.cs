@@ -13,6 +13,10 @@ public record ProviderRequest(
     int? RatePerMonth = null,
     bool Enabled = true);
 
+// Draft article edit. Both fields are optional so a caller may send just the one it changed
+// (the admin dialog edits body only); anything not editable lives on the entity, not here.
+public record ArticleUpdateRequest(string? Title = null, string? Body = null);
+
 public record InstrumentRequest(
     string Symbol,
     string Name,

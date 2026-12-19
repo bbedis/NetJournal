@@ -31,6 +31,8 @@ public sealed class PostgresMarketInstrumentRepository(string connectionString) 
         public bool Enabled { get; set; }
         public DateTime? LastFetchedAt { get; set; }
         public DateTime? NextAttemptAt { get; set; }
+        public string? MarketTz { get; set; }
+        public TimeOnly? MarketClose { get; set; }
     }
 
     public async Task<MarketInstrument?> GetByIdAsync(Guid id, CancellationToken ct = default)
@@ -93,9 +95,11 @@ public sealed class PostgresMarketInstrumentRepository(string connectionString) 
 
         const string sql = @"
             INSERT INTO market_instrument (id, symbol, name, kind, continent, country, currency,
-                provider_id, fetch_frequency, enabled, last_fetched_at, next_attempt_at)
+                provider_id, fetch_frequency, enabled, last_fetched_at, next_attempt_at,
+                market_tz, market_close)
             VALUES (@Id, @Symbol, @Name, @Kind, @Continent, @Country, @Currency,
-                @ProviderId, @FetchFrequency, @Enabled, @LastFetchedAt, @NextAttemptAt)";
+                @ProviderId, @FetchFrequency, @Enabled, @LastFetchedAt, @NextAttemptAt,
+                @MarketTz, @MarketClose)";
 
         await conn.ExecuteAsync(sql, instrument).ConfigureAwait(false);
     }
@@ -107,6 +111,9 @@ public sealed class PostgresMarketInstrumentRepository(string connectionString) 
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
+        // market_tz / market_close are deliberately NOT in the SET list: they are seed-managed
+        // and the admin update path (UpdateInstrumentCommand) does not carry them — including
+        // them here would let every admin edit wipe the session hours the collect gate needs.
         const string sql = @"
             UPDATE market_instrument
             SET symbol = @Symbol, name = @Name, kind = @Kind, continent = @Continent,
@@ -128,5 +135,6 @@ public sealed class PostgresMarketInstrumentRepository(string connectionString) 
 
     private static MarketInstrument MapFrom(InstrumentRow row) => new(
         row.Id, row.Symbol, row.Name, row.Kind, row.Continent, row.Country, row.Currency,
-        row.ProviderId, row.FetchFrequency, row.Enabled, row.LastFetchedAt, row.NextAttemptAt);
+        row.ProviderId, row.FetchFrequency, row.Enabled, row.LastFetchedAt, row.NextAttemptAt,
+        row.MarketTz, row.MarketClose);
 }

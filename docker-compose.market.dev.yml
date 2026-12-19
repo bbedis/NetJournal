@@ -20,11 +20,15 @@
 #   docker compose -f docker-compose.market.dev.yml up --build          # api + scheduled collect
 #   docker compose -f docker-compose.market.dev.yml run --rm market-articles   # one article pass
 #   docker compose -f docker-compose.market.dev.yml down
-#   docker volume rm src_market_pgdata                                  # full reset
+#   docker volume rm netjournal-market_market_pgdata                    # full reset
 #
-# The volume is deliberately NOT the `pgdata` volume of docker-compose.dev.yml: both files
-# live in the same compose project, so an identically-named volume would be shared and the
-# market tables would land in (or collide with) the main dev database.
+# Its OWN compose project (`name:` below), deliberately: without it this file and
+# docker-compose.e2e.full.yml share project "netjournal" and the service name "postgres" —
+# bringing either stack up silently REPLACES the other's postgres container (happened
+# 2026-12-18: the e2e collector lost its DB host mid-run). Separate projects = separate
+# containers, networks and volumes; neither stack can clobber the other.
+
+name: netjournal-market
 
 services:
   postgres:
@@ -47,6 +51,20 @@ services:
       timeout: 3s
       retries: 15
 
+  # The broker the Market service now uses to tell open consoles that data moved. Same image
+  # and same guest credentials as docker-compose.dev.yml, on its own host port: 5672 belongs
+  # to that stack, and this project's containers must not reach across to it.
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5673:5672" # 5672 belongs to docker-compose.dev.yml
+      - "15673:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+
   market-api:
     image: ghcr.io/bbedis/netjournal-market:latest
     build:
@@ -55,10 +73,17 @@ services:
     pull_policy: if_not_present
     ports:
       - "5001:8080"
+    # The regenerate endpoint runs an LLM pass inside the API process, so this container needs
+    # the same reach to the host's LM Studio that market-articles has. Without it the writer
+    # falls back to its http://localhost:1234/v1 default, which inside a container is the
+    # container itself — every regenerate dies with "Connection refused" in ~4s.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - ASPNETCORE_ENVIRONMENT=Development # API key guard is off in Development (decision #10)
       - MARKET__RUNMODE=api
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - Market__MaxParallelFetches=1
       # Two things must both hold, or the origin list is silently empty and the browser
       # blocks every call:
@@ -67,8 +92,13 @@ services:
       #      string[], the binder wants one key per origin.
       # Both are asserted by CorsConfigurationTests; changing either breaks it there first.
       - Cors__AllowedOrigins__0=http://localhost:4200
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 
   market-collect:
@@ -78,6 +108,7 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - MARKET__RUNMODE=collect
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       # 0/unset = one pass then exit (the k8s CronJob contract). A positive value turns the
       # same worker into the dev schedule, mirroring Collector:PollingIntervalMinutes.
       - Market__PollingIntervalMinutes=${MARKET_COLLECT_INTERVAL_MINUTES:-20}
@@ -92,6 +123,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   # On-demand only: `docker compose -f docker-compose.market.dev.yml run --rm market-articles`.
   # Needs LM Studio on the host (same reach as docker-compose.e2e.full.yml).
@@ -105,13 +138,18 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - MARKET__RUNMODE=articles
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
       - Market__Articles__Languages=${MARKET_ARTICLES_LANGUAGES:-fr,en}
+      # Backfill/spike hook: pin the pass to a quote date (empty = latest in history).
+      - Market__Articles__TargetDate=${MARKET_ARTICLES_TARGET_DATE:-}
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 
 volumes:

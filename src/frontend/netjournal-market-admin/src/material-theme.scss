@@ -1,0 +1,49 @@
+// Angular Material 3 theming. The `mat.theme()` mixin emits the M3 system CSS variables the
+// few Material components still in use read (the review dialog); `styles.css` holds this
+// app's own design tokens, the three palettes and every page primitive. Component styling
+// goes through those tokens — never `::ng-deep`.
+//
+// Colour scheme is NOT set here. styles.css resolves `color-scheme` per palette, because two
+// of the three are light; pinning it here would force Material and the native controls to
+// one scheme while the page shows another.
+@use '@angular/material' as mat;
+
+html {
+  height: 100%;
+
+  @include mat.theme((
+    color: (
+      primary: mat.$azure-palette,
+      tertiary: mat.$blue-palette,
+    ),
+    typography: (
+      plain-family: 'IBM Plex Sans',
+      brand-family: 'IBM Plex Sans',
+      bold-weight: 600,
+      medium-weight: 500,
+      regular-weight: 400,
+    ),
+    // -1 tightens table rows and controls for a data console. Desktop/mouse target, so the
+    // smaller hit areas are acceptable; keyboard focus rings stay visible (see styles.css).
+    density: -1,
+  ));
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  // Side gutter lives here so the sticky header can break out of it with negative margins.
+  padding-left: var(--gutter);
+  padding-right: var(--gutter-end);
+  padding-bottom: var(--space-xl);
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  // A palette switch repaints every surface; let it cross-fade instead of snapping.
+  transition: background-color var(--duration, 200ms) var(--ease, ease),
+    color var(--duration, 200ms) var(--ease, ease);
+}
