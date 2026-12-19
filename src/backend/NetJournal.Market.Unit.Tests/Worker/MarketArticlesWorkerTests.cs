@@ -73,4 +73,34 @@ public class MarketArticlesWorkerTests
             Arg.Any<CancellationToken>());
         lifetime.Received(1).StopApplication();
     }
+
+    // A quote that lands after a pass is still covered by the next one, so the loop must be
+    // interval-driven rather than hot. Cancelling from inside the pass proves it leaves the
+    // pass, notices the cancellation and stops (same shape as the collect worker's test).
+    [Fact]
+    public async Task IntervalSet_WaitsBetweenPasses_ThenStopsTheHostWhenCancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        var passes = 0;
+
+        var dispatcher = Substitute.For<IDispatcher>();
+        dispatcher.SendAsync(Arg.Any<GenerateMarketArticlesCommand>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                passes++;
+                cts.Cancel();
+                return Task.FromResult(new GenerateMarketArticlesResult(1, 1, 0));
+            });
+
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        var worker = new TestableWorker(
+            dispatcher, lifetime,
+            Config(("Market:Articles:PollingIntervalMinutes", "30")),
+            NullLogger<MarketArticlesWorker>.Instance);
+
+        await worker.RunAsync(cts.Token);
+
+        passes.Should().Be(1);
+        lifetime.Received(1).StopApplication();
+    }
 }
