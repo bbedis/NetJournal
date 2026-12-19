@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS market_instrument (
     enabled          BOOLEAN NOT NULL DEFAULT TRUE,
     last_fetched_at  TIMESTAMPTZ,
     next_attempt_at  TIMESTAMPTZ,
+    -- Exchange session (IANA zone + local close time): the collect gate will not fetch while
+    -- the session is open, so an intraday print can never be stored as the day's close.
+    -- NULL = ungated (legacy +24h cadence). Seed-managed.
+    market_tz        TEXT,
+    market_close     TIME,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (provider_id, symbol)
@@ -137,3 +142,8 @@ CREATE TABLE IF NOT EXISTS market_article (
     published_at   TIMESTAMPTZ,
     UNIQUE (topic_key, language)
 );
+
+-- Async regeneration: the row carries its own in-flight marker so the console can show a
+-- spinner that survives a reload. NULL = idle. The ALTER is here because CREATE TABLE IF NOT
+-- EXISTS never touches a database that already has the table.
+ALTER TABLE market_article ADD COLUMN IF NOT EXISTS regenerating_at TIMESTAMPTZ;

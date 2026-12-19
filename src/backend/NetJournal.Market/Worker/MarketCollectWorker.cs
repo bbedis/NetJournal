@@ -22,17 +22,19 @@ public class MarketCollectWorker(
     {
         var maxParallel = config.GetValue<int>("Market:MaxParallelFetches", 1);
         var intervalMinutes = config.GetValue<int>("Market:PollingIntervalMinutes", 0);
+        var eodPublishLagMinutes = config.GetValue<int>("Market:EodPublishLagMinutes", 15);
         var looping = intervalMinutes > 0;
 
         logger.LogInformation(
-            "Market collect worker started (MaxParallelFetches: {P}, interval: {I})",
-            maxParallel, looping ? $"{intervalMinutes} min" : "one pass");
+            "Market collect worker started (MaxParallelFetches: {P}, interval: {I}, EOD lag: {L} min)",
+            maxParallel, looping ? $"{intervalMinutes} min" : "one pass", eodPublishLagMinutes);
 
         do
         {
             try
             {
-                var result = await dispatcher.SendAsync(new CollectMarketCommand(maxParallel), ct);
+                var result = await dispatcher.SendAsync(
+                    new CollectMarketCommand(maxParallel, eodPublishLagMinutes), ct);
                 logger.LogInformation(
                     "Market collect complete: {Total} instruments, {Written} quotes",
                     result.InstrumentsTotal, result.QuotesWritten);

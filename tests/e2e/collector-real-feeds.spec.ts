@@ -49,17 +49,19 @@ test.describe('NetJournal E2E — collector real-feeds DB gate', () => {
   test('collector persisted >=1 article for each of the 8 real feeds', async () => {
     const deadline = Date.now() + GATE_TIMEOUT_MS;
     let last = '';
-    const client = new Client({ connectionString: PG_URL });
-    let connected = false;
+    let client: Client | null = null;
 
     try {
       while (Date.now() < deadline) {
         try {
-          // Reconnect each cycle: Postgres (and the e2e-tests container) may not be up when
-          // this starts, and a transient drop mid-poll must not abort the gate.
-          if (!connected) {
+          // A NEW Client each cycle: node-pg clients are single-use — after a failed
+          // connect() the same instance throws "Client has already been connected" on
+          // every retry, which would mask the real error (DNS, auth, …) for the whole
+          // gate budget. Postgres may not be up when this starts, and a transient drop
+          // mid-poll must not abort the gate.
+          if (!client) {
+            client = new Client({ connectionString: PG_URL });
             await client.connect();
-            connected = true;
           }
           const { rows } = await client.query<{ source_name: string }>(
             'SELECT DISTINCT source_name FROM articles WHERE source_name IS NOT NULL',
@@ -72,18 +74,18 @@ test.describe('NetJournal E2E — collector real-feeds DB gate', () => {
         } catch (e) {
           last = `connect/query error: ${String(e)}`;
           try {
-            await client.end();
+            await client?.end();
           } catch {
             /* already closed */
           }
-          connected = false;
+          client = null;
         }
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
 
       throw new Error(`per-feed gate timed out after ${GATE_TIMEOUT_MS}ms. last state: ${last}`);
     } finally {
-      if (connected) {
+      if (client) {
         try {
           await client.end();
         } catch {

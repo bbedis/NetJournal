@@ -1,4 +1,5 @@
 using FluentAssertions;
+using MassTransit;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Application.Handlers;
@@ -34,6 +35,14 @@ public class CollectMarketHandlerTests
     private static MarketInstrumentSource Source(Guid instrumentId, Guid providerId, string symbol, int position)
         => new(Guid.NewGuid(), instrumentId, providerId, symbol, position);
 
+    // An instrument with market hours set: the collect handler must not fetch while the
+    // session is still open (an intraday print stored as the day's close is never
+    // overwritten — the 24h cooldown locks it in).
+    private static MarketInstrument GatedInstrument(Guid providerId, string symbol = "TTE.PA",
+        string? tz = "Europe/Paris", string? close = "17:30")
+        => new(Guid.NewGuid(), symbol, "Gated Inc.", "stock", null, "FR", "EUR", providerId, "daily", true,
+            MarketTz: tz, MarketClose: close is null ? null : TimeOnly.Parse(close));
+
     private static (
         IMarketProviderRepository providers,
         IMarketInstrumentRepository instruments,
@@ -65,7 +74,7 @@ public class CollectMarketHandlerTests
         IMarketRunRepository runs,
         IMarketDataProviderFactory factory)
         => new(providers, instruments, sources, quotes, usage, runs, factory,
-            NullLogger<CollectMarketHandler>.Instance);
+            Substitute.For<IPublishEndpoint>(), NullLogger<CollectMarketHandler>.Instance);
 
     [Fact]
     public async Task HandleAsync_NoChainRow_FetchesFromTheInstrumentsOwnProvider()
@@ -204,9 +213,33 @@ public class CollectMarketHandlerTests
             Arg.Is<MarketInstrument>(i => i.NextAttemptAt != null), Arg.Any<CancellationToken>());
         result.QuotesWritten.Should().Be(0);
         result.InstrumentsTotal.Should().Be(1);
+        // Nothing landed at all, so the run failed — "partial" would claim some of it did.
         await runs.Received(1).CompleteAsync(
-            Arg.Any<Guid>(), Arg.Any<DateTime>(), "partial", 1, 0,
+            Arg.Any<Guid>(), Arg.Any<DateTime>(), "failed", 1, 0,
             Arg.Is<string>(json => json.Contains("rate limited")), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_StatusIsFailed_WhenEveryAttemptedInstrumentFailed()
+    {
+        // The run row's third status was documented but never written: a run that attempted
+        // instruments and wrote no quote used to be recorded as "partial".
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var first = Instrument(provider.Id, "AAA");
+        var second = Instrument(provider.Id, "BBB");
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([first, second]);
+        sources.GetByInstrumentAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<MarketQuote>>(_ => throw new MarketProviderException("boom"));
+
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory);
+        await handler.HandleAsync(new CollectMarketCommand(1), CancellationToken.None);
+
+        await runs.Received(1).CompleteAsync(
+            Arg.Any<Guid>(), Arg.Any<DateTime>(), "failed", 2, 0,
+            Arg.Is<string>(json => json.Contains("boom")), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -271,5 +304,114 @@ public class CollectMarketHandlerTests
         await handler.HandleAsync(new CollectMarketCommand(1), CancellationToken.None);
 
         data.DidNotReceive().GetDailyQuoteAsync(cooled.Id, cooled.Symbol, Arg.Any<CancellationToken>());
+    }
+
+    // ---- market-hours gate (the intraday-close bug) ----
+    // A morning fetch used to store the intraday print as the day's close and the blind
+    // +24h cooldown then hid the real close. Instruments carrying market_tz/market_close
+    // are only fetched once the session is final (close + publish lag, in the instrument's
+    // own timezone); skipped instruments re-arm at the ready instant.
+
+    [Fact]
+    public async Task HandleAsync_MarketSessionNotFinal_SkipsFetch_AndRearmsToTheReadyInstant()
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        // Paris closes 17:30 CET (= 16:30 UTC in December) + 15 min lag → ready 16:45 UTC.
+        var instrument = GatedInstrument(provider.Id);
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory);
+        var result = await handler.HandleAsync(
+            new CollectMarketCommand(1, 15, new DateTime(2026, 12, 16, 9, 54, 0, DateTimeKind.Utc)),
+            CancellationToken.None);
+
+        // 09:54 UTC is 10:54 in Paris — mid-session. No call, no quota spent, and the
+        // instrument re-arms at the ready instant instead of being fetched.
+        await data.DidNotReceive().GetDailyQuoteAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await usage.DidNotReceive().RecordCallAsync(Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<CancellationToken>());
+        await instruments.Received(1).UpdateAsync(
+            Arg.Is<MarketInstrument>(i => i.Id == instrument.Id
+                && i.NextAttemptAt == new DateTime(2026, 12, 16, 16, 45, 0, DateTimeKind.Utc)),
+            Arg.Any<CancellationToken>());
+        result.InstrumentsTotal.Should().Be(0);
+        result.QuotesWritten.Should().Be(0);
+        await runs.Received(1).CompleteAsync(
+            Arg.Any<Guid>(), Arg.Any<DateTime>(), "succeeded", 0, 0, "[]", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_MarketSessionFinal_Fetches_AndAnchorsNextAttemptToTomorrow()
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var instrument = GatedInstrument(provider.Id);
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+        sources.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 16),
+                1m, 2m, 1m, 1.5m, 10, "EUR", "yahoo", Uow));
+
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory);
+        // 18:00 UTC = 19:00 Paris — the session is final.
+        var result = await handler.HandleAsync(
+            new CollectMarketCommand(1, 15, new DateTime(2026, 12, 16, 18, 0, 0, DateTimeKind.Utc)),
+            CancellationToken.None);
+
+        await data.Received(1).GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>());
+        result.QuotesWritten.Should().Be(1);
+        // Next ready: 2026-12-17 17:30 Paris + 15 min = 16:45 UTC — not fetch + 24h.
+        await instruments.Received(1).UpdateAsync(
+            Arg.Is<MarketInstrument>(i => i.LastFetchedAt == new DateTime(2026, 12, 16, 18, 0, 0, DateTimeKind.Utc)
+                && i.NextAttemptAt == new DateTime(2026, 12, 17, 16, 45, 0, DateTimeKind.Utc)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_UngatedInstrument_KeepsLegacyDailyCadence()
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var instrument = Instrument(provider.Id); // no market_tz/market_close
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+        sources.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 16),
+                1m, 1m, 1m, 1m, 1, "USD", "eodhd", Uow));
+
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory);
+        var now = new DateTime(2026, 12, 16, 9, 54, 0, DateTimeKind.Utc);
+        await handler.HandleAsync(new CollectMarketCommand(1, 15, now), CancellationToken.None);
+
+        // No market hours on the row → legacy behaviour: fetched, +24h cooldown.
+        await instruments.Received(1).UpdateAsync(
+            Arg.Is<MarketInstrument>(i => i.LastFetchedAt == now && i.NextAttemptAt == now.AddHours(24)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_UnknownTimeZone_IsNotGated_StillFetches()
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var instrument = GatedInstrument(provider.Id, tz: "Mars/Olympus_Mons");
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+        sources.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 16),
+                1m, 1m, 1m, 1m, 1, "EUR", "yahoo", Uow));
+
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory);
+        var result = await handler.HandleAsync(
+            new CollectMarketCommand(1, 15, new DateTime(2026, 12, 16, 9, 54, 0, DateTimeKind.Utc)),
+            CancellationToken.None);
+
+        // An unresolvable zone must not block collection — it is treated as ungated.
+        await data.Received(1).GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>());
+        result.QuotesWritten.Should().Be(1);
     }
 }

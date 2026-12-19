@@ -1,4 +1,5 @@
 using Dapper;
+using MassTransit;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Market.Application.Commands;
@@ -7,6 +8,7 @@ using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
 using NSubstitute;
 using NetJournal.Market.Infrastructure.Repositories;
+using System.Text.Json.Nodes;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -81,6 +83,8 @@ public class MarketRepositoryTests : IAsyncLifetime
               enabled          BOOLEAN NOT NULL DEFAULT TRUE,
               last_fetched_at  TIMESTAMPTZ,
               next_attempt_at  TIMESTAMPTZ,
+              market_tz        TEXT,
+              market_close     TIME,
               created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
               updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
               UNIQUE (provider_id, symbol)
@@ -134,6 +138,7 @@ public class MarketRepositoryTests : IAsyncLifetime
               published_at   TIMESTAMPTZ,
               UNIQUE (topic_key, language)
             );
+            ALTER TABLE market_article ADD COLUMN IF NOT EXISTS regenerating_at TIMESTAMPTZ;
             """;
         await conn.ExecuteAsync(sql);
     }
@@ -314,6 +319,30 @@ public class MarketRepositoryTests : IAsyncLifetime
         await act.Should().ThrowAsync<PostgresException>();
     }
 
+    [Fact]
+    public async Task Instrument_MarketHours_Roundtrip_AndSurviveAdminUpdate()
+    {
+        var (_, instrument) = await SeedProviderAndInstrumentAsync();
+        var gated = instrument with
+        {
+            Id = Guid.NewGuid(), Symbol = "MSFT",
+            MarketTz = "America/New_York", MarketClose = new TimeOnly(16, 0)
+        };
+        await _instruments.InsertAsync(gated);
+
+        var read = await _instruments.GetByIdAsync(gated.Id);
+        read!.MarketTz.Should().Be("America/New_York");
+        read.MarketClose.Should().Be(new TimeOnly(16, 0));
+
+        // The admin update path carries no session hours — the UPDATE must not wipe them.
+        await _instruments.UpdateAsync(gated with { Name = "Renamed", MarketTz = null, MarketClose = null });
+
+        var after = await _instruments.GetByIdAsync(gated.Id);
+        after!.Name.Should().Be("Renamed");
+        after.MarketTz.Should().Be("America/New_York");
+        after.MarketClose.Should().Be(new TimeOnly(16, 0));
+    }
+
     // ---------- quote upsert idempotency ----------
 
     [Fact]
@@ -465,6 +494,62 @@ public class MarketRepositoryTests : IAsyncLifetime
         found.PublishedAt.Should().Be(publishedAt);
     }
 
+    [Fact]
+    public async Task Article_SetContent_RewritesTitleAndBody_LeavingTheRestIntact()
+    {
+        var article = new MarketArticle(
+            Guid.NewGuid(), "XAU:2026-12-15", "fr", "Or", "<p>Corps</p>", "draft", "gpt-oss-20b",
+            "[{\"symbol\":\"XAU\"}]", "[{\"source\":\"reuters\"}]");
+        await _articles.InsertAsync(article);
+
+        await _articles.SetContentAsync(article.Id, "Or: nouvelle direction", "<p>Corps réécrit</p>");
+
+        var found = await _articles.GetByIdAsync(article.Id);
+        found!.Title.Should().Be("Or: nouvelle direction");
+        found.Body.Should().Be("<p>Corps réécrit</p>");
+        // Provenance and identity must survive an admin edit untouched.
+        found.TopicKey.Should().Be("XAU:2026-12-15");
+        found.Language.Should().Be("fr");
+        found.Model.Should().Be("gpt-oss-20b");
+        found.Status.Should().Be("draft");
+        // jsonb re-serialises on the way back, so compare parsed JSON, not the stored string.
+        JsonNode.Parse(found.Instruments)!.ToJsonString().Should().Be("""[{"symbol":"XAU"}]""");
+        JsonNode.Parse(found.NewsRefs)!.ToJsonString().Should().Be("""[{"source":"reuters"}]""");
+        found.PublishedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Article_Marker_Roundtrips_AndSetRegeneratedClearsIt()
+    {
+        var article = new MarketArticle(
+            Guid.NewGuid(), "XAU:2026-12-15", "fr", "Or", "<p>Corps</p>", "draft", "gpt-oss-20b",
+            "[{\"symbol\":\"XAU\"}]", "[]");
+        await _articles.InsertAsync(article);
+
+        (await _articles.GetByIdAsync(article.Id))!.RegeneratingAt.Should().BeNull();
+
+        var startedAt = ToMicroseconds(DateTime.UtcNow);
+        await _articles.SetRegeneratingAsync(article.Id, startedAt);
+        (await _articles.GetByIdAsync(article.Id))!.RegeneratingAt.Should().Be(startedAt);
+
+        await _articles.SetRegeneratedAsync(
+            article.Id, "Or: nouvelle direction", "<p>Corps réécrit</p>", "gpt-oss-20b",
+            """[{"symbol":"XAU","name":"Gold"}]""", """[{"title":"Un titre","url":"https://n.test/1"}]""");
+
+        var found = await _articles.GetByIdAsync(article.Id);
+        found!.Title.Should().Be("Or: nouvelle direction");
+        found.Body.Should().Be("<p>Corps réécrit</p>");
+        // The rewrite carries its own provenance and clears the marker in the same statement.
+        found.RegeneratingAt.Should().BeNull();
+        // jsonb sorts object keys, so the round trip does not preserve the written order.
+        JsonNode.Parse(found.Instruments)!.ToJsonString().Should().Be("""[{"name":"Gold","symbol":"XAU"}]""");
+        JsonNode.Parse(found.NewsRefs)!.ToJsonString()
+            .Should().Be("""[{"url":"https://n.test/1","title":"Un titre"}]""");
+        // Identity and review state are not the rewrite's to touch.
+        found.Status.Should().Be("draft");
+        found.TopicKey.Should().Be("XAU:2026-12-15");
+    }
+
     // ---------- collect pipeline (plan T3.4) ----------
     // Same fixture as the repository tests on purpose: the pipeline needs the real market_*
     // tables, and only the provider boundary is faked (no live HTTP, no In-Memory repo).
@@ -496,7 +581,7 @@ public class MarketRepositoryTests : IAsyncLifetime
 
         return new CollectMarketHandler(
             _providers, _instruments, _sources, _quotes, _usage, _runs, factory,
-            NullLogger<CollectMarketHandler>.Instance);
+            Substitute.For<IPublishEndpoint>(), NullLogger<CollectMarketHandler>.Instance);
     }
 
     [Fact]
@@ -552,7 +637,7 @@ public class MarketRepositoryTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Collect_ThrottledProvider_PersistsCooldownAndPartialRun()
+    public async Task Collect_ThrottledProvider_PersistsCooldownAndFailedRun()
     {
         var (_, instrument) = await SeedProviderAndInstrumentAsync();
         var handler = BuildHandler(new ThrottledDataProvider("eodhd"));
@@ -570,7 +655,8 @@ public class MarketRepositoryTests : IAsyncLifetime
         refreshed.NextAttemptAt.Value.Should().BeBefore(after.AddMinutes(31));
 
         var run = (await _runs.GetRecentAsync(10)).Single();
-        run.Status.Should().Be("partial");
+        // One instrument, throttled, nothing written: the run failed rather than landing in part.
+        run.Status.Should().Be("failed");
         run.Errors.Should().Contain("429");
         run.Errors.Should().Contain("AAPL");
     }

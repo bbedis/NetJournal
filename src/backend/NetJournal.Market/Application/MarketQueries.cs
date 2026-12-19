@@ -74,3 +74,11 @@ public record GetArticlesQuery : IQuery<IEnumerable<MarketArticle>>;
 public record PublishArticleCommand(Guid Id) : ICommand<MarketArticle?>;
 
 public record RejectArticleCommand(Guid Id) : ICommand<MarketArticle?>;
+
+public record UpdateArticleCommand(Guid Id, string? Title, string? Body) : ICommand<MarketArticle?>;
+
+/// <summary>
+/// Rewrite one draft from freshly gathered context — new quotes, new headlines — so the note
+/// reflects what is happening now rather than what was known when it was first drafted.
+/// </summary>
+public record RegenerateArticleCommand(Guid Id) : ICommand<MarketArticle?>;

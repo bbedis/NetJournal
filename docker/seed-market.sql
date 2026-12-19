@@ -30,11 +30,13 @@
 --   stooq        Cannot be used: it answers with a JavaScript proof-of-work challenge
 --                ("This site requires JavaScript to verify your browser"). Kept, disabled.
 --
--- UNVERIFIED — to be confirmed on the next run (plan TODO):
---   * EODHD index symbols other than GSPC.INDX follow the documented SYMBOL.INDX pattern but
---     were not individually called: IXIC / DJI / FCHI / GDAXI / FTSE / N225 / HSI .INDX.
---   * EODHD non-US equities: only MC.PA was called live. TTE.PA, SAP.XETRA, HSBA.LSE and
---     RR.LSE follow the exchange codes EODHD's own docs list (PA, XETRA, LSE) but were not called.
+-- VERIFIED 2026-12-17 (T8.5) — live calls, closing prices for 2026-12-17:
+--   * EODHD indices IXIC / DJI / FCHI / GDAXI / N225 / HSI .INDX: data returned. GSPC.INDX
+--     was verified earlier (T8.4). FTSE.INDX: symbol accepted but ZERO rows on every period
+--     tried (free tier); the search endpoint indexes no .INDX codes, so the correct spelling
+--     is unknown. EODHD dropped from the ^FTSE chain (Yahoo 8/8 verified in T8.4, FMP second).
+--   * EODHD non-US equities TTE.PA, SAP.XETRA, HSBA.LSE, RR.LSE: data returned (MC.PA earlier).
+-- UNVERIFIED:
 --   * FMP ^FCHI and ^GDAXI returned an empty body rather than a price or an error, so it is
 --     unknown whether FMP covers them or was throttling. They have no FMP fallback.
 
@@ -105,13 +107,14 @@ WITH chain(instrument_symbol, provider_name, provider_symbol, position) AS (
     -- Metals: Frankfurter first, Yahoo futures as the fallback
     ('XAU', 'frankfurter', 'XAU',    0), ('XAU', 'yahoo', 'GC=F', 1),
     ('XAG', 'frankfurter', 'XAG',    0), ('XAG', 'yahoo', 'SI=F', 1),
-    -- Indices: EODHD .INDX first (8 daily calls), then Yahoo, then FMP where verified
+    -- Indices: EODHD .INDX first (7 daily calls; FTSE.INDX returns no data, see header),
+    -- then Yahoo, then FMP where verified
     ('^GSPC', 'eodhd', 'GSPC.INDX',  0), ('^GSPC', 'yahoo', '^GSPC', 1), ('^GSPC', 'fmp', '^GSPC', 2),
     ('^IXIC', 'eodhd', 'IXIC.INDX',  0), ('^IXIC', 'yahoo', '^IXIC', 1), ('^IXIC', 'fmp', '^IXIC', 2),
     ('^DJI',  'eodhd', 'DJI.INDX',   0), ('^DJI',  'yahoo', '^DJI',  1), ('^DJI',  'fmp', '^DJI',  2),
     ('^FCHI', 'eodhd', 'FCHI.INDX',  0), ('^FCHI', 'yahoo', '^FCHI', 1),
     ('^GDAXI','eodhd', 'GDAXI.INDX', 0), ('^GDAXI','yahoo', '^GDAXI',1),
-    ('^FTSE', 'eodhd', 'FTSE.INDX',  0), ('^FTSE', 'yahoo', '^FTSE', 1), ('^FTSE', 'fmp', '^FTSE', 2),
+    ('^FTSE', 'yahoo', '^FTSE', 0), ('^FTSE', 'fmp', '^FTSE', 1),
     ('^N225', 'eodhd', 'N225.INDX',  0), ('^N225', 'yahoo', '^N225', 1), ('^N225', 'fmp', '^N225', 2),
     ('^HSI',  'eodhd', 'HSI.INDX',   0), ('^HSI',  'yahoo', '^HSI',  1), ('^HSI',  'fmp', '^HSI',  2),
     -- Crude: Yahoo only. No verified free fallback — EODHD's commodities endpoint is a
@@ -142,3 +145,42 @@ FROM market_instrument i
 JOIN chain c ON c.instrument_symbol = i.symbol
 JOIN market_provider p ON p.name = c.provider_name
 ON CONFLICT (instrument_id, position) DO NOTHING;
+
+-- Exchange session per instrument (the intraday-close gate): IANA zone + local close time.
+-- The collect handler will not fetch while a session is still open — a morning fetch used to
+-- store the intraday print as the day's close and the 24h cooldown then hid the real close.
+-- Close times are exchange general knowledge, NOT re-verified per exchange on this date; the
+-- gate only needs them roughly right (the publish lag adds the real buffer). NULL = ungated:
+--   * XAU/XAG — ECB reference rates; a morning fetch returns the previous reference under its
+--     own quote_date (idempotent upsert), so there is nothing to corrupt.
+--   * BZ.F/CL.F — CME settlement times not verified; left ungated rather than guessed.
+-- Idempotent: safe to re-run, and this block is what patches an existing volume.
+UPDATE market_instrument i
+SET market_tz = v.tz, market_close = v.close::time
+FROM (VALUES
+  ('^GSPC',  'America/New_York',   '16:00'),
+  ('^IXIC',  'America/New_York',   '16:00'),
+  ('^DJI',   'America/New_York',   '16:00'),
+  ('^FCHI',  'Europe/Paris',       '17:30'),
+  ('^GDAXI', 'Europe/Berlin',      '17:30'),
+  ('^FTSE',  'Europe/London',      '16:30'),
+  ('^N225',  'Asia/Tokyo',         '15:00'),
+  ('^HSI',   'Asia/Hong_Kong',     '16:00'),
+  ('AAPL',   'America/New_York',   '16:00'),
+  ('MSFT',   'America/New_York',   '16:00'),
+  ('GOOGL',  'America/New_York',   '16:00'),
+  ('NVDA',   'America/New_York',   '16:00'),
+  ('AMZN',   'America/New_York',   '16:00'),
+  ('META',   'America/New_York',   '16:00'),
+  ('MC.PA',  'Europe/Paris',       '17:30'),
+  ('TTE.PA', 'Europe/Paris',       '17:30'),
+  ('SAP.DE', 'Europe/Berlin',      '17:30'),
+  ('ASML.AS','Europe/Amsterdam',   '17:30'),
+  ('NESN.SW','Europe/Zurich',      '17:30'),
+  ('NOVN.SW','Europe/Zurich',      '17:30'),
+  ('HSBA.L', 'Europe/London',      '16:30'),
+  ('RR.L',   'Europe/London',      '16:30'),
+  ('7203.T', 'Asia/Tokyo',         '15:00')
+  -- XAU, XAG, BZ.F, CL.F: intentionally absent → ungated (see comment above)
+) AS v(symbol, tz, close)
+WHERE i.symbol = v.symbol;

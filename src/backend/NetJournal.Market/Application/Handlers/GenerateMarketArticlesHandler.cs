@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using MassTransit;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using NetJournal.Market.Application.Articles;
@@ -7,6 +8,7 @@ using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
 using NetJournal.Shared;
+using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.Repositories;
 
 namespace NetJournal.Market.Application.Handlers;
@@ -30,6 +32,7 @@ public partial class GenerateMarketArticlesHandler(
     IArticleQuery news,
     IMarketArticleWriter writer,
     IConfiguration config,
+    IPublishEndpoint publisher,
     ILogger<GenerateMarketArticlesHandler> logger)
     : ICommandHandler<GenerateMarketArticlesCommand, GenerateMarketArticlesResult>
 {
@@ -39,8 +42,34 @@ public partial class GenerateMarketArticlesHandler(
     // Headlines pulled per candidate as narrative context.
     private const int NewsLimit = 5;
 
+    // How much of each source's body reaches the model. A title alone cannot tell it what
+    // happened — the title says a record was set, not why or according to whom. A full body
+    // would crowd out the quote window, so each source is cut here.
+    private const int NewsExcerptChars = 700;
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex Whitespace();
+
     [GeneratedRegex(@"-?\d+(?:[.,]\d+)?", RegexOptions.CultureInvariant)]
     private static partial Regex NumberPattern();
+
+    // The article is HTML: the title is a single <h1>, the sections <h2>–<h6>. Markup must not
+    // be counted as prose, so both helpers strip tags before they read a word or a figure.
+    [GeneratedRegex(@"<h1[^>]*>(.*?)</h1>",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HtmlTitle();
+
+    [GeneratedRegex("<[^>]+>", RegexOptions.CultureInvariant)]
+    private static partial Regex Tags();
+
+    private static string StripTags(string value) => Tags().Replace(value, string.Empty);
+
+    // The title marker, as models actually write it (T5.4 spike): markdown decoration
+    // (**TITRE:** / **TITRE** / ### TITLE), the English "TITLE:" spelling, and the colon
+    // all vary. Group 1 = the title when it shares the line with the marker.
+    [GeneratedRegex(@"^\s*[*#]*\s*(?:TITRE|TITLE)\s*[*:]*\s*(.*)$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex TitleMarker();
 
     public async Task<GenerateMarketArticlesResult> HandleAsync(
         GenerateMarketArticlesCommand command, CancellationToken ct)
@@ -96,7 +125,7 @@ public partial class GenerateMarketArticlesHandler(
             var existing = (await articles.GetByTopicAsync(topicKey, ct)).ToList();
 
             // Fresh headlines per candidate — best-effort narrative context, never required.
-            var headlines = SafeHeadlinesAsync(candidate.Instrument, ct);
+            var headlines = SafeHeadlinesAsync(news, candidate.Instrument, logger, ct);
 
             foreach (var language in languages)
             {
@@ -128,7 +157,7 @@ public partial class GenerateMarketArticlesHandler(
                         {
                             new { symbol = candidate.Instrument.Symbol, name = candidate.Instrument.Name }
                         }),
-                        NewsRefs: JsonSerializer.Serialize(refs.Select(r => new { r.Title, r.Url }))
+                        NewsRefs: JsonSerializer.Serialize(refs.Select(r => new { title = r.Title, url = r.Url }))
                     ), ct);
 
                     written++;
@@ -157,12 +186,15 @@ public partial class GenerateMarketArticlesHandler(
             "Market articles pass finished: {Candidates} candidates, {Written} drafted, {Unverified} unverified",
             candidates.Count, written, unverified);
 
+        // Drafts are on disk, so open consoles can be told there is something new to review.
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Articles, ct);
+
         return new GenerateMarketArticlesResult(candidates.Count, written, unverified);
     }
 
     // ---------- candidate selection ----------
 
-    private sealed record Candidate(
+    internal sealed record Candidate(
         MarketInstrument Instrument,
         List<MarketQuote> Window,
         MarketQuote Current,
@@ -173,7 +205,7 @@ public partial class GenerateMarketArticlesHandler(
         public bool IsPriorityKind => Instrument.Kind is "commodity" or "index";
     }
 
-    private static Candidate? BuildCandidate(
+    internal static Candidate? BuildCandidate(
         MarketInstrument instrument, List<MarketQuote> history, DateOnly targetDate, decimal threshold)
     {
         var current = history.LastOrDefault(q => q.QuoteDate == targetDate);
@@ -195,8 +227,8 @@ public partial class GenerateMarketArticlesHandler(
         return new Candidate(instrument, window, current, previous, changePct);
     }
 
-    private async Task<List<NetJournal.Shared.Domain.Entities.Article>> SafeHeadlinesAsync(
-        MarketInstrument instrument, CancellationToken ct)
+    internal static async Task<List<NetJournal.Shared.Domain.Entities.Article>> SafeHeadlinesAsync(
+        IArticleQuery news, MarketInstrument instrument, ILogger logger, CancellationToken ct)
     {
         try
         {
@@ -216,7 +248,7 @@ public partial class GenerateMarketArticlesHandler(
 
     // ---------- context + prompt ----------
 
-    private static string BuildContext(
+    internal static string BuildContext(
         Candidate candidate, DateOnly targetDate,
         List<NetJournal.Shared.Domain.Entities.Article> headlines)
     {
@@ -236,18 +268,39 @@ public partial class GenerateMarketArticlesHandler(
         if (headlines.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("TITRES D'ACTUALITÉ NETJOURNAL (contexte uniquement — ne pas en inférer de cause):");
+            sb.AppendLine("SOURCES NETJOURNAL (titre, date, extrait du corps — à citer, jamais à inventer):");
             foreach (var h in headlines)
-                sb.AppendLine($"  - {h.Title}{(h.PublishedAt is null ? "" : $" ({h.PublishedAt:yyyy-MM-dd})")}");
+            {
+                var when = h.PublishedAt is null ? string.Empty : $" ({h.PublishedAt:yyyy-MM-dd})";
+                sb.AppendLine($"  - {h.Title}{when}");
+
+                var excerpt = Excerpt(h.Content);
+                if (excerpt.Length > 0)
+                    sb.AppendLine($"    {excerpt}");
+            }
         }
 
         return sb.ToString();
     }
 
+    /// <summary>
+    /// One whitespace-free line of a source's body, cut at <see cref="NewsExcerptChars"/>.
+    /// Markup is stripped first: the corpus holds scraped pages, and tags would spend the
+    /// model's attention on nothing.
+    /// </summary>
+    internal static string Excerpt(string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+            return string.Empty;
+
+        var text = Whitespace().Replace(StripTags(content), " ").Trim();
+        return text.Length <= NewsExcerptChars ? text : string.Concat(text[..NewsExcerptChars], "…");
+    }
+
     // The fixed skeleton mirrors the benchmark in spec §6.1: a dated, taggable, figure-first
     // piece whose every number carries a unit and a window, and whose forward-looking section
     // is phrased as questions because we hold no forecast model.
-    private static string BuildPrompt(string language, Candidate candidate, DateOnly targetDate, string context)
+    internal static string BuildPrompt(string language, Candidate candidate, DateOnly targetDate, string context)
         => language.ToLowerInvariant() switch
         {
             "fr" => FrPrompt(candidate, targetDate, context),
@@ -256,29 +309,43 @@ public partial class GenerateMarketArticlesHandler(
 
     private static string FrPrompt(Candidate candidate, DateOnly targetDate, string context) => $"""
         ## Rôle
-        Tu es journaliste financière professionnelle. Tu rédiges une note de marché quotidienne.
+        Tu es analyste en recherche économique. Tu rédiges une note de marché quotidienne
+        destinée à une publication HTML.
 
         ## Règles strictes — non négociables
-        - N'utilise QUE les chiffres et les titres fournis dans le BLOC CONTEXTE ci-dessous.
+        - N'utilise QUE les chiffres, les titres et les extraits fournis dans le BLOC CONTEXTE ci-dessous.
         - N'invente aucun chiffre, aucune date, aucun événement, aucune source, aucune prévision.
         - Chaque chiffre cité porte son unité ET la période à laquelle il se rapporte.
         - Une information manquante s'écrit comme manquante. Ne combles jamais un trou.
-        - Les titres d'actualité sont un contexte : n'y infère aucune causalité non mesurée.
+        - Les SOURCES disent ce qu'elles rapportent : tu peux le reprendre en les nommant,
+          mais tu n'affirmes aucune causalité qu'aucune source ne mentionne.
         - Aucune projection, aucun objectif de cours, aucune recommandation.
 
-        ## Structure attendue — sections dans cet ordre
-        TITRE: titre factuel, sobre, sans chiffre inventé
-        CHAPEAU: une phrase qui ouvre sur le mouvement principal
-        CE QUI A BOUGÉ: la variation observée, la clôture, la fenêtre de comparaison
-        CONTEXTE: uniquement les éléments du bloc CONTEXTE
-        À SURVEILLER: points ouverts, formulés en questions — jamais en prévisions
-        LIMITES ET SOURCES: ce que ces données ne montrent pas ; source = cotations collectées automatiquement
+        ## Format de sortie — HTML uniquement
+        - Réponds UNIQUEMENT par un fragment HTML : ni <html>, ni <head>, ni <body>,
+          ni ```html, ni texte autour. Le fragment commence par <h1>.
+        - Le titre de la note est un seul <h1>, factuel et sobre, sans chiffre inventé.
+        - Les sections principales sont des <h2>, dans l'ordre ci-dessous ; les
+          sous-sections éventuelles utilisent <h3> à <h6>, sans en sauter de niveau.
+        - Le CHAPEAU est un <p> immédiatement après le <h1>.
+        - Paragraphes en <p>, énumérations en <ul> ou <ol>, emphase en <strong>.
+        - N'écris jamais de markdown (**, ###, -) : le corps est du HTML, pas du texte.
 
-        Termine par exactement cette phrase :
+        ## Structure attendue — sections dans cet ordre
+        <h1> titre factuel, sobre, sans chiffre inventé
+        <p> CHAPEAU : une phrase qui ouvre sur le mouvement principal
+        <h2> Ce qui a bougé — la variation observée, la clôture, la fenêtre de comparaison
+        <h2> Contexte — uniquement les éléments du bloc CONTEXTE
+        <h2> À surveiller — points ouverts, formulés en questions, jamais en prévisions
+        <h2> Limites et sources — ce que ces données ne montrent pas ;
+             source = cotations collectées automatiquement
+
+        Termine par exactement cette phrase, dans un <p> :
         « Note rédigée par un modèle de langage à partir de cotations de marché collectées automatiquement, soumise à relecture humaine. Ceci n'est pas un conseil en investissement. »
 
         ## Longueur
-        600 à 1200 mots. Densité avant longueur : aucune remplissure.
+        600 à 1200 mots. Densité avant longueur : aucune remplissure. Un <h2> par section,
+        plusieurs paragraphes par section lorsque le contexte le permet.
 
         ## Bloc CONTEXTE
         <contexte>
@@ -288,29 +355,42 @@ public partial class GenerateMarketArticlesHandler(
 
     private static string EnPrompt(Candidate candidate, DateOnly targetDate, string context) => $"""
         ## Role
-        You are a professional financial journalist writing a daily market note.
+        You are an economic research analyst writing a daily market note for HTML publication.
 
         ## Strict rules — not negotiable
-        - Use ONLY the figures and headlines in the CONTEXT BLOCK below.
+        - Use ONLY the figures, headlines and excerpts in the CONTEXT BLOCK below.
         - Invent no figure, no date, no event, no source, no forecast.
         - Every figure you cite carries its unit AND the period it covers.
         - State missing information as missing. Never fill a gap.
-        - Headlines are context: infer no causation that the data does not measure.
+        - The SOURCES report what they report: you may repeat it by naming them, but you
+          assert no causation that no source mentions.
         - No projection, no price target, no recommendation.
 
-        ## Required structure — sections in this order
-        TITLE: a factual, restrained title with no invented figure
-        LEAD: one sentence opening on the main move
-        WHAT MOVED: the observed change, the close, the comparison window
-        CONTEXT: only what the CONTEXT BLOCK contains
-        TO WATCH: open questions, phrased as questions — never as forecasts
-        LIMITS AND SOURCES: what this data cannot show; source = automatically collected market quotes
+        ## Output format — HTML only
+        - Answer with an HTML fragment ONLY: no <html>, no <head>, no <body>,
+          no ```html fence, no prose around it. The fragment starts with <h1>.
+        - The note title is a single <h1>, factual and restrained, with no invented figure.
+        - Main sections are <h2>, in the order below; any subsections use <h3> to <h6>
+          without skipping a level.
+        - The LEAD is a <p> immediately after the <h1>.
+        - Paragraphs as <p>, lists as <ul> or <ol>, emphasis as <strong>.
+        - Never write markdown (**, ###, -): the body is HTML, not text.
 
-        End with exactly this sentence:
+        ## Required structure — sections in this order
+        <h1> a factual, restrained title with no invented figure
+        <p> LEAD: one sentence opening on the main move
+        <h2> What moved — the observed change, the close, the comparison window
+        <h2> Context — only what the CONTEXT BLOCK contains
+        <h2> To watch — open questions, phrased as questions, never as forecasts
+        <h2> Limits and sources — what this data cannot show;
+             source = automatically collected market quotes
+
+        End with exactly this sentence, inside a <p>:
         "Note written by a language model from automatically collected market quotes, pending human review. This is not investment advice."
 
         ## Length
-        600 to 1200 words. Density over length: no padding.
+        600 to 1200 words. Density over length: no padding. One <h2> per section,
+        several paragraphs per section where the context supports it.
 
         ## CONTEXT BLOCK
         <context>
@@ -320,21 +400,48 @@ public partial class GenerateMarketArticlesHandler(
 
     // ---------- output handling ----------
 
-    // The model is asked for a "TITRE:" marker line; anything else falls back to the first
-    // line so a missing marker degrades the title, never the run.
+    // An HTML article leads with its <h1>: that text is the title, and the element is taken
+    // out of the body so the headline is not rendered twice.
+    //
+    // Below that, the model is asked for a "TITRE:" marker line; decoration, the English
+    // "TITLE:" spelling and a missing colon are all tolerated (T5.4 spike). A marker alone
+    // on its line means the title is the next non-empty line. Anything else falls back to
+    // the first line so a missing marker degrades the title, never the run.
     internal static (string Title, string Body) SplitTitleAndBody(string text)
     {
         var trimmed = text.Trim();
+
+        var heading = HtmlTitle().Match(trimmed);
+        if (heading.Success)
+        {
+            var title = StripTags(heading.Groups[1].Value).Trim();
+            if (title.Length > 0)
+            {
+                var body = HtmlTitle().Replace(trimmed, string.Empty).Trim();
+                return (title.Length <= 200 ? title : title[..200], body.Length > 0 ? body : trimmed);
+            }
+        }
+
         var newline = trimmed.IndexOf('\n');
         var firstLine = newline < 0 ? trimmed : trimmed[..newline].Trim();
         var rest = newline < 0 ? string.Empty : trimmed[(newline + 1)..].Trim();
 
-        const string marker = "TITRE:";
-        if (firstLine.StartsWith(marker, StringComparison.OrdinalIgnoreCase))
+        var match = TitleMarker().Match(firstLine);
+        if (match.Success)
         {
-            var title = firstLine[marker.Length..].Trim();
-            if (title.Length > 0)
-                return (title, rest.Length > 0 ? rest : trimmed);
+            var inline = match.Groups[1].Value.Trim();
+            if (inline.Length > 0)
+                return (inline, rest.Length > 0 ? rest : trimmed);
+
+            // Marker alone on its line: the title is the next non-empty line.
+            var lines = rest.Split('\n');
+            var titleIndex = Array.FindIndex(lines, l => l.Trim().Length > 0);
+            if (titleIndex >= 0)
+            {
+                var title = lines[titleIndex].Trim();
+                var body = string.Join('\n', lines[(titleIndex + 1)..]).Trim();
+                return (title, body.Length > 0 ? body : trimmed);
+            }
         }
 
         var fallback = firstLine.Length <= 200 ? firstLine : firstLine[..200];
@@ -344,14 +451,15 @@ public partial class GenerateMarketArticlesHandler(
     /// <summary>
     /// Counted numeric tokens in the body that appear nowhere in the supplied context — the
     /// anti-hallucination review aid (spec §6). A review aid, not a guarantee: unit suffixes
-    /// and French decimal commas are normalised before comparison.
+    /// and French decimal commas are normalised before comparison. Tags are stripped first, so
+    /// a figure inside markup is never read as a claim.
     /// </summary>
     internal static int CountUntraceableNumbers(string body, string context)
     {
         var haystack = context.Replace(",", ".");
         var untraceable = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (Match match in NumberPattern().Matches(body))
+        foreach (Match match in NumberPattern().Matches(StripTags(body)))
         {
             var token = match.Value;
             var normalised = token.Replace(",", ".");
@@ -369,4 +477,145 @@ public partial class GenerateMarketArticlesHandler(
     // Invariant decimal rendering: the same digits reach the model in every locale.
     private static string Fmt(decimal value)
         => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// Queues one rewrite (admin "Regenerate" button) and answers immediately. The pass itself —
+/// a full LLM call — runs in <see cref="MarketArticleRegenerator"/>; the request would otherwise
+/// hang for as long as the model takes. Drafts only: a published article is content, not a work
+/// in progress.
+/// </summary>
+public class RegenerateArticleCommandHandler(
+    IMarketArticleRepository articles,
+    IMarketArticleRegenerator regenerator)
+    : ICommandHandler<RegenerateArticleCommand, MarketArticle?>
+{
+    // A marker older than this is a crashed process, not a running job. Without the escape a
+    // restart would leave the row marked and the console unable to rewrite it, ever.
+    private const int StaleMinutes = 15;
+
+    public async Task<MarketArticle?> HandleAsync(RegenerateArticleCommand command, CancellationToken ct)
+    {
+        var article = await articles.GetByIdAsync(command.Id, ct)
+            ?? throw new NotFoundException($"Article {command.Id} not found.");
+        if (article.Status != "draft")
+            throw new BadRequestException(
+                $"Article {command.Id} is '{article.Status}'; only drafts can be regenerated.");
+        if (article.RegeneratingAt is { } started && started > DateTime.UtcNow.AddMinutes(-StaleMinutes))
+            throw new BadRequestException($"Article {command.Id} is already being regenerated.");
+
+        var startedAt = DateTime.UtcNow;
+        await articles.SetRegeneratingAsync(command.Id, startedAt, ct);
+        regenerator.Start(article with { RegeneratingAt = startedAt });
+
+        return article with { RegeneratingAt = startedAt };
+    }
+
+    // Topic keys are written by the daily pass as "{symbol}:{quote_date:yyyy-MM-dd}".
+    internal static (string Symbol, DateOnly Date) SplitTopicKey(string topicKey)
+    {
+        var parts = topicKey.Split(':', 2);
+        if (parts.Length != 2 ||
+            !DateOnly.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date))
+        {
+            throw new BadRequestException($"'{topicKey}' is not a SYMBOL:DATE topic key.");
+        }
+
+        return (parts[0], date);
+    }
+}
+
+/// <summary>
+/// Runs the rewrite off the request. Every dependency is a singleton, so the task holds them
+/// directly — no scope to open, and nothing is kept in memory that the row does not also record:
+/// <c>regenerating_at</c> is the durable evidence that a pass is in flight.
+/// </summary>
+public sealed class MarketArticleRegenerator(
+    IMarketInstrumentRepository instruments,
+    IMarketQuoteRepository quotes,
+    IMarketArticleRepository articles,
+    IArticleQuery news,
+    IMarketArticleWriter writer,
+    IPublishEndpoint publisher,
+    ILogger<MarketArticleRegenerator> logger) : IMarketArticleRegenerator
+{
+    /// <summary>Fire-and-forget. Never throws: a failed rewrite is logged and the row unmarked.</summary>
+    public void Start(MarketArticle article) => _ = Task.Run(() => RunAsync(article));
+
+    private async Task RunAsync(MarketArticle article)
+    {
+        var ct = CancellationToken.None;
+
+        try
+        {
+            var (symbol, date) = RegenerateArticleCommandHandler.SplitTopicKey(article.TopicKey);
+
+            var instrument = (await instruments.GetAllAsync(ct))
+                .FirstOrDefault(i => string.Equals(i.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
+            if (instrument is null)
+            {
+                logger.LogWarning(
+                    "Market article regeneration skipped: no instrument matches '{Symbol}'", symbol);
+                return;
+            }
+
+            var history = (await quotes.GetByInstrumentAsync(instrument.Id, ct))
+                .OrderBy(q => q.QuoteDate).ToList();
+
+            // 0 disables the movement gate: the article exists, so it qualified when it was
+            // written. What is re-read is the context, not the decision to write about it.
+            var candidate = GenerateMarketArticlesHandler.BuildCandidate(instrument, history, date, 0m);
+            if (candidate is null)
+            {
+                logger.LogWarning(
+                    "Market article regeneration skipped: no quote pair for {Symbol} around {Date}",
+                    symbol, date);
+                return;
+            }
+
+            var headlines = await GenerateMarketArticlesHandler.SafeHeadlinesAsync(news, instrument, logger, ct);
+            var context = GenerateMarketArticlesHandler.BuildContext(candidate, date, headlines);
+
+            var text = await writer.WriteAsync(
+                GenerateMarketArticlesHandler.BuildPrompt(article.Language, candidate, date, context), ct);
+            var (title, body) = GenerateMarketArticlesHandler.SplitTitleAndBody(text);
+
+            // Provenance is rewritten with the content: the sources and the market window that
+            // produced THIS text, not the ones that produced the text being replaced.
+            await articles.SetRegeneratedAsync(
+                article.Id, title, body, writer.Model,
+                JsonSerializer.Serialize(new[]
+                {
+                    new { symbol = instrument.Symbol, name = instrument.Name }
+                }),
+                JsonSerializer.Serialize(headlines.Select(r => new { title = r.Title, url = r.Url })),
+                ct);
+
+            await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Regenerated, ct);
+
+            logger.LogInformation(
+                "Market article regenerated: {TopicKey} [{Language}] ({Untraceable} untraceable figure(s))",
+                article.TopicKey, article.Language,
+                GenerateMarketArticlesHandler.CountUntraceableNumbers(body, context));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Market article regeneration failed: {TopicKey} [{Language}]",
+                article.TopicKey, article.Language);
+        }
+        finally
+        {
+            // Always clear the marker. A row left marked is a row the console can never rewrite.
+            try
+            {
+                await articles.SetRegeneratingAsync(article.Id, null, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Market article regeneration could not clear its marker: {Id}",
+                    article.Id);
+            }
+        }
+    }
 }

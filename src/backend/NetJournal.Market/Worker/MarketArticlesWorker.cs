@@ -11,15 +11,31 @@ namespace NetJournal.Market.Worker;
 public class MarketArticlesWorker(
     IDispatcher dispatcher,
     IHostApplicationLifetime lifetime,
+    IConfiguration config,
     ILogger<MarketArticlesWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        logger.LogInformation("Market articles worker started");
+        // Optional backfill/spike hook: Market:Articles:TargetDate pins the pass to a
+        // specific quote date instead of the latest one in the history (unset/empty = latest).
+        var targetDateRaw = config["Market:Articles:TargetDate"];
+        DateOnly? targetDate = null;
+        if (!string.IsNullOrWhiteSpace(targetDateRaw))
+        {
+            if (DateOnly.TryParse(targetDateRaw, out var parsed))
+                targetDate = parsed;
+            else
+                logger.LogWarning(
+                    "Market:Articles:TargetDate '{Raw}' is not a valid date — falling back to the latest quote date",
+                    targetDateRaw);
+        }
+
+        logger.LogInformation("Market articles worker started (target date: {Date})",
+            targetDate?.ToString("yyyy-MM-dd") ?? "latest");
 
         try
         {
-            var result = await dispatcher.SendAsync(new GenerateMarketArticlesCommand(), ct);
+            var result = await dispatcher.SendAsync(new GenerateMarketArticlesCommand(targetDate), ct);
             logger.LogInformation(
                 "Market articles complete: {Candidates} candidates, {Written} drafted, {Unverified} unverified",
                 result.Candidates, result.ArticlesWritten, result.UnverifiedFigures);

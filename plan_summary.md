@@ -2,6 +2,8 @@
 
 This document links the full project plan into manageable sprint‑based files. Use the table of contents below to navigate to the detailed plans for each sprint.
 
+**📊 Current Progress:** See [PROGRESS.md](./PROGRESS.md) for latest test results, resolved issues, and runtime state (last updated: 2026-12-17).
+
 | Sprint | File | Goal |
 |---|---|---|
 | 0 | [plan_sprint0.md](./plan_sprint0.md) | Set up infrastructure, shared architecture, DB schema, and messaging topology. |
