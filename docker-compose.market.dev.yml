@@ -126,7 +126,11 @@ services:
       rabbitmq:
         condition: service_healthy
 
-  # On-demand only: `docker compose -f docker-compose.market.dev.yml run --rm market-articles`.
+  # Two ways to run, one image:
+  #   one pass   — `docker compose -f docker-compose.market.dev.yml run --rm market-articles`
+  #   scheduled  — `docker compose -f docker-compose.market.dev.yml --profile articles up -d`
+  #                with MARKET_ARTICLES_INTERVAL_MINUTES set; each pass is idempotent, so a
+  #                quote that lands after a pass is written by the next one.
   # Needs LM Studio on the host (same reach as docker-compose.e2e.full.yml).
   market-articles:
     image: ghcr.io/bbedis/netjournal-market:latest
@@ -143,6 +147,9 @@ services:
       - Market__Articles__Languages=${MARKET_ARTICLES_LANGUAGES:-fr,en}
       # Backfill/spike hook: pin the pass to a quote date (empty = latest in history).
       - Market__Articles__TargetDate=${MARKET_ARTICLES_TARGET_DATE:-}
+      # 0/unset = one pass then exit. A positive value repeats on that interval so a late
+      # quote is still covered by the next pass (mirrors MARKET_COLLECT_INTERVAL_MINUTES).
+      - Market__Articles__PollingIntervalMinutes=${MARKET_ARTICLES_INTERVAL_MINUTES:-0}
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
