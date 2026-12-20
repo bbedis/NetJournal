@@ -284,7 +284,62 @@ public class GenerateMarketArticlesHandlerTests
         JsonSerializer.Deserialize<JsonElement[]>(inserted.Instruments).Should().NotBeEmpty();
     }
 
+    // Guards the wiring, not just the helper: the lookup above only passes because "Gold" is one
+    // word, so it cannot tell the token from the legal name. This stubs the TOKEN for a two-word
+    // name — a handler still searching "Apple Inc." gets nothing back and the prompt loses it.
+    [Fact]
+    public async Task MultiWordName_LooksUpTheDistinctiveToken_NotTheLegalName()
+    {
+        var instrument = Instrument("AAPL"); // name "Apple Inc."
+        var instruments = Substitute.For<IMarketInstrumentRepository>();
+        instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
+
+        var quoteRepo = Substitute.For<IMarketQuoteRepository>();
+        quoteRepo.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
+            .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)]);
+
+        var news = Substitute.For<IArticleQuery>();
+        news.SearchByTitleAsync("Apple", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(
+            [Article.New("Apple hit an all-time high", "corps", "https://n.test/1", "Reuters", "rss")]);
+
+        var articleRepo = Substitute.For<IMarketArticleRepository>();
+        articleRepo.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
+
+        string? prompt = null;
+        var writer = Substitute.For<IMarketArticleWriter>();
+        writer.Model.Returns("m");
+        writer.WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                prompt = (string)call[0];
+                return Task.FromResult("TITRE: t\nb");
+            });
+
+        var handler = new GenerateMarketArticlesHandler(
+            instruments, quoteRepo, articleRepo, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
+            NullLogger<GenerateMarketArticlesHandler>.Instance);
+
+        await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
+
+        prompt!.Should().Contain("Apple hit an all-time high");
+    }
+
     // ---------- pure helpers ----------
+
+    // The lookup term is the distinctive word, never the legal name: headlines say "Apple", not
+    // "Apple Inc.". Measured on the live corpus the old term matched zero rows for every equity
+    // in the curated list. These are the names that list actually carries.
+    [Theory]
+    [InlineData("Apple Inc.", "Apple")]
+    [InlineData("Microsoft Corp.", "Microsoft")]
+    [InlineData("NVIDIA Corp.", "NVIDIA")]
+    [InlineData("ASML Holding", "ASML")]
+    [InlineData("Brent Crude", "Brent")]
+    [InlineData("TotalEnergies", "TotalEnergies")]
+    [InlineData("  DAX  ", "DAX")]
+    public void HeadlineToken_IsTheDistinctiveWordNotTheLegalName(string name, string expected)
+        => GenerateMarketArticlesHandler.HeadlineToken(name).Should().Be(expected);
 
     [Theory]
     [InlineData("TITRE: Mon titre\nCorps", "Mon titre", "Corps")]

@@ -232,7 +232,7 @@ public partial class GenerateMarketArticlesHandler(
     {
         try
         {
-            var byName = (await news.SearchByTitleAsync(instrument.Name, NewsLimit, ct)).ToList();
+            var byName = (await news.SearchByTitleAsync(HeadlineToken(instrument.Name), NewsLimit, ct)).ToList();
             if (byName.Count == 0 && !string.Equals(instrument.Name, instrument.Symbol, StringComparison.OrdinalIgnoreCase))
                 byName = (await news.SearchByTitleAsync(instrument.Symbol, NewsLimit, ct)).ToList();
 
@@ -244,6 +244,19 @@ public partial class GenerateMarketArticlesHandler(
             logger.LogWarning(ex, "Market articles: headline lookup failed for {Symbol}", instrument.Symbol);
             return [];
         }
+    }
+
+    /// <summary>
+    /// The distinctive word of an instrument name: "Apple Inc." → "Apple". Headlines carry the
+    /// trading name and never the legal suffix, so the full name matched no row at all. The token
+    /// is a prefix of the name, so it can only find a superset of what the name ever could —
+    /// which is why the full-name lookup it replaces is gone rather than kept as a fallback.
+    /// </summary>
+    internal static string HeadlineToken(string name)
+    {
+        var trimmed = name.Trim();
+        var space = trimmed.IndexOf(' ');
+        return space < 0 ? trimmed : trimmed[..space];
     }
 
     // ---------- context + prompt ----------

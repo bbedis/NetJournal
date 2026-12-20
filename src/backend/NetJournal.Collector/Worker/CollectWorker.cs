@@ -5,9 +5,15 @@ using NetJournal.Shared;
 
 namespace NetJournal.Collector.Worker;
 
+// Neither ICommandHandler<,> nor IPublishEndpoint is injected directly: the handlers are
+// registered SCOPED (AddCQRS) and MassTransit registers IPublishEndpoint scoped too, while this
+// is a singleton hosted service. Both are captive dependencies that only DI scope validation
+// catches — and validation is ON in Development, so the worker was unbuildable there. That is
+// why the dev feed list never ran. IDispatcher is a singleton that opens its own scope per send
+// (the shape MarketCollectWorker uses); the probe publisher is resolved from a scope per tick.
 public class CollectWorker(
-    ICommandHandler<CollectArticlesCommand, CollectResult> handler,
-    IPublishEndpoint publish,
+    IDispatcher dispatcher,
+    IServiceScopeFactory scopes,
     IBusReadyGate busReady,
     IConfiguration config,
     ILogger<CollectWorker> logger)
@@ -36,7 +42,7 @@ public class CollectWorker(
         {
             try
             {
-                var result = await handler.HandleAsync(new CollectArticlesCommand(maxArticles, maxParallel), ct);
+                var result = await dispatcher.SendAsync(new CollectArticlesCommand(maxArticles, maxParallel), ct);
                 logger.LogInformation(
                     "Collection complete: {Retrieved} retrieved, {New} new articles",
                     result.Retrieved, result.New);
@@ -73,7 +79,9 @@ public class CollectWorker(
         {
             try
             {
-                await publish.Publish(new BusReadyProbe(), ct);
+                using var scope = scopes.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<IPublishEndpoint>()
+                    .Publish(new BusReadyProbe(), ct);
             }
             catch (Exception ex)
             {

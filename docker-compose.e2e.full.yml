@@ -5,6 +5,12 @@
 #   Collector ──▶ RabbitMQ ──▶ Annotator (real LLM) ──▶ Postgres ──▶
 #   RabbitMQ ──▶ Search (IndexerConsumer) ──▶ OpenSearch ──▶ Search HTTP API ──▶ Frontend (UI)
 #
+#   Market ──▶ same Postgres (market_* tables) ──▶ RabbitMQ
+#
+# Market is part of this product, not a separate stack: it shares this Postgres, this broker
+# and this network, so one `up` runs the whole thing. (It used to live in its own compose
+# project, which is why the two used to clobber each other's postgres — 2026-12-18.)
+#
 # App services reference the PROD ghcr images (as in k8s) so the e2e exercises the
 # exact artefact that ships. `pull_policy: if_not_present` uses a cached/pushed image
 # when available and falls back to a local `build:` (same Dockerfiles as prod) so the
@@ -35,7 +41,19 @@ services:
       POSTGRES_PASSWORD: netjournal
       POSTGRES_DB: netjournal
     volumes:
+      # Applied in alphabetical order: init-db.sql (schema, incl. the 7 market_* tables) then
+      # seed-market.sql (the verified providers + the curated instrument list).
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+      - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
+      # Named, so collected quotes and generated articles survive `down`/`up`. Market
+      # collection accumulates day over day — an ephemeral DB would re-seed to zero on every
+      # run and the articles pass would have no movers to write about.
+      #
+      # The name must NOT be one an already-initialised volume already owns: postgres runs
+      # /docker-entrypoint-initdb.d ONLY on an empty data dir, so mounting a stale volume
+      # silently skips init-db.sql AND seed-market.sql and you get a DB with neither.
+      # `netjournal_market_pgdata` (2026-12-16) is exactly such a stale volume — hence e2e_.
+      - e2e_pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
       interval: 2s
@@ -210,6 +228,96 @@ services:
     networks:
       - e2e
 
+  # ── Market: part of the product, sharing this Postgres, broker and network ──
+  # Three runmodes of one image. Keys are passed through by env var NAME — the same names
+  # market_provider.auth_header stores; an empty one means that provider cannot fetch and says
+  # so in the run row. Nothing here is secret: no key is written to this file or the database.
+  market-api:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    build:
+      context: .
+      dockerfile: docker/Market.Dockerfile
+    pull_policy: if_not_present
+    ports:
+      - "5001:8080" # what the market-admin console points at
+    # The regenerate endpoint runs an LLM pass inside the API process, so this container needs
+    # the host's LM Studio too — without it every regenerate dies "Connection refused" in ~4s.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development # API key guard is off in Development
+      - MARKET__RUNMODE=api
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Market__MaxParallelFetches=1
+      # Both must hold or the origin list is silently empty and the browser blocks every call:
+      # no Market: prefix, and one key per origin (asserted by CorsConfigurationTests).
+      - Cors__AllowedOrigins__0=http://localhost:4200
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - e2e
+
+  market-collect:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=collect
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      # A positive value keeps the worker alive on an interval. It must stay positive: this
+      # stack is normally run with --abort-on-container-exit, and a one-pass worker that exits 0
+      # would tear the whole product simulation down as soon as collection finished.
+      - Market__PollingIntervalMinutes=${MARKET_COLLECT_INTERVAL_MINUTES:-20}
+      - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
+      - EODHD_API_KEY=${EODHD_API_KEY:-}
+      - TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}
+      - ALPHAVANTAGE_API_KEY=${ALPHAVANTAGE_API_KEY:-}
+      - TIINGO_API_KEY=${TIINGO_API_KEY:-}
+      - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
+      - FMP_API_KEY=${FMP_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - e2e
+
+  # Same positive-interval rule as market-collect: one pass then exit would abort the run.
+  market-articles:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=articles
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
+      - Market__Articles__Languages=${MARKET_ARTICLES_LANGUAGES:-fr,en}
+      # Backfill/spike hook: pin the pass to a quote date (empty = latest in history).
+      - Market__Articles__TargetDate=${MARKET_ARTICLES_TARGET_DATE:-}
+      - Market__Articles__PollingIntervalMinutes=${MARKET_ARTICLES_INTERVAL_MINUTES:-20}
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - e2e
+
   # ── Playwright runner: LLM preflight + full UI pipeline. Test-only, no prod image. ──
   e2e-tests:
     build:
@@ -237,3 +345,6 @@ services:
 networks:
   e2e:
     driver: bridge
+
+volumes:
+  e2e_pgdata:

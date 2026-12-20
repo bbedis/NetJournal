@@ -530,8 +530,14 @@ Test→Build→Deploy pipeline with secret-key gate and `sed` tag pinning.
   the gate would block deploys); add `sed -i "s|netjournal-market:latest|netjournal-market:${TAG}|"`
   (+ `netjournal-market-admin`) to the tag-pinning block; `rollout status
   deployment/market` after apply.
-- **E2E-Full**: unchanged (news pipeline).
+- **E2E-Full**: unchanged (news pipeline). *As of 2026-12-20 this is no longer accurate: Market
+  is part of the product, so `docker-compose.e2e.full.yml` also runs `market-api`,
+  `market-collect` and `market-articles` on the same Postgres, broker and network (plan T8.9).*
 - **New E2E-Market job** (user decision 2026-12-15: "docker database + api + admin"):
+  *(**Design intent, not built.** As of 2026-12-20: `docker-compose.market.e2e.yml` has no
+  `market-admin` service and asserts no UI; no pipeline job exists — `azure-pipelines.yml`
+  contains no `market` reference. The file that does exist is the curl gate driven by
+  `scripts/run-e2e-market.sh`, which passes 12/12 assertions locally.)*
   `docker-compose.market.e2e.yml` spins Postgres + `market` (api mode) + `market-admin`
   (nginx); **no LLM dependency** (no LlmPreflight gate) and **no live provider calls**
   (provider keys are not available in CI). The job asserts: schema applied (market_*
