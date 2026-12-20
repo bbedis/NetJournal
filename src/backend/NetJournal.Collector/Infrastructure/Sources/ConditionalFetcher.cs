@@ -51,7 +51,11 @@ public sealed class ConditionalFetcher(
     SourceConfig config,
     ILogger<ConditionalFetcher> logger,
     ResiliencePipeline? pipeline = null,
-    TimeSpan? maxRetryAfter = null)
+    TimeSpan? maxRetryAfter = null,
+    // config.Url doubles as the source_cache key, so it must stay free of credentials. A keyed
+    // provider appends its secret here instead: the request goes here, the cache key does not.
+    // Defaults to config.Url, which is every existing caller's behavior.
+    string? requestUrl = null)
 {
     // Shared by the 3 readers: a single oversize body used to guard only the RSS reader; now
     // every reader's body flows through this one guard. Exceeding it is a non-retryable
@@ -90,7 +94,7 @@ public sealed class ConditionalFetcher(
         // retried. A fresh request per attempt — an HttpRequestMessage may only be sent once.
         return await _pipeline.ExecuteAsync(async t =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, config.Url);
+            var request = new HttpRequestMessage(HttpMethod.Get, requestUrl ?? config.Url);
             // RFC 7232: send both validators when we have both, ETag only when only ETag is known.
             // A corrupt stored ETag is skipped rather than crash the fetch.
             if (entry?.ETag is { } etag && EntityTagHeaderValue.TryParse(etag, out var tag))

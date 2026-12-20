@@ -71,9 +71,11 @@ unique, pas de CronJob", comment in that file). No K8s CronJob exists today. Dev
 No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(4 GHCR images)→Deploy(secret
 gate + sed tag pin + kubectl apply).
 
-**NetJournal.Market (added 2026-12-16)** is a fifth .NET project that has **no k8s manifest,
-no pipeline job and no admin app yet** — it is implemented and locally verified only. It is
-one image with three run modes selected by `Market:RunMode`:
+**NetJournal.Market (added 2026-12-16)** is a fifth .NET project. It has **no k8s manifest and
+no pipeline job** — `azure-pipelines.yml` contains no `market` reference, so nothing in CI builds
+or deploys it. It **does** have an admin app as of 2026-12-17
+(`src/frontend/netjournal-market-admin`, Angular 21). It is one image with three run modes
+selected by `Market:RunMode`:
 
 ```
 free market-data providers (8 verified, §1.3 of the market design spec)
@@ -84,12 +86,20 @@ PostgreSQL  market_provider / market_instrument / market_instrument_source /
       │
       ├── MarketApiService  — run mode `api` (Web SDK, :5001 in dev)
       │        ▲ HTTP CRUD + runs + articles review
-      │        └── market-admin (Angular) — DOES NOT EXIST YET
+      │        └── market-admin (Angular 21) — src/frontend/netjournal-market-admin
       │
       └── MarketArticlesWorker — run mode `articles`: picks instruments that moved,
            builds a context from market_quote + NetJournal article headlines, asks the
            local LLM for a FR and an EN draft, stores them as `draft` for human review
 ```
+
+**Market is part of the NetJournal product, not a separate stack (2026-12-20).** It shares the
+main Postgres, broker and network. `docker-compose.dev.yml` and `docker-compose.e2e.full.yml`
+each run all three run modes; the standalone `docker-compose.market.dev.yml` was deleted after
+its services were merged (env entries diffed one-for-one, nothing dropped). The only market
+compose file left is `docker-compose.market.e2e.yml` — the deterministic no-LLM/no-provider gate
+driven by `scripts/run-e2e-market.sh`, kept separate on purpose because folding it into the full
+simulation would drag live provider calls and an LLM into a gate that must pass on every run.
 
 ---
 
@@ -227,12 +237,29 @@ counted quotes and made a 100%-failed run look like a free day.
   skipped (not delayed in-cycle) until that time. No fixed cap on Retry-After.
 - Readers by `SourceConfig.Type`: `rss` (CodeHollow.FeedReader), `api` (generic JSON:
   `articles|data|root`, `url|link`, `published_at|publishedDate`), `scraper`
-  (HtmlAgilityPack anchors). All share `ConditionalFetcher` (5 MiB guard, honest UA,
-  Polly: 5 retries exponential 2 s, 30 s timeout, per-source rate limit).
+  (HtmlAgilityPack anchors), `news` (added 2026-12-20, see below). All share
+  `ConditionalFetcher` (5 MiB guard, honest UA, Polly: 5 retries exponential 2 s, 30 s timeout,
+  per-source rate limit).
+- **`news` readers (added 2026-12-20).** `NewsReaderBuilder` dispatches on `SourceConfig.Provider`
+  to one of four verified providers — marketaux, finnhub, guardian, newsdata — and `NewsReader`
+  holds a single JSON parse whose differences live in a `NewsShape` record (dotted paths to the
+  article array, title, url, body candidates, source, date). Every field name was read off a LIVE
+  response, not a docs page. Two researched providers are deliberately absent: **alphavantage**
+  (`NEWS_SENTIMENT` answers "this is a premium endpoint" on a free key — nothing to parse) and
+  **gdelt** (rate-limits this network before returning any article, so its field names could not
+  be observed rather than being guessed). An unlisted provider throws.
+  Two facts worth carrying: Guardian is the **only** one of the six that returns real article text
+  on a free tier (`fields.body`, 3–4k chars — the others give a snippet), and NewsData's free
+  `content` field is the literal string `ONLY AVAILABLE IN PAID PLANS`, which is therefore
+  excluded from the body candidates so it can never be stored as an article body.
+  **Credentials:** the config row stores the env-var NAME; `IConfiguration` resolves the value.
+  The key is appended to the *request* URL only, never to `SourceConfig.Url` — that value is the
+  `source_cache` Postgres key and is printed in every log line, so a key in it would persist the
+  secret to the database. `ConditionalFetcher` takes an optional `requestUrl` for exactly this.
 - Sources: **48 RSS feeds** in `appsettings.Development.json` (dev), all `type=rss`. The prod
   mirror `k8s/01-configmap.yaml` carries only **40** of them — the two lists have drifted
-  (gap 1). No `api`/`scraper` source is configured anywhere — those code paths run zero
-  instances today.
+  (gap 1). **No `news`/`api`/`scraper` source is configured anywhere yet** — the `news` readers
+  are registered in DI but nothing invokes them, so those code paths run zero instances today.
 
 ### 4.2 Annotator (Worker SDK, no HTTP)
 
@@ -287,8 +314,11 @@ counted quotes and made a 100%-failed run look like a free day.
   `MarketCollectWorker`; `articles` → host with `MarketArticlesWorker`; `api` →
   `WebApplication`. Both workers call `IHostApplicationLifetime.StopApplication()` in a
   `finally` so the CronJob pod completes; a pass exception sets `Environment.ExitCode = 1`.
-  `Market:PollingIntervalMinutes` is read by the collect worker only — the articles worker
-  always runs a single pass and exits.
+  `Market:PollingIntervalMinutes` is read by the collect worker and
+  `Market:Articles:PollingIntervalMinutes` by the articles worker; both default to 0 = one pass
+  then exit (the CronJob contract), and a positive value makes either one repeat on that
+  interval. A compose stack that runs with `--abort-on-container-exit` must keep both positive,
+  or the worker finishing tears the whole stack down.
 - **collect** (`CollectMarketHandler`): resolves the `market_instrument_source` chain for
   every enabled instrument (falling back to the instrument's own `provider_id` when no chain
   rows exist), then `Parallel.ForEachAsync` walks each chain — skipping disabled and
@@ -347,11 +377,14 @@ continuous across §5 and §5.1.
 14. **Cycle total unbounded**: `MaxArticlesPerCycle` is per-source; cross-source total =
     sources × cap (semantic change from the sequential era, documented in code).
 
-### 5.1 Market gaps (open as of 2026-12-16)
+### 5.1 Market gaps (open as of 2026-12-16; item 15 partly closed 2026-12-20)
 
-15. **No k8s manifest, no pipeline job, no admin app.** `NetJournal.Market` exists only in
-    `NetJournal.sln`, the two docker-compose stacks and `docker/init-db.sql`. `k8s/` and
-    `azure-pipelines.yml` do not mention it.
+15. **No k8s manifest, no pipeline job** — still open. `NetJournal.Market` exists in
+    `NetJournal.sln`, the compose stacks and `docker/init-db.sql`. `k8s/` and
+    `azure-pipelines.yml` do not mention it. *(The third half of this gap — "no admin app" — is
+    closed: `src/frontend/netjournal-market-admin` has existed since 2026-12-17. The compose
+    fusion of 2026-12-20 moved its three services into the main NetJournal stacks; it did not
+    touch k8s or the pipeline.)*
 16. **EODHD index symbols unverified.** 8 of the 27 instruments have a chain whose first
     source has not been confirmed by a live call: `IXIC / DJI / FCHI / GDAXI / FTSE / N225 /
     HSI .INDX` plus `TTE.PA`, `SAP.XETRA`, `HSBA.LSE`, `RR.LSE`. Tracked as **T8.5 (Bloquant)**

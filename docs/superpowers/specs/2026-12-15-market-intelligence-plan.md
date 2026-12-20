@@ -284,6 +284,10 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       `articles`, à la demande, LM Studio via `host.docker.internal`).
       Volume `market_pgdata` **distinct** de `pgdata` : les deux fichiers partagent le même
       projet compose, un volume de même nom serait partagé.
+
+      *(**Remplacé 2026-12-20 par T8.9** : ce fichier a été supprimé et ces services fusionnés
+      dans les stacks NetJournal. La raison donnée ici — deux projets compose qui se marchent
+      sur le postgres — a disparu par la fusion : il n'y a plus qu'un seul projet.)*
 - [x] 🟢 **T8.0b** `MarketCollectWorker` / `MarketArticlesWorker` : appel de
       `IHostApplicationLifetime.StopApplication()` manquant — le worker loggeait puis
       laissait l'hôte vivant, donc un pod CronJob `collect` ne se terminait jamais et
@@ -454,6 +458,111 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       stdin pipé : 6 clés lues dans l'ordre, vides suivis correctement.
       **La stack dev complète n'a pas été démarrée** — seule l'image search a été construite,
       donc le câblage collector/annotator est validé en configuration, pas observé à l'exécution.
+
+- [x] 🟢 **T8.9** **Market fusionné dans les stacks NetJournal** (utilisateur 2026-12-20 :
+      « market is not independent from net journal it is a part of it »).
+
+      `docker-compose.market.dev.yml` **supprimé**. Ses trois services (`market-api`,
+      `market-collect`, `market-articles`) sont repris tels quels dans `docker-compose.dev.yml`
+      et dans `docker-compose.e2e.full.yml` ; les deux fichiers valident (`docker compose
+      config`, 11 services chacun) et partagent désormais le postgres, le broker et le réseau
+      du produit.
+
+      **Rien n'a été perdu — vérifié, pas regardé** : extraction de chaque entrée d'environnement
+      par service dans les deux fichiers puis diff → **31 entrées de chaque côté**, identiques
+      sauf deux changements volontaires :
+      1. `Market__Articles__PollingIntervalMinutes` : défaut `0` → `20`.
+      2. un fragment de commentaire `(decision #10)` retiré.
+
+      **Deux pièges rencontrés en les écrivant :**
+      1. **Nom de volume déjà pris.** Baptisé d'abord `market_pgdata`, ce qui résout
+         `netjournal_market_pgdata` — un volume **existant** (2026-12-16) contenant déjà un
+         postgres initialisé. postgres n'exécute `/docker-entrypoint-initdb.d` **que sur un
+         répertoire de données vide** : monter ce volume aurait silencieusement sauté `init-db.sql`
+         *et* `seed-market.sql`, pour une base sans schéma ni seed. Renommé `e2e_pgdata`
+         (nom vérifié libre), commentaire expliquant pourquoi dans le fichier.
+      2. **`--abort-on-container-exit`.** Les deux stacks tournent avec ce drapeau ; un worker
+         qui termine (défaut `0`) quitte en 0 et **abandonne toute la stack**. Les deux
+         intervalles sont donc à défaut `20`, positif.
+
+      Les mappages de ports hérités (5433 / 5673 / 15673) sont **supprimés volontairement** :
+      ils n'existaient que pour ne pas entrer en collision avec la stack principale — les
+      services market atteignent maintenant `postgres` et `rabbitmq` par leur nom interne.
+
+      **Conservation assumée de `docker-compose.market.e2e.yml`** : ce n'est pas une stack
+      d'exécution mais le gate déterministe (service `verify`, 12 assertions curl) piloté par
+      `scripts/run-e2e-market.sh`. Le plier dans `e2e.full` imposerait de monter collector,
+      annotator, OpenSearch et frontend pour douze assertions, et mettrait des appels providers
+      live plus une dépendance LLM dans un gate qui doit passer à chaque run.
+
+      **Non fait / non vérifié** : `k8s/` et `azure-pipelines.yml` ne mentionnent toujours pas
+      Market (lacune 15 ouverte) ; **aucune de ces deux stacks fusionnées n'a été démarrée** —
+      validation en configuration uniquement. Les cours market de 2026-12-18 vivent dans un
+      autre volume (`netjournal-market_market_pgdata`), toujours sur le disque mais non
+      référencé : un `down -v` + `up` repart de `seed-market.sql`, pas de cet historique.
+
+- [ ] 🟢 **T8.10** **Readers `news` dans le Collector** (utilisateur 2026-12-20 : collecte
+      d'articles pour la connaissance générale, pas seulement finance/ticker).
+
+      `NewsReaderBuilder` dispatche sur `SourceConfig.Provider` vers **4 providers vérifiés en
+      live** (marketaux, finnhub, guardian, newsdata) ; `NewsReader` porte un seul parse JSON
+      dont les différences vivent dans un record `NewsShape` (chemins pointillés). Chaque nom de
+      champ a été lu sur une **réponse live**, pas sur une page de doc.
+
+      **Deux providers recherchés sont absents volontairement** : `alphavantage` (`NEWS_SENTIMENT`
+      répond « this is a premium endpoint » sur une clé gratuite — rien à parser) et `gdelt`
+      (limite ce réseau avant de rendre un article — noms de champs non observables, donc non
+      devinés). Un provider non listé **lève**.
+
+      Deux faits à retenir : **Guardian est le seul des six** à rendre du vrai texte d'article sur
+      un palier gratuit (`fields.body`, 3–4k caractères ; les autres donnent un extrait), et le
+      champ `content` gratuit de NewsData est la chaîne littérale `ONLY AVAILABLE IN PAID PLANS`,
+      donc exclu des candidats corps pour ne jamais être stocké comme corps d'article.
+
+      **Identifiants** : la ligne de config porte le **NOM** de la variable d'environnement,
+      `IConfiguration` en résout la **valeur**. La clé est ajoutée à l'URL de **requête**
+      uniquement, jamais à `SourceConfig.Url` — cette valeur est la clé `source_cache` en Postgres
+      et est imprimée dans chaque ligne de log. `ConditionalFetcher` prend un `requestUrl`
+      optionnel précisément pour cela ; les trois readers existants sont inchangés.
+
+      **Testé** : `NewsReaderTests` 8 tests. Un premier run échouait en **62 s** — le test
+      construisait son reader sans `httpClientFactory`, donc le builder fabriquait un `HttpClient`
+      **réel** (`SourceHttp.Create`, timeout 30 s) et le test sortait vers le réseau, avec
+      relance par le pipeline par défaut. Corrigé en injectant le factory : **62 s → 79 ms**.
+      Suite backend complète relancée projet par projet : **310 tests, 0 échec**.
+
+      **Fait depuis (2026-12-20, session suivante)** : 7 entrées `Collector:Sources` de type
+      `news` ajoutées (marketaux ×2, finnhub, guardian ×2, newsdata ×2 — modes ticker *et*
+      tout-sujet). Chaque URL a été sondée en live **avant** d'être écrite en config.
+
+      Deux faits découverts en sondant, pas en supposant : **`section=` de Guardian ne prend
+      qu'une valeur** (`section=business,economy` répond 200 avec **0 résultat**, `section=business`
+      seul rend 20 — une liste à virgules est un vide silencieux, pas une erreur) ; et
+      **`category=business` de NewsData sans `language=en` rend des ordures non anglaises**.
+      `finnhub /company-news` est écarté : il exige `from`/`to` et le collector n'a **aucun
+      templating de date**, donc une fenêtre codée figerait dessus. `/news?category=general`
+      (sans date) sert à la place.
+
+      **Le vrai obstacle n'était pas les readers.** Une première collecte a rendu
+      `0 retrieved, 0 new` **sans aucun warning** : (1) `ASPNETCORE_ENVIRONMENT` ne fixe pas
+      l'environnement d'un hôte générique Worker — c'est **`DOTNET_ENVIRONMENT`** — donc
+      `appsettings.Development.json` (seul endroit où vivent `Collector:Sources`) n'était jamais lu
+      et la liste était **vide** ; (2) deux dépendances captives rendaient le worker
+      **introuvable en Development** (validation de scope activée) : `ICommandHandler<,>` puis
+      `MassTransit.IPublishEndpoint`, tous deux **scoped**. Corrigé par `IDispatcher` +
+      `IServiceScopeFactory`, la forme que `MarketCollectWorker` utilise déjà.
+
+      **Première collecte réelle : `433 retrieved, 424 new`** — table 35 → **459 articles**, dont
+      **89 `news`**. Les 7 URLs sont en `source_cache`, chacune **sans clé** (vérifié en base, pas
+      seulement en test). Guardian Business : 20 articles, **avg 10 018 caractères**.
+      `content like '%ONLY AVAILABLE IN PAID PLANS%'` → **0 ligne**. 32 sources RSS en 404
+      (`economic-research.bnpparibas.com`) isolées comme prévu — alimentations mortes préexistantes.
+
+      **Non fait** : la collecte n'a pas tourné **dans l'image Docker** (celle-ci a 3 jours et
+      précède `NewsReader` ; `pull_policy: if_not_present` la réutilisera telle quelle —
+      `docker compose build collector` est requis). `docker-compose.e2e.full.yml` ne fixe toujours
+      que `ASPNETCORE_ENVIRONMENT` — son gate reste vert grâce à l'injection `Collector__Sources__*`
+      par variables d'environnement, mais il collecterait rien si cette injection disparaissait.
 
 ## Phase 9 — Sync docs (SDD step 4)
 

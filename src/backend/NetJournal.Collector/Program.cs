@@ -55,6 +55,7 @@ try
     builder.Services.AddSingleton<ISourceReaderBuilder, RssReaderBuilder>();
     builder.Services.AddSingleton<ISourceReaderBuilder, ApiReaderBuilder>();
     builder.Services.AddSingleton<ISourceReaderBuilder, ScraperReaderBuilder>();
+    builder.Services.AddSingleton<ISourceReaderBuilder, NewsReaderBuilder>();
     builder.Services.AddSingleton<ISourceReaderFactory, SourceReaderFactory>();
     var sources = builder.Configuration.GetSection("Collector:Sources").Get<List<SourceConfig>>() ?? [];
     foreach (var source in sources)

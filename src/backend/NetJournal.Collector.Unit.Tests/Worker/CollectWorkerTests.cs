@@ -2,6 +2,7 @@ using FluentAssertions;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Messaging;
@@ -73,10 +74,12 @@ public class CollectWorkerTests
             })
             .Build();
 
-        var handler = Substitute.For<ICommandHandler<CollectArticlesCommand, CollectResult>>();
+        // IDispatcher, because that is what the worker now takes: the handlers are scoped and the
+        // worker is a singleton, so a direct handler injection is a captive dependency.
+        var dispatcher = Substitute.For<IDispatcher>();
         CollectArticlesCommand? captured = null;
         var firstCycle = new TaskCompletionSource();
-        handler.HandleAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
+        dispatcher.SendAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
             {
                 captured = ci.Arg<CollectArticlesCommand>();
@@ -88,7 +91,9 @@ public class CollectWorkerTests
         gate.IsReady.Returns(true);
 
         var cts = new CancellationTokenSource();
-        var worker = new CollectWorker(handler, Substitute.For<IPublishEndpoint>(), gate,
+        // The scope factory is never touched here: the gate reports ready, so WaitForBusReady
+        // returns before the first probe and IPublishEndpoint is never resolved.
+        var worker = new CollectWorker(dispatcher, Substitute.For<IServiceScopeFactory>(), gate,
             config, NullLogger<CollectWorker>.Instance);
 
         await worker.StartAsync(cts.Token);
