@@ -187,28 +187,42 @@ same problem. The three things separate cleanly:
     asserts `SELECT DISTINCT source_name FROM articles` (`:66-69`). The e2e gate must be **seeded**,
     not configured. This is the largest hidden cost of the redirect.
 
-### Published free-tier limits (third-party readings, 2026-12-22)
+### Published free-tier limits (read off each provider's own docs, 2026-12-22)
 
-Unchanged from the first version of this document, and unchanged in their weakness:
+**Corrected in place.** The first version of this section quoted aggregator readings of pricing pages
+and two of those figures were **wrong**: marketaux is 25 requests/day, not 100 — four times tighter —
+and guardian is 500/day, which settles a 100-vs-500 dispute the draft left open. The table below is
+read from each provider's own documentation instead.
 
-| Provider | Published free limit | Sources on that key | Reads like |
-|---|---|---|---|
-| marketaux | **100 requests/day**, 3 articles per request | 2 | a daily quota |
-| newsdata.io | **200 credits/day**, 30 credits per 15 min, 10 articles per credit | 2 | a daily quota |
-| guardian | **disputed** — 100/day (faun.dev) vs 500/day + 1 call/sec (devhunt, volksdroid) | 2 | unresolved |
-| finnhub | **60 calls/min** (30/sec) — no published daily cap | 1 | a per-minute cap |
+| provider | per min | per day | per month | articles/req | source |
+|---|---|---|---|---|---|
+| marketaux | — | **25** | — | **3** | marketaux.com/pricing |
+| finnhub | **60** | — | — | — | finnhub.io/pricing (+30 calls/sec, all plans) |
+| guardian | **1 call/sec** | **500** | — | — | open-platform.theguardian.com/access/ |
+| newsdata | 30 credits / 15 min | **200 credits** | — | 10 max | newsdata.io/documentation/api-rate-limit |
 
-Sources: marketaux.com/pricing (via apis.io, apiterms.com, greatapis.com readings dated 2026-10-28);
-newsdata.io/blog?p=6514 and /documentation/api-credit-limits and /blog/newsdata-rate-limit (the
-provider's own site); devhunt.org, volksdroid.app, faun.dev for guardian; cors.dev and grokipedia for
-finnhub.
+Neither marketaux nor guardian publishes a monthly figure.
 
-**Honesty note.** Aggregator readings of pricing pages, not measurements. Guardian's figure is
-contradictory and I could not settle it. Marketaux's "3 articles per request" contradicts our
-configured `limit=50` (`appsettings.Development.json:62-63`), untested against a free key. Newsdata's
-unit is *credits*, not requests, and I have not verified that one request costs one credit. **This
-table is precisely why the quota now lives in the database and is counted**: a hand-picked cadence
-sized against these numbers is a guess, whereas a counted allowance is a fact about our own traffic.
+Cadence rule: **≤ 25% of the real published daily cap, rounded up** (longer = safer).
+
+| provider | real cap | sources | cadence | calls/day | share |
+|---|---|---|---|---|---|
+| marketaux | 25/day | 2 | **480 min** | 6 | 24% |
+| guardian | 500/day | 2 | **30 min** | 96 | 19% |
+| newsdata | 200 credits/day | 2 | **60 min** | 48 | 24% |
+| finnhub | no daily cap (60/min) | 1 | **60 min** | 24 | n/a |
+
+The anchor is a **floor, not a ceiling**: a cadence longer than the global poll still throttles, so
+marketaux at 480 min is fetched every 8 h even though the global poll is 6 h.
+
+**Honesty note — what is still not verified.** These are documentation figures, not measurements.
+Newsdata's unit is *credits*, not requests, and **it is not verified that one request costs one
+credit** — which is why `docker/seed-collector.sql` seeds newsdata with `rate_per_day = NULL` rather
+than 200: a wrong allowance is worse than none, because the counter would close the gate early and
+look like a dead collector. Marketaux's "3 articles per request" also contradicted the previously
+configured `limit=50`; both source URLs are now `limit=3`. **This table is precisely why the quota
+now lives in the database and is counted**: a hand-picked cadence sized against these numbers is a
+guess, whereas a counted allowance is a fact about our own traffic.
 
 ---
 
@@ -397,21 +411,24 @@ No e2e assertion on the cadence itself: the e2e stack configures no news sources
 1. **An admin console for the collector registry.** Market has one on this branch. Building a second
    UI is out of scope for this design; the data is SQL-editable meanwhile. *Confirm before building
    one.*
-2. **Where the repository interfaces live.** Market keeps its own
-   (`NetJournal.Market/Domain/Abstractions` + `Infrastructure/Repositories`). The collector's
-   `ISourceCacheRepository` sits in `NetJournal.Shared` although only the Collector references it —
-   I do not know why, and I am not asserting a reason. Proposed: collector-local, mirroring Market.
-3. **The cadence values.** The first version proposed 360 min for all four providers; then the
-   requester asked for a per-provider spread; then quota accounting made hand-picked values
-   unnecessary. **No cadence number is decided in this document.** With `rate_per_day` counted, the
-   cadence is a freshness choice, not a quota calculation.
+2. ~~**Where the repository interfaces live.**~~ **Resolved by building it.** `MarketProvider`, its
+   two repository interfaces and their Postgres implementations now live in `NetJournal.Shared`,
+   beside `PostgresArticleRepository` and `SourceCacheRepository`, and Market references them from
+   there. The registry is shared, so a collector-local copy would have been a second truth.
+3. ~~**The cadence values.**~~ **Resolved by the plan, and seeded.** The rule is ≤ 25% of the real
+   published daily cap, rounded up: marketaux 480 min, guardian 30, newsdata 60, finnhub 60. Cadence
+   lives on the provider row and a source inherits it unless it sets its own; it is a freshness knob,
+   not the quota — `rate_per_day` is that, and `market_provider_usage` enforces it.
 4. ~~Whether to seed the 32 BNP feeds.~~ **Resolved by the requester, not by a decision**: BNP moved
    their RSS links and the feeds are empty until they are fixed (fact 11). **The sources stay in the
    registry.** The only follow-up is external — replace the URLs once BNP's new links are known, which
    is a data edit, not a code change, and is exactly what putting the registry in the database is for.
-5. **`rate_per_day` values to seed.** The published figures are third-party readings and guardian's
-   is disputed. Seeding a wrong allowance is worse than seeding none, since the counter would close
-   the gate early.
+5. ~~**`rate_per_day` values to seed.**~~ **Resolved by reading the providers' own docs.** The
+   figures are marketaux 25/day, guardian 500/day, finnhub 60/min with no daily cap. **newsdata is
+   seeded with `rate_per_day = NULL`**, not 200: its unit is credits and it is not verified that one
+   request costs one credit, and a wrong allowance is worse than none because the counter would close
+   the gate early and look like a dead collector. Its 60-minute cadence is the throttle until the
+   credit cost is measured.
 
 ---
 
