@@ -17,8 +17,9 @@ import { Client } from 'pg';
 // proves the fetch -> persist path runs per feed.
 //
 // source_name is SourceConfig.Name (see RssReaderBuilder.Build), so the asserted names MUST
-// match the collector service's Collector__Sources__1..8__Name in
-// docker-compose.e2e.full.yml exactly — keep them in sync when a feed is added/removed.
+// match the seeded `name` values in docker/seed-collector-e2e.sql exactly — keep them in sync
+// when a feed is added/removed. (They used to be Collector__Sources__1..8__Name in
+// docker-compose.e2e.full.yml; the list moved into the database, so the env vars are gone.)
 //
 // Env: PG_URL points at the collector's Postgres (set by docker-compose.e2e.full.yml).
 // ─────────────────────────────────────────────────────────────────────────────

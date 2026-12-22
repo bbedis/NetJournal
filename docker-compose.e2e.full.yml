@@ -45,6 +45,7 @@ services:
       # seed-market.sql (the verified providers + the curated instrument list).
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
       - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
+      - ./docker/seed-collector-e2e.sql:/docker-entrypoint-initdb.d/seed-collector-e2e.sql:ro
       # Named, so collected quotes and generated articles survive `down`/`up`. Market
       # collection accumulates day over day — an ephemeral DB would re-seed to zero on every
       # run and the articles pass would have no movers to write about.
@@ -105,48 +106,14 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
-      # Nine REAL feeds. __Count truncates the dev 40-source list to exactly these so
-      # the serial local-LLM cycle stays finite.
-      #   0: Google Business — feeds the full-flow "Business" readiness gate.
-      #   1-8: the 8 verified economy/finance feeds (T4.2); the per-feed DB gate
-      #   (collector-real-feeds.spec.ts) asserts one row each by source_name.
-      - "Collector__Sources__Count=9"
-      - "Collector__Sources__0__Type=rss"
-      - "Collector__Sources__0__Url=https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"
-      - "Collector__Sources__0__RateLimit=10"
-      - "Collector__Sources__0__Name=Google News Business"
-      - "Collector__Sources__1__Type=rss"
-      - "Collector__Sources__1__Url=https://www.lemonde.fr/economie/rss_full.xml"
-      - "Collector__Sources__1__RateLimit=5"
-      - "Collector__Sources__1__Name=Le Monde Économie"
-      - "Collector__Sources__2__Type=rss"
-      - "Collector__Sources__2__Url=https://www.bfmtv.com/rss/economie/"
-      - "Collector__Sources__2__RateLimit=5"
-      - "Collector__Sources__2__Name=BFM Business Économie"
-      - "Collector__Sources__3__Type=rss"
-      - "Collector__Sources__3__Url=https://www.franceinfo.fr/economie.rss"
-      - "Collector__Sources__3__RateLimit=5"
-      - "Collector__Sources__3__Name=France Info Économie"
-      - "Collector__Sources__4__Type=rss"
-      - "Collector__Sources__4__Url=https://www.franceinfo.fr/titres.rss"
-      - "Collector__Sources__4__RateLimit=5"
-      - "Collector__Sources__4__Name=France Info À la une"
-      - "Collector__Sources__5__Type=rss"
-      - "Collector__Sources__5__Url=https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
-      - "Collector__Sources__5__RateLimit=5"
-      - "Collector__Sources__5__Name=CNBC Finance"
-      - "Collector__Sources__6__Type=rss"
-      - "Collector__Sources__6__Url=https://feeds.finance.yahoo.com/rss/2.0/headline?s=AAPL&region=US&lang=en-US"
-      - "Collector__Sources__6__RateLimit=5"
-      - "Collector__Sources__6__Name=Yahoo Finance (AAPL)"
-      - "Collector__Sources__7__Type=rss"
-      - "Collector__Sources__7__Url=https://www.ft.com/rss/home/international"
-      - "Collector__Sources__7__RateLimit=5"
-      - "Collector__Sources__7__Name=FT Home"
-      - "Collector__Sources__8__Type=rss"
-      - "Collector__Sources__8__Url=https://fr.investing.com/rss/news.rss"
-      - "Collector__Sources__8__RateLimit=5"
-      - "Collector__Sources__8__Name=Investing.com FR"
+      # The nine REAL feeds the e2e cycle uses are seeded by docker/seed-collector-e2e.sql,
+      # not by Collector__Sources__* env vars: the source list moved into the database, so
+      # those vars are read by nothing. Seeding keeps the serial local-LLM pass finite.
+      #   Google News Business — feeds the full-flow "Business" readiness gate.
+      #   the other 8 — verified economy/finance feeds; the per-feed DB gate
+      #   (tests/e2e/collector-real-feeds.spec.ts) asserts one row each by source_name,
+      #   so the seeded `name` values MUST match that spec's REAL_FEED_SOURCES exactly.
+      # No news providers here (provider_id NULL), so there is no quota to spend.
       # Per-source cap (post-semantics-change: MaxArticlesPerCycle is per-source) — small
       # so 9 feeds x cap stay finite through the serial LLM. Bounded parallel fan-out.
       - "Collector__MaxArticlesPerCycle=3"

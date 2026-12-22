@@ -36,13 +36,24 @@ INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per
   ('bnp-rss', 'https://economic-research.bnpparibas.com', NULL, NULL, NULL, NULL, TRUE, NULL)
 ON CONFLICT (name) DO NOTHING;
 
--- finnhub already exists as a DISABLED placeholder with NULL limits (seed-market.sql).
--- Its limits are now verified (60 calls/min, no published daily cap) and the Collector
--- uses it, so it is enabled here. Market has no finnhub implementation and no
--- instrument references it, so enabling it is inert on the Market side.
-UPDATE market_provider
-   SET rate_per_min = 60, enabled = TRUE, cadence_minutes = 60, updated_at = now()
- WHERE name = 'finnhub';
+-- finnhub starts life as a DISABLED placeholder with NULL limits in seed-market.sql. Its
+-- limits are now verified (60 calls/min, no published daily cap) and the Collector uses it,
+-- so it is enabled here. Market has no finnhub implementation and no instrument references
+-- it, so enabling it is inert on the Market side.
+--
+-- An upsert, NOT a bare UPDATE: /docker-entrypoint-initdb.d runs in FILENAME order, so this
+-- file runs BEFORE seed-market.sql on a fresh volume and an UPDATE would match zero rows —
+-- leaving finnhub a disabled placeholder while the logs claim it was enabled. The upsert
+-- converges on the same row whichever order the two files run in; seed-market.sql's later
+-- ON CONFLICT (name) DO NOTHING then skips it. base_url/auth_header are repeated here only
+-- so a fresh volume gets a complete row before seed-market.sql has created it.
+INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per_day, rate_per_month, enabled, cadence_minutes)
+VALUES ('finnhub', 'https://finnhub.io', 'FINNHUB_API_KEY', 60, NULL, NULL, TRUE, 60)
+ON CONFLICT (name) DO UPDATE
+   SET rate_per_min    = EXCLUDED.rate_per_min,
+       enabled         = EXCLUDED.enabled,
+       cadence_minutes = EXCLUDED.cadence_minutes,
+       updated_at      = now();
 
 -- ── Sources ───────────────────────────────────────────────────────────────────────
 -- The 55 sources from appsettings.Development.json. cadence_minutes is left NULL so

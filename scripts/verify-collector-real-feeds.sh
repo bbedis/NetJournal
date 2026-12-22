@@ -5,8 +5,8 @@
 #
 # Live-strict (matches collector-real-feeds.spec.ts): a dead/blocked feed FAILS this gate
 # rather than hollow-passing. The 8 names below MUST stay in sync with
-# REAL_FEED_SOURCES in tests/e2e/collector-real-feeds.spec.ts and with Collector__Sources__1..8
-# in docker-compose.collector.real.yml.
+# REAL_FEED_SOURCES in tests/e2e/collector-real-feeds.spec.ts and with the seeded `name`
+# values in docker/seed-collector-e2e.sql.
 #
 # Runs inside the `verify` service of docker-compose.collector.real.yml on the postgres:17
 # image (ships psql + bash). Polls `articles.source_name` until all 8 are present, then exits 0.
