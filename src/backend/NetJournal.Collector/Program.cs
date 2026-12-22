@@ -1,7 +1,6 @@
 using MassTransit;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
-using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Collector.Worker;
@@ -57,12 +56,14 @@ try
     builder.Services.AddSingleton<ISourceReaderBuilder, ScraperReaderBuilder>();
     builder.Services.AddSingleton<ISourceReaderBuilder, NewsReaderBuilder>();
     builder.Services.AddSingleton<ISourceReaderFactory, SourceReaderFactory>();
-    var sources = builder.Configuration.GetSection("Collector:Sources").Get<List<SourceConfig>>() ?? [];
-    foreach (var source in sources)
-    {
-        builder.Services.AddSingleton<ISourceReader>(sp =>
-            sp.GetRequiredService<ISourceReaderFactory>().Create(source));
-    }
+    // The source list and the provider registry live in the database, not in Collector:Sources:
+    // one list instead of a running config and a manifest that drift apart, and one quota counter
+    // for a key that both Market and the Collector can spend. Read per cycle, so a source disabled
+    // in the registry stops being fetched without a restart.
+    builder.Services.AddSingleton<ICollectorSourceRepository, PostgresCollectorSourceRepository>(
+        _ => new PostgresCollectorSourceRepository(postgresConnStr));
+    builder.Services.AddSingleton<IMarketProviderRepository, PostgresMarketProviderRepository>(
+        _ => new PostgresMarketProviderRepository(postgresConnStr));
 
     builder.Services.AddCQRS(typeof(Program).Assembly);
     builder.Services.AddHostedService<CollectWorker>();
