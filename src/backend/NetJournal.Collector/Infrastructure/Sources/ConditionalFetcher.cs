@@ -36,6 +36,11 @@ public readonly record struct FetchResult(FetchResultKind Kind, byte[]? Content)
 /// cycle with <b>no delay in the pipeline</b> (a <see cref="CooldownActive"/> on the next
 /// poll); a missing/unparseable <c>Retry-After</c> falls back to the pipeline's exponential
 /// backoff instead of parking the source;</item>
+/// <item>a <b>scheduled cadence</b> — when <c>SourceConfig.CadenceMinutes</c> is set, a success
+/// anchors <c>next_attempt_at</c> to <c>now + cadence</c> instead of clearing it, so the source
+/// is fetched at most that often whatever the global polling interval says. This is what keeps a
+/// free-tier API key inside its daily quota; <c>null</c> (every unscheduled source) is the
+/// pre-cadence behavior exactly;</item>
 /// <item>a status-aware GET — <see cref="HttpClient.SendAsync"/> does not throw on a non-2xx
 /// (unlike <c>GetByteArrayAsync</c> / <c>GetStringAsync</c>), so 5xx must be surfaced as a
 /// retryable exception and 4xx (≠429) as a non-retryable one;</item>
@@ -79,11 +84,15 @@ public sealed class ConditionalFetcher(
             logger.LogWarning(ex, "source_cache read failed for {Url}; re-downloading", config.Url);
         }
 
-        // 2. Cooldown gate: a prior 429 stored next_attempt_at; until it elapses we send nothing
-        //    and return CooldownActive (no HTTP, no upsert) — the source is simply skipped.
+        // 2. Cooldown gate: a prior 429 or a scheduled cadence stored next_attempt_at; until it
+        //    elapses we send nothing and return CooldownActive (no HTTP, no upsert) — the source
+        //    is simply skipped. Both are the same operation: "do not fetch before this instant".
         if (entry?.NextAttemptAtUtc is { } due && due > DateTime.UtcNow)
         {
-            logger.LogInformation("Source {Url} in cooldown until {Due}", config.Url, due);
+            // A scheduled skip is not a cooldown: that source was never rate-limited.
+            logger.LogInformation(config.CadenceMinutes is null
+                ? "Source {Url} in cooldown until {Due}"
+                : "Source {Url} scheduled; next attempt {Due}", config.Url, due);
             return new FetchResult(FetchResultKind.CooldownActive, null);
         }
 
@@ -108,6 +117,16 @@ public sealed class ConditionalFetcher(
             {
                 case HttpStatusCode.NotModified: // 304 — unchanged: no download, no upsert.
                     logger.LogInformation("Source {Url} unchanged (304)", config.Url);
+                    // An unscheduled 304 leaves next_attempt_at alone — that is the existing
+                    // contract. A SCHEDULED one must re-anchor: leaving the stale (past) anchor in
+                    // place keeps the source eligible, so the cadence would be defeated by the
+                    // first unchanged feed it met, which on a second poll is most of them.
+                    if (config.CadenceMinutes is not null)
+                        await TryUpsertAsync(new SourceCacheEntry(
+                            config.Url,
+                            ETag: entry?.ETag,
+                            LastModified: entry?.LastModified,
+                            NextAttemptAtUtc: AnchorFrom(DateTime.UtcNow)), ct);
                     return new FetchResult(FetchResultKind.Unchanged, null);
 
                 case HttpStatusCode.TooManyRequests: // 429 — persist a cooldown, skip this cycle.
@@ -135,19 +154,25 @@ public sealed class ConditionalFetcher(
         if (bytes.Length > MaxFeedBytes)
             throw new InvalidDataException($"Feed for {config.Url} exceeds the {MaxFeedBytes} byte limit.");
 
-        // 2xx: refresh the validators we just saw and clear any cooldown (next_attempt_at = NULL).
-        // Best-effort — a cache write failure must never drop the body we just downloaded.
+        // 2xx: refresh the validators we just saw, then anchor the next attempt (scheduled sources)
+        // or clear it (unscheduled). Best-effort — a cache write failure must never drop the body
+        // we just downloaded.
         var refreshed = new SourceCacheEntry(
             config.Url,
             // Store the raw ETag (canonical, quoted form) so it round-trips on re-send; the
             // ETag-only validator is otherwise the only one some feeds use.
             ETag: response.Headers.ETag?.ToString(),
             LastModified: TryParseLastModified(response),
-            NextAttemptAtUtc: null);
+            NextAttemptAtUtc: AnchorFrom(DateTime.UtcNow));
         await TryUpsertAsync(refreshed, ct);
 
         return new FetchResult(FetchResultKind.Content, bytes);
     }
+
+    // The instant this source may next be fetched: now + its cadence when it has one, null when it
+    // does not. Null is what keeps every unscheduled source on the global polling cycle.
+    private DateTime? AnchorFrom(DateTime from)
+        => config.CadenceMinutes is { } minutes ? from.AddMinutes(minutes) : null;
 
     private async Task<FetchResult> HandleRateLimitAsync(HttpResponseMessage response, SourceCacheEntry? entry, CancellationToken ct)
     {
@@ -167,6 +192,15 @@ public sealed class ConditionalFetcher(
             d = maxRetryAfter;
 
         var due = DateTime.UtcNow.Add(d);
+        // Neither value may shorten the other: the cadence is our schedule, Retry-After is the
+        // provider's own opinion, and the later of the two is the only safe answer.
+        // (A comparison, not Math.Max — System.Math has no DateTime overload.)
+        if (config.CadenceMinutes is { } cadence)
+        {
+            var anchored = DateTime.UtcNow.AddMinutes(cadence);
+            if (anchored > due)
+                due = anchored;
+        }
         // Preserve the validators we already have; only the cooldown changes.
         var cooldown = new SourceCacheEntry(
             config.Url,
