@@ -32,10 +32,11 @@ public class ConditionalFetcherTests
         return builder.Build();
     }
 
-    private static ConditionalFetcher NewFetcher(FakeHttpHandler handler, ISourceCacheRepository cache, TimeSpan? maxRetryAfter = null)
+    private static ConditionalFetcher NewFetcher(FakeHttpHandler handler, ISourceCacheRepository cache,
+        TimeSpan? maxRetryAfter = null, int? cadenceMinutes = null)
     {
         var http = new System.Net.Http.HttpClient(handler);
-        var config = new SourceConfig("rss", "http://example.com/feed", 10);
+        var config = new SourceConfig("rss", "http://example.com/feed", 10, CadenceMinutes: cadenceMinutes);
         return new ConditionalFetcher(http, cache, config, NullLogger<ConditionalFetcher>.Instance, ShortPipeline(), maxRetryAfter);
     }
 
@@ -75,6 +76,26 @@ public class ConditionalFetcherTests
         // Best-effort upsert: a cache write failure must never drop a freshly downloaded body.
         result.Kind.Should().Be(FetchResultKind.Content);
         result.Content.Should().NotBeNull();
+    }
+
+    // A scheduled source anchors instead of clearing: clearing would hand the quota back to the
+    // global interval, which is exactly what shortening that interval must not do.
+    [Fact]
+    public async Task FetchAsync_WithCadence_ShouldAnchorNextAttempt_InsteadOfClearingIt()
+    {
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var handler = new FakeHttpHandler(FakeHttpHandler.Ok("<rss/>", etag: "\"v2\""));
+
+        SourceCacheEntry? upserted = null;
+        cache.When(x => x.UpsertAsync(Arg.Any<SourceCacheEntry>(), Arg.Any<CancellationToken>()))
+            .Do(x => upserted = x.Arg<SourceCacheEntry>());
+
+        var result = await NewFetcher(handler, cache, cadenceMinutes: 120).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.Content);
+        upserted!.NextAttemptAtUtc.Should()
+            .BeCloseTo(DateTime.UtcNow.AddMinutes(120), TimeSpan.FromSeconds(5));
+        upserted.ETag.Should().Contain("v2"); // the validators are refreshed exactly as unscheduled
     }
 
     // ── 304: unchanged, no download, no upsert, conditional headers sent ─────────────────
@@ -119,6 +140,34 @@ public class ConditionalFetcherTests
         request.Headers.TryGetValues("If-None-Match", out var inm);
         inm.Should().Contain(v => v.Contains("v1"));
         request.Headers.IfModifiedSince.Should().BeNull();
+    }
+
+    // The trap. An unscheduled 304 leaves next_attempt_at untouched (the test above). A SCHEDULED
+    // one must re-anchor, or the anchor stays in the past, the source stays eligible, and the
+    // cadence is defeated by the first unchanged feed it meets — which on a second poll is most.
+    [Fact]
+    public async Task FetchAsync_304_WithCadence_ShouldReAnchor_PreservingValidators()
+    {
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var prior = new SourceCacheEntry(
+            "http://example.com/feed", ETag: "\"v1\"",
+            LastModified: DateTimeOffset.UtcNow.AddMinutes(-10).UtcDateTime, NextAttemptAtUtc: null);
+        cache.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<SourceCacheEntry?>(prior));
+        var handler = new FakeHttpHandler(FakeHttpHandler.NotModified());
+
+        SourceCacheEntry? upserted = null;
+        cache.When(x => x.UpsertAsync(Arg.Any<SourceCacheEntry>(), Arg.Any<CancellationToken>()))
+            .Do(x => upserted = x.Arg<SourceCacheEntry>());
+
+        var result = await NewFetcher(handler, cache, cadenceMinutes: 120).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.Unchanged);
+        upserted.Should().NotBeNull();
+        upserted!.NextAttemptAtUtc.Should()
+            .BeCloseTo(DateTime.UtcNow.AddMinutes(120), TimeSpan.FromSeconds(5));
+        upserted.ETag.Should().Be("\"v1\"");
+        upserted.LastModified.Should().Be(prior.LastModified);
     }
 
     // ── 429: per-source cooldown, no delay in the pipeline ────────────────────────────────
@@ -186,6 +235,29 @@ public class ConditionalFetcherTests
         upserted.Should().NotBeNull();
         var expectedDue = DateTime.UtcNow.AddMinutes(10);
         upserted!.NextAttemptAtUtc!.Value.Should().BeCloseTo(expectedDue, TimeSpan.FromMinutes(1));
+    }
+
+    // Neither value may shorten the other: a short Retry-After must not pull the schedule forward,
+    // and a long cooldown must not be clipped by the cadence.
+    [Theory]
+    // (Retry-After, cadence minutes, the later of the two in minutes)
+    [InlineData("60", 120, 120)]
+    [InlineData("14400", 60, 240)]
+    public async Task FetchAsync_429_WithCadence_ShouldPersistTheLaterOfTheTwo(
+        string retryAfter, int cadenceMinutes, int expectedMinutes)
+    {
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var handler = new FakeHttpHandler(FakeHttpHandler.RateLimited(retryAfter));
+
+        SourceCacheEntry? upserted = null;
+        cache.When(x => x.UpsertAsync(Arg.Any<SourceCacheEntry>(), Arg.Any<CancellationToken>()))
+            .Do(x => upserted = x.Arg<SourceCacheEntry>());
+
+        var result = await NewFetcher(handler, cache, cadenceMinutes: cadenceMinutes).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.CooldownSet);
+        upserted!.NextAttemptAtUtc!.Value.Should()
+            .BeCloseTo(DateTime.UtcNow.AddMinutes(expectedMinutes), TimeSpan.FromSeconds(5));
     }
 
     // ── 5xx: transient, still retried (regression guard vs the SendAsync switch) ─────────
