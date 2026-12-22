@@ -13,4 +13,9 @@ public record SourceConfig(
     // How long to wait before this source may be fetched again, independent of the global poll
     // interval. Null = unscheduled = polled on every cycle (every existing source's behavior).
     // Only news sources set it today: a free-tier API key carries a daily quota, an RSS feed does not.
-    int? CadenceMinutes = null);
+    int? CadenceMinutes = null,
+    // Which row of the SHARED provider registry this source spends from, and that provider's daily
+    // allowance. Both null = no provider = no quota gate, which is every RSS feed. The cadence is a
+    // freshness knob; this is the allowance, and it is what closes the gate when the key is spent.
+    Guid? ProviderId = null,
+    int? RatePerDay = null);

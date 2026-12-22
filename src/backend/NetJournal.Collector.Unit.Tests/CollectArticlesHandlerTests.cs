@@ -362,6 +362,9 @@ public class CollectArticlesHandlerTests
         captured.Should().HaveCount(2);
         captured.Single(c => c.Url == configured.Url).CadenceMinutes.Should().Be(240);
         captured.Single(c => c.Url == configured.Url).Provider.Should().Be("marketaux");
+        // The allowance is the provider's, and it is what closes the gate when the key is spent.
+        captured.Single(c => c.Url == configured.Url).ProviderId.Should().Be(marketaux.Id);
+        captured.Single(c => c.Url == configured.Url).RatePerDay.Should().Be(25);
         // The source's own cadence wins; with none set, the provider's is inherited.
         captured.Single(c => c.Url == inherited.Url).CadenceMinutes.Should().Be(60);
     }

@@ -44,7 +44,11 @@ public class CollectArticlesHandler(
                     Provider: provider?.Name,
                     // The source's own cadence wins; otherwise the provider's. Null = unscheduled =
                     // polled on every cycle, which is what every RSS feed wants.
-                    CadenceMinutes: row.CadenceMinutes ?? provider?.CadenceMinutes)));
+                    CadenceMinutes: row.CadenceMinutes ?? provider?.CadenceMinutes,
+                    // The allowance is the provider's, not the source's: the quota belongs to the
+                    // key, and several sources may spend the same one.
+                    ProviderId: row.ProviderId,
+                    RatePerDay: provider?.RatePerDay)));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

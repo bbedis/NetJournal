@@ -60,7 +60,11 @@ public sealed class ConditionalFetcher(
     // config.Url doubles as the source_cache key, so it must stay free of credentials. A keyed
     // provider appends its secret here instead: the request goes here, the cache key does not.
     // Defaults to config.Url, which is every existing caller's behavior.
-    string? requestUrl = null)
+    string? requestUrl = null,
+    // The SHARED usage counter. Present only when the source has a provider with a daily allowance;
+    // null means no gate, which is every unscheduled RSS feed. It is the same counter Market
+    // increments, so a key both services spend is spent from one allowance.
+    IMarketProviderUsageRepository? usage = null)
 {
     // Shared by the 3 readers: a single oversize body used to guard only the RSS reader; now
     // every reader's body flows through this one guard. Exceeding it is a non-retryable
@@ -96,7 +100,42 @@ public sealed class ConditionalFetcher(
             return new FetchResult(FetchResultKind.CooldownActive, null);
         }
 
-        // 3+4. Conditional GET, status-aware, INSIDE the retry pipeline. A typed
+        // 3. Quota gate — the provider's DAILY ALLOWANCE, from the SHARED counter. Two rules, both
+        //    lessons Market already paid for: the attempt is recorded BEFORE the request (a 404 or a
+        //    429 still costs its allowance, so a run that failed every call cannot look like a free
+        //    day), and the gate closes once the day's count reaches the allowance.
+        if (usage is not null && config.ProviderId is { } providerId && config.RatePerDay is { } allowance)
+        {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            try
+            {
+                var spent = await usage.CountCallsAsync(providerId, today, today, ct);
+                if (spent >= allowance)
+                {
+                    // Anchored to the next GMT midnight, not "soon": the allowance resets with the
+                    // provider's own day, so a shorter anchor would only re-poll into a closed gate.
+                    await TryUpsertAsync(new SourceCacheEntry(
+                        config.Url,
+                        ETag: entry?.ETag,
+                        LastModified: entry?.LastModified,
+                        NextAttemptAtUtc: DateTime.UtcNow.Date.AddDays(1)), ct);
+                    logger.LogWarning("Source {Url} skipped; {Allowance}/day allowance spent ({Spent})",
+                        config.Url, allowance, spent);
+                    return new FetchResult(FetchResultKind.CooldownActive, null);
+                }
+
+                // Before the request, not after — see IMarketProviderUsageRepository.
+                await usage.RecordCallAsync(providerId, today, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A counter blip must not drop the cycle: degrade to fetching ungated rather than
+                // fail the source. The cost is one request the day's total does not show.
+                logger.LogWarning(ex, "usage counter unavailable for {Url}; fetching ungated", config.Url);
+            }
+        }
+
+        // 4. Conditional GET, status-aware, INSIDE the retry pipeline. A typed
         // RetryableHttpException (a 5xx, or a 429 with no usable Retry-After) is retried by the
         // exponential backoff; a permanent 4xx (HttpStatusException, not in ShouldHandle) and the
         // 304 / 429-cooldown / 2xx outcomes return or throw an unhandled type, so they are never

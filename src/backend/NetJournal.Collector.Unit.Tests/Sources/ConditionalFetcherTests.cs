@@ -33,11 +33,83 @@ public class ConditionalFetcherTests
     }
 
     private static ConditionalFetcher NewFetcher(FakeHttpHandler handler, ISourceCacheRepository cache,
-        TimeSpan? maxRetryAfter = null, int? cadenceMinutes = null)
+        TimeSpan? maxRetryAfter = null, int? cadenceMinutes = null,
+        Guid? providerId = null, int? ratePerDay = null,
+        IMarketProviderUsageRepository? usage = null)
     {
         var http = new System.Net.Http.HttpClient(handler);
-        var config = new SourceConfig("rss", "http://example.com/feed", 10, CadenceMinutes: cadenceMinutes);
-        return new ConditionalFetcher(http, cache, config, NullLogger<ConditionalFetcher>.Instance, ShortPipeline(), maxRetryAfter);
+        var config = new SourceConfig("rss", "http://example.com/feed", 10,
+            CadenceMinutes: cadenceMinutes, ProviderId: providerId, RatePerDay: ratePerDay);
+        return new ConditionalFetcher(http, cache, config, NullLogger<ConditionalFetcher>.Instance,
+            ShortPipeline(), maxRetryAfter, usage: usage);
+    }
+
+    // ── T6.1 / T6.2 — the provider's daily allowance ─────────────────────────────────
+
+    [Fact]
+    public async Task FetchAsync_404_WithQuota_ShouldStillHaveRecordedTheAttempt()
+    {
+        // A call that returns nothing still costs the provider its allowance — EODHD's own docs
+        // state 404s are billed. Recording after the response would hide every failed call, and a
+        // run that failed every instrument would look like a free day. Reaching the record at all
+        // proves it happened BEFORE the request: the 404 throws out of the pipeline.
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var usage = Substitute.For<IMarketProviderUsageRepository>();
+        var providerId = Guid.NewGuid();
+        var handler = new FakeHttpHandler(FakeHttpHandler.Status(HttpStatusCode.NotFound));
+
+        Func<Task> act = () => NewFetcher(handler, cache,
+            providerId: providerId, ratePerDay: 25, usage: usage).FetchAsync();
+
+        await act.Should().ThrowAsync<HttpStatusException>();
+        handler.Requests.Should().ContainSingle();
+        await usage.Received(1).RecordCallAsync(providerId, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FetchAsync_DailyAllowanceSpent_ShouldSkipSource_WithNoHttp()
+    {
+        // The counter closes the gate: no download, no annotation, and the source is anchored to
+        // the next GMT midnight rather than "soon", because the allowance resets with the
+        // provider's own day.
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var usage = Substitute.For<IMarketProviderUsageRepository>();
+        var providerId = Guid.NewGuid();
+        // A 200 is enqueued: if the gate failed open, this would be downloaded.
+        var handler = new FakeHttpHandler(FakeHttpHandler.Ok("<rss/>"));
+        usage.CountCallsAsync(providerId, Arg.Any<DateOnly>(), Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(25);
+
+        SourceCacheEntry? upserted = null;
+        cache.When(x => x.UpsertAsync(Arg.Any<SourceCacheEntry>(), Arg.Any<CancellationToken>()))
+            .Do(x => upserted = x.Arg<SourceCacheEntry>());
+
+        var result = await NewFetcher(handler, cache,
+            providerId: providerId, ratePerDay: 25, usage: usage).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.CooldownActive);
+        handler.Requests.Should().BeEmpty("the allowance was already spent");
+        upserted!.NextAttemptAtUtc!.Value.Date.Should().Be(DateTime.UtcNow.Date.AddDays(1));
+        // Nothing was spent this cycle, so nothing is recorded against it.
+        await usage.DidNotReceive().RecordCallAsync(Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FetchAsync_WithoutAProvider_ShouldNotTouchTheCounter()
+    {
+        // Every RSS feed has no provider, so the gate must stay out of its way entirely — no count,
+        // no record, no extra query.
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var usage = Substitute.For<IMarketProviderUsageRepository>();
+        var handler = new FakeHttpHandler(FakeHttpHandler.Ok("<rss/>"));
+
+        var result = await NewFetcher(handler, cache, usage: usage).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.Content);
+        await usage.DidNotReceiveWithAnyArgs()
+            .CountCallsAsync(default, default, default, default);
+        await usage.DidNotReceiveWithAnyArgs()
+            .RecordCallAsync(default, default, default);
     }
 
     // ── 200: parse + refresh validators, clear cooldown ────────────────────────────────
