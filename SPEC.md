@@ -1,6 +1,7 @@
 # NetJournal — System Reality Spec (SDD source of truth)
 
-Date: 2026-12-15 · Amended: 2026-12-16 (adds NetJournal.Market) · Status: **ACTIVE**
+Date: 2026-12-15 · Amended: 2026-12-16 (adds NetJournal.Market) · Amended: 2026-12-22
+(collector source counts re-measured; gaps 27-32 added; absorbed `TODO.md`) · Status: **ACTIVE**
 
 **Provenance**: written by reverse-engineering the implementation, not from memory.
 Spot-verified against source (queue names, endpoints, config keys, scraper heuristic).
@@ -51,7 +52,8 @@ Rules that are invariant across all specs (from CLAUDE.md, enforced here as spec
 Five .NET 10 projects + one Angular 21 app. Data flow:
 
 ```
-RSS feeds (~49, all type=rss)
+RSS feeds (48, type=rss)  +  free-tier news APIs (7, type=news)
+      │        ↑ source list + per-provider cadence/quota: collector_source / market_provider
       │  Collector (BackgroundService loop, parallel per source)
       ▼
 PostgreSQL  articles (+ source_cache)  ──publish──▶  RabbitMQ
@@ -194,7 +196,22 @@ counted quotes and made a 100%-failed run look like a free day.
 
 ### 3.4 Config keys (code-read names)
 
-- Collector: `ConnectionStrings:Postgres|RabbitMQ`, `Collector:Sources[]`, `Collector:PollingIntervalHours|PollingIntervalMinutes`, `Collector:MaxArticlesPerCycle` (**per source**, not per cycle), `Collector:MaxParallelSources` (default 2), `Collector:UserAgent`.
+- Collector: `ConnectionStrings:Postgres|RabbitMQ`, `Collector:PollingIntervalHours|PollingIntervalMinutes`, `Collector:MaxArticlesPerCycle` (**per source**, not per cycle), `Collector:MaxParallelSources` (default 2), `Collector:UserAgent`.
+  - **`Collector:Sources[]` is gone** (2026-12-22): the list is `collector_source` in the database
+    and `Program.cs` no longer binds it. The block still sitting in
+    `appsettings.Development.json` is dead config.
+  - Rows become `SourceConfig`: `Type`, `Url`, `RateLimit`, `Name?`, `CssSelector?`,
+    `ArticleXpath?`, `Provider?` (read only when `Type = "news"`), plus `ProviderId?` and
+    `RatePerDay?` so the quota gate can run. Cadence comes from the source row or, failing that,
+    its provider (§4.1). **`Url` is the `source_cache` key and is logged**, so it must never carry
+    a credential.
+  - Dev sets `Collector__MaxArticlesPerCycle=3` and
+    `Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-0}` → 0 minutes →
+    `ResolveInterval` falls back to `PollingIntervalHours` → **6 h**. Prod sets
+    `COLLECTOR__POLLINGINTERVALHOURS: "6"` and no caps (code defaults 2000 / 2).
+  - **A missing news provider key is a startup failure, not a skipped source**: `NewsReaderBuilder`
+    throws while DI resolves the reader, which takes the whole collector down. Hence the `:-`
+    defaults in `docker-compose.dev.yml`.
 - Annotator: `ConnectionStrings:*`, `Llm:Endpoint` (default `http://localhost:1234/v1`), `Llm:Model` (`gpt-oss-20b`), `Llm:ApiKey` (`none`), `Llm:MaxAttempts` (3), `Llm:RetryDelayMs` (1500), `Retry:IntervalMinutes` (5), `Retry:StaleMinutes` (15), `Retry:BatchSize` (50).
 - Search: `ConnectionStrings:Postgres|RabbitMQ|OpenSearch`, `OpenSearch:IndexName`, `Cors:AllowedOrigins`, `Authentication:ApiKey`.
 - Market: `Market:RunMode` (`api` | `collect` | `articles` — read before any other DI so the
@@ -247,7 +264,9 @@ counted quotes and made a 100%-failed run look like a free day.
   response, not a docs page. Two researched providers are deliberately absent: **alphavantage**
   (`NEWS_SENTIMENT` answers "this is a premium endpoint" on a free key — nothing to parse) and
   **gdelt** (rate-limits this network before returning any article, so its field names could not
-  be observed rather than being guessed). An unlisted provider throws.
+  be observed rather than being guessed). An unlisted provider throws. The builder therefore knows
+  **exactly four** providers; `gdelt` and `alphavantage` appear here only as absences, never as
+  wired providers.
   Two facts worth carrying: Guardian is the **only** one of the six that returns real article text
   on a free tier (`fields.body`, 3–4k chars — the others give a snippet), and NewsData's free
   `content` field is the literal string `ONLY AVAILABLE IN PAID PLANS`, which is therefore
@@ -256,10 +275,39 @@ counted quotes and made a 100%-failed run look like a free day.
   The key is appended to the *request* URL only, never to `SourceConfig.Url` — that value is the
   `source_cache` Postgres key and is printed in every log line, so a key in it would persist the
   secret to the database. `ConditionalFetcher` takes an optional `requestUrl` for exactly this.
-- Sources: **48 RSS feeds** in `appsettings.Development.json` (dev), all `type=rss`. The prod
-  mirror `k8s/01-configmap.yaml` carries only **40** of them — the two lists have drifted
-  (gap 1). **No `news`/`api`/`scraper` source is configured anywhere yet** — the `news` readers
-  are registered in DI but nothing invokes them, so those code paths run zero instances today.
+- **The source list lives in the database, re-read every cycle** (2026-12-22). `collector_source`
+  (`docker/init-db.sql:80-92`) holds `type`, `url UNIQUE`, `name`, `rate_limit`, `provider_id` FK,
+  `cadence_minutes`, the two scraper columns and `enabled`. `ICollectorSourceRepository.GetEnabledAsync`
+  is **read-only** — one method, no CRUD, because an admin console for this registry is a separate
+  undecided piece of work. `CollectArticlesHandler` builds one reader per row *inside* the cycle
+  (try/catch per row: a source that cannot be built is logged and skipped, never fatal) and then runs
+  the same bounded-parallel fan-out as before.
+  Seeded by `docker/seed-collector.sql`: **55 sources — 48 `type=rss` + 7 `type=news`**
+  (marketaux ×2, guardian ×2, newsdata ×2, finnhub ×1), 39 of them linked to a provider.
+  `api`/`scraper` are still seeded zero times.
+  **This closes gap 1's class of drift**: there is now *one* list. `Collector:Sources` in
+  `appsettings.Development.json` is **dead config** — 55 entries nothing reads, kept only as the
+  provenance the seed was generated from. The prod mirror `k8s/01-configmap.yaml` still carries its
+  own 48 and is a stale mirror of dev, not a second environment.
+- **Cadence and quota are implemented** (2026-12-22), and they are *different* things:
+  - **cadence** = freshness — `cadence_minutes` on the source, falling back to the provider's.
+    `ConditionalFetcher` anchors `source_cache.next_attempt_at` to `now + cadence` on a 2xx and
+    **re-anchors on a 304** (the trap: an unchanged feed would otherwise stay unscheduled forever).
+    NULL means unscheduled — polled every cycle, which is what every RSS feed wants.
+  - **quota** = allowance — `market_provider.rate_per_day`, enforced by `market_provider_usage`.
+    `ConditionalFetcher` counts the attempt **before** the request (so a 404 still costs its
+    allowance) and, once spent, anchors to the next midnight and skips with no HTTP call.
+  - The gate sits in the fetcher, **not** the handler: counting in the handler would bill calls the
+    fetcher then skips on cooldown.
+  - A provider with **no key** now degrades from a fail-fast-at-boot throw to a **per-cycle skip with
+    a loud log** — quieter by design, and the reason `ProviderWithoutKey_ShouldSkipTheSource_WithALoudLog`
+    exists.
+  - `source_cache.updated_at` is **last write, not last success** — a 304, a 429 and a 200 all bump
+    it. Read `next_attempt_at`, not `updated_at`, to decide whether a source is being harvested.
+- **Every source type still shares one global polling interval** (`Collector:PollingIntervalMinutes`,
+  else `Collector:PollingIntervalHours`, default 6 h). Cadence is a *floor under* that interval, not a
+  replacement for it. Design:
+  [`docs/superpowers/specs/2026-12-22-news-source-cadence-design.md`](./docs/superpowers/specs/2026-12-22-news-source-cadence-design.md).
 
 ### 4.2 Annotator (Worker SDK, no HTTP)
 
@@ -288,8 +336,8 @@ counted quotes and made a 100%-failed run look like a free day.
 - Routes (all eager): `''` → redirect `search`; `search` → `SearchComponent`;
   `article/:id` → `ArticleDetailComponent`; `**` → redirect `search`.
 - `ArticleService`: `POST {apiBaseUrl}/api/articles/search` (body `ArticleSearchQuery`),
-  `GET {apiBaseUrl}/api/articles/{id}`. `apiBaseUrl`: dev `http://localhost:5000`
-  (no proxy — CORS must be handled by backend), prod `''` (same-origin).
+  `GET {apiBaseUrl}/api/articles/{id}`. `apiBaseUrl`: dev `http://localhost:5005`
+  (5000 is held by macOS AirPlay Receiver), prod `''` (same-origin).
 - `SearchStateService`: 14 signals (query, 6 facet arrays, year/month/day with cascade
   clearing, page/pageSize=20, results, loading flags). `toSearchQuery()` omits empty facets.
 - `SearchComponent`: 300 ms debounced `valueChanges` search; facet effect (re-run only when
@@ -303,10 +351,17 @@ counted quotes and made a 100%-failed run look like a free day.
   (status/ProblemDetails discarded — components never show backend messages).
 - Shared components inject `SearchStateService` directly (date-drilldown, search-filters —
   no inputs/outputs); `article-card` takes `article`/`selected`, emits `select`.
-- Tests: **Vitest 4.1** via `@angular/build:unit-test` (jsdom, 9 spec files); **Cypress 16**
-  e2e (search, article-detail) — note: `cypress run` currently blocked at webpack
-  preprocessor (Cypress 16 + Node 22, `node:` scheme); Vitest runs fine. Playwright deps
-  installed but unused.
+- Tests: **Vitest 4.1** via `@angular/build:unit-test` (jsdom, 10 spec files / 52 tests as of
+  2026-12-22); **Cypress 16** e2e (search, article-detail) — `cypress run` passes: 15 tests
+  across 2 specs, re-run 2026-12-22. An earlier revision of this line claimed the run was
+  blocked at the webpack preprocessor (Cypress 16 + Node 22, `node:` scheme); that block was
+  cleared 2026-12-17 by using `/// <reference types="cypress" />` instead of `import 'cypress'`.
+  Playwright deps installed but unused.
+- Design (unslop pass 2026-12-22): three palettes on `[data-palette]` — ink (default), paper,
+  lagoon — switched by a fixed pill in `app.component.ts` that overlaps result cards (kept on
+  request). Facet and metadata labels are sentence case at weight 500 with muted icons; the
+  card byline carries the accent as provenance; transitions name their properties; the lagoon
+  radial wash and its `--bg-image` token were removed.
 
 ### 4.5 Market (one image, three run modes — added 2026-12-16)
 
@@ -338,18 +393,26 @@ counted quotes and made a 100%-failed run look like a free day.
 
 ---
 
-## 5. Known gaps & deviations (reality audit, 2026-12-15; §5.1 added 2026-12-16)
+## 5. Known gaps & deviations (reality audit, 2026-12-15; §5.1 added 2026-12-16; §5.4-§5.5 added 2026-12-22)
 
 Tracked here so specs don't accidentally enshrine them as intended behavior. Each is a
 candidate for a future feature spec — none is fixed by this document. Numbering is
-continuous across §5 and §5.1.
+continuous across §5, §5.1, §5.4 and §5.5. This section is also the running list of planned work
+not yet in a sprint: it absorbed `TODO.md` on 2026-12-22, which is deleted.
 
-1. **Two hand-mirrored RSS lists.** Dev `appsettings.Development.json` carries **48** feeds;
-   prod `k8s/01-configmap.yaml` now carries the same **48**, field for field (verified). The
-   drift that existed until 2026-12-16 — prod was 8 feeds short — is fixed, but the *risk* is
-   not: the two files are still maintained by hand and nothing diffs them. The dev compose
-   stack deliberately sets no `Collector__Sources__*` override so appsettings stays the single
-   source of truth there.
+1. **Two hand-mirrored source lists — drifted AGAIN, re-measured 2026-12-22.** Dev
+   `appsettings.Development.json` carries **55** sources (48 `rss` + 7 `news`); prod
+   `k8s/01-configmap.yaml` carries **48, all `rss`, zero news**. The two lists differ by **39
+   URLs**: the 32 BNP feeds (dev has the corrected `/fr/Rss/` `/en/Rss/` pattern from 2026-12-20,
+   prod still has `/RSS/fr-FR/` `/RSS/en-US/`) plus the 7 news sources. The 2026-12-16 fix — prod
+   was 8 feeds short, now aligned — was real and has since been undone by the BNP URL correction,
+   which never reached the configmap. The *risk* named here in December is the same risk that
+   materialised: the two files are maintained by hand and nothing diffs them.
+   **Partly closed 2026-12-22, and not by fixing this instance.** The dev stack no longer keeps a
+   hand-maintained list at all — it reads `collector_source` from the database, seeded by
+   `docker/seed-collector.sql`. So there is one list for dev, and the class of drift that produced
+   this gap is over. **The 39-URL difference between dev and `k8s/01-configmap.yaml` still stands**:
+   that manifest is a stale mirror of dev, not a second environment, and nothing syncs it.
 2. **Scraper year heuristic hardcoded** `/2025`/`/2026` (`Scraper.cs:90`) — silently stops
    matching in 2027. `api`/`scraper` readers configured zero times.
 3. **No OpenSearch index template/mapping in repo** — facets depend on dynamic `.keyword`
@@ -451,6 +514,73 @@ continuous across §5 and §5.1.
   could not build at all; the frontend mounted `./frontend/netjournal-app`, a path that does
   not exist. Both fixed, `init-db.sql` mounted, `collector` + `annotator` added.
 
+### 5.4 Collector gaps (open as of 2026-12-22)
+
+27. **~~No scheduled cadence for quota-limited sources.~~** — **CLOSED 2026-12-22, implemented.**
+    Cadence and the quota gate both shipped; see §4.1. What was built differs from what was
+    *proposed* here in two ways worth recording:
+    - The proposal was "anchor `next_attempt_at` instead of clearing it — ~15 lines, `NetJournal.Shared`
+      not touched". **That under-scoped it.** The provider registry itself moved into `Shared`
+      (`MarketProvider`, `IMarketProviderRepository`, `IMarketProviderUsageRepository`) and a new
+      `collector_source` table + repository were added, because a cadence with nowhere to be stored
+      is not a feature.
+    - The proposal was **360 min for all four providers**. The shipped values are **per provider and
+      derived from the real published caps** (marketaux 480, guardian 30, newsdata 60, finnhub 60) —
+      see gap 28. The uniform 360 was sized against a figure that turned out to be wrong.
+    - **Still true of the original gap:** the global polling interval is unchanged, and cadence is a
+      floor under it rather than a replacement.
+28. **~~The published free-tier limits of the four news providers are not recorded anywhere in this
+    repo~~** — **RESOLVED 2026-12-22.** The figures are now recorded in
+    [`2026-12-22-news-source-cadence-design.md`](./docs/superpowers/specs/2026-12-22-news-source-cadence-design.md)
+    §Facts and seeded into `market_provider`. Two of the numbers this gap quoted were **wrong**:
+    marketaux is **25/day, not 100** (four times tighter), and guardian is **500/day**, which settles
+    the 100-vs-500 dispute this gap left open.
+
+    | provider | per min | per day | cadence | share of cap |
+    |---|---|---|---|---|
+    | marketaux | — | **25** | 480 min | 24% |
+    | finnhub | **60** | — (none published) | 60 min | n/a |
+    | guardian | 1 call/sec | **500** | 30 min | 19% |
+    | newsdata | 30 credits / 15 min | 200 **credits** | 60 min | 24% |
+
+    **What is still not verified:** these are documentation figures, not live 429s. Newsdata's unit is
+    *credits*, and it is **not verified that one request costs one credit** — which is why
+    `docker/seed-collector.sql` seeds newsdata with `rate_per_day = NULL` rather than 200. A wrong
+    allowance is worse than none: the counter would close the gate early and look like a dead
+    collector. Its 60-minute cadence is the throttle until the credit cost is measured.
+
+### 5.5 Frontend gaps & accepted deviations (as of 2026-12-22)
+
+Carried over from the 2026-12-22 unslop pass, which landed the copy, colour, motion and layout
+fixes across both Angular apps and deliberately left these. Gaps 29-32 are **open**. The four
+bullets at the foot of this section are either **done** or **accepted as-is** — recorded so the
+reasoning is not lost and a later pass does not "fix" them by accident.
+
+29. **The product figure is unverified.** `CLAUDE.md` says the collector harvests "~2000 articles
+    per cycle". The running index held **430–436 articles** on 2026-12-22. Either the figure is
+    aspirational or the collector is under-delivering; decide which, then fix the doc or the
+    collector. Note `Collector:MaxArticlesPerCycle` is a **per-source** cap, so the cross-source
+    total is sources × cap (gap 14) — the "~2000 per cycle" reading may simply be wrong about the
+    unit.
+30. **No timestamp signature.** Every time should be mono, muted, one format, and right-aligned
+    where it is a column. `netjournal-app` has **no mono family** today; the market admin has one.
+31. **The card carries the accent twice** — the byline and `Read source`. The byline stays on the
+    accent on request; quieting the link is the open alternative.
+32. **Source-name casing is inconsistent in the stored data** (`fortuneGREECE.com`, `myfin.by`).
+    Removing the CSS uppercase exposed it. A data issue, not a styling one.
+
+**Accepted, not open** — recorded so a later pass does not "fix" them by accident:
+
+- **Dashboard dead band.** The page ends ~230px above the fold because the content is genuinely
+  short at current volume. Filling it would mean inventing content, so it was left.
+- **Floating palette switcher** (`netjournal-app/src/app/app.component.ts:44`) overlaps an article
+  card. Left in place on request.
+- **Admin terminal + graphite palettes** render correctly: both inherit the `.grid-2` fix, the run
+  panel sizes to its content, and the dead band is the only slack left.
+- **Both test suites were run by the requester**, not by the agent (the Bash tool's safety
+  classifier was down for that session): `netjournal-app` 10 files / 52 tests,
+  `netjournal-market-admin` 10 files / 123 tests.
+
 ---
 
 ## 6. Verification status
@@ -492,3 +622,42 @@ continuous across §5 and §5.1.
   `docker inspect` shows `ASPNETCORE_ENVIRONMENT=Development`; the api container logged
   `Development`. Low impact (collect serves no HTTP and the API-key guard only runs in the
   `api` branch) but **not diagnosed**.
+- **Re-measured 2026-12-22 (Collector source lists, read not run)**: dev
+  `appsettings.Development.json` = 55 sources (48 `rss` + 7 `news`); prod
+  `k8s/01-configmap.yaml` = 48 sources, indices 0-47 contiguous, all `rss`, `Name` on 40 of 48,
+  `COLLECTOR__POLLINGINTERVALHOURS: "6"`. URL sets diffed programmatically: **39 differ** — 32 BNP
+  (pattern) + 7 news. *(Superseded later the same day: the list moved into the database, so
+  `appsettings.Development.json` and the `Collector__Sources__*` env vars are no longer read by
+  anything. The 39-URL drift between dev and `k8s/01-configmap.yaml` still stands as a fact about
+  that manifest.)*
+- **Implemented and verified 2026-12-22 — the source registry, cadence and quota gate**
+  (gaps 27-28). Design
+  [`2026-12-22-news-source-cadence-design.md`](./docs/superpowers/specs/2026-12-22-news-source-cadence-design.md),
+  plan [`2026-12-22-news-source-cadence-plan.md`](./docs/superpowers/specs/2026-12-22-news-source-cadence-plan.md).
+  What was actually run, as distinct from read:
+  - **Test suite re-run: `dotnet test src/backend/` → 9 suites, 335 tests, 0 failures**
+    (Shared.Unit 4, Annotator.Unit 19, Search.Unit 53, Market.Unit 122, Annotator.Integration 6,
+    Collector.Unit 67, Shared.Integration 17, Search.Integration 9, Market.Integration 38). All
+    nine projects ran, including `Shared.Unit.Tests`, which an earlier run silently skipped.
+  - **Fresh-volume seed applied to a throwaway `postgres:17`**: all three seeds in
+    `/docker-entrypoint-initdb.d` filename order → 15 providers, 55 sources, 39 linked,
+    **0 dangling FKs**, no init error. The official entrypoint runs init scripts with
+    `ON_ERROR_STOP=1`, so a clean run also proves every statement executed.
+  - **The finnhub ordering bug was A/B tested, not reasoned about**: against the same throwaway
+    image the pre-fix bare `UPDATE` leaves finnhub `enabled = f` with NULL limits, and the shipped
+    upsert leaves `enabled = t / rate_per_min = 60 / cadence_minutes = 60`.
+  - **The three feed-name lists were cross-checked programmatically** (seed, `collector-real-feeds.spec.ts`,
+    `verify-collector-real-feeds.sh`) and agree; the e2e stacks' 9 feeds are a **subset** of the dev
+    55, so `ON CONFLICT (url)` dedupes rather than duplicating.
+  - **Not verified:** no e2e suite exercises the cadence itself — the gate is covered by unit tests
+    only. The collector has **not** been run against the new registry inside Docker, and the dev
+    stack was **not started** for this change. `docker compose config` was not re-run on
+    `docker-compose.collector.real.yml`.
+- **Frontend, 2026-12-22**: unslop pass over both Angular apps — sentence-case labels, quieted
+  chrome accents, named transitions, lagoon wash removed, and `.grid-2` no longer stretches the
+  short dashboard panel to the table's height. Both suites re-run by the requester:
+  `netjournal-app` 10 files / 52 tests and `netjournal-market-admin` 10 files / 123 tests,
+  0 failures. `cypress run` for `netjournal-app` → 15 tests across 2 specs, 0 failures, run
+  this session. Rendered and checked on six palette surfaces: search in ink / paper / lagoon,
+  admin in ledger / terminal / graphite. Observed index volume that day: **430–436 articles**,
+  far below the "~2000 per cycle" figure stated in `CLAUDE.md` (gap 29).

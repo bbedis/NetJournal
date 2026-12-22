@@ -1,9 +1,138 @@
 # NetJournal Progress Report
 
-**Last Updated:** 2026-12-20  
-**Status:** News/article providers written, **310 backend tests / 0 failures**, work uncommitted on
-`feat/market-admin-console`. The 62-second "hang" was a real bug — a unit test making live HTTP
-calls; root-caused and fixed, see the 2026-12-20 section at the bottom.
+**Last Updated:** 2026-12-22  
+**Status:** **335 backend tests / 0 failures** (9 suites), **120 frontend unit tests / 0 failures**.
+Work in progress on `feat/market-admin-console`. The source registry, per-provider cadence and the
+quota gate are implemented and seeded — see the 2026-12-22 section below.
+
+---
+
+## 2026-12-22 — The source registry moved into the database
+
+`docs/superpowers/specs/2026-12-22-news-source-cadence-{design,plan}.md`. Eight commits, Phases 1-8
+of the plan; Phase 9 (an admin console for this registry) is **not started** and is a UI decision
+that has not been taken.
+
+**What changed.** The collector's provider/source registry, its scheduling and its quota accounting
+were configuration; they are now data.
+
+- `collector_source` (`docker/init-db.sql`) holds the 55 sources; `market_provider` gains
+  `cadence_minutes`; `MarketProvider` and its two repositories moved from `NetJournal.Market` into
+  `NetJournal.Shared` because **the quota belongs to the API key**, and one key can serve both
+  services — two registries would each hold half the truth and neither could close a gate the other
+  had already spent.
+- `ICollectorSourceRepository` is **read-only, one method**. An admin console is a separate decision;
+  widening the interface later is cheap, inventing CRUD nobody calls is not.
+- The handler re-reads the registry **every cycle** and builds a reader per row inside a try/catch,
+  so a source that cannot be built is logged and skipped rather than fatal.
+- **Cadence ≠ quota ≠ usage.** Cadence is a freshness knob; `rate_per_day` is the allowance;
+  `market_provider_usage` is what enforces it. The gate sits in `ConditionalFetcher`, **not** in the
+  handler — counting in the handler would bill calls the fetcher then skips on cooldown.
+- The attempt is counted **before** the request, so a 404 still costs its allowance.
+
+**A real bug found while finishing this, not during it.** `seed-collector.sql` enabled finnhub with a
+bare `UPDATE`, but `/docker-entrypoint-initdb.d` runs in *filename* order, so it ran **before**
+`seed-market.sql` — the file that creates the finnhub row. On a fresh volume the `UPDATE` matched
+zero rows and finnhub stayed a disabled placeholder with NULL limits, while the file's own comment
+claimed it was enabled. It looked correct only because it had been applied by hand to a dev database
+that already had market seeded. Now an upsert, so both orders converge. **A/B tested** against a
+throwaway `postgres:17`: old statement → `enabled = f`, NULL limits; shipped upsert →
+`enabled = t / 60 / 60`.
+
+**Phase 8 was wider than the plan said.** The plan scoped it to `docker-compose.e2e.full.yml`. Three
+stacks configured sources by env var, and Phase 4 had silently broken all three:
+
+| stack | state before this commit |
+|---|---|
+| `docker-compose.e2e.full.yml` | 9 sources via `Collector__Sources__*` — unread |
+| `docker-compose.collector.real.yml` | the same 9 — unread; this is the **live-strict gate** stack |
+| `docker-compose.dev.yml` | mounted **no** collector seed at all → an empty registry on a fresh volume |
+
+All three now mount a seed. The two live stacks share `docker/seed-collector-e2e.sql`: their nine
+feeds were byte-identical, so one file serves both and the list cannot drift between them.
+`docker-compose.market.e2e.yml` runs no collector and is unaffected.
+
+**Executed, not read:**
+
+- `dotnet test src/backend/` → **9 suites, 335 tests, 0 failures** (Shared.Unit 4, Annotator.Unit 19,
+  Search.Unit 53, Market.Unit 122, Annotator.Integration 6, Collector.Unit 67, Shared.Integration 17,
+  Search.Integration 9, Market.Integration 38). All nine projects ran; an earlier run had silently
+  skipped `Shared.Unit.Tests`.
+- Fresh-volume seed applied to a throwaway `postgres:17` → 15 providers, 55 sources, 39 linked,
+  **0 dangling FKs**, no init error. The entrypoint runs init scripts with `ON_ERROR_STOP=1`, so a
+  clean run also proves every statement executed.
+- The finnhub A/B above.
+- The three feed-name lists (seed, `collector-real-feeds.spec.ts`,
+  `verify-collector-real-feeds.sh`) cross-checked programmatically — they agree.
+- The seed applied to the live dev database, and re-applied to confirm idempotency (0 new rows).
+
+**Not verified — stated plainly:**
+
+- **No e2e suite exercises the cadence itself.** The gate is covered by unit tests only; nothing
+  proves end-to-end that a source is skipped for cadence reasons.
+- The collector has **not** been run against the new registry inside Docker, and the dev stack was
+  **not started** for this change.
+- `docker compose config` was not re-run on `docker-compose.collector.real.yml`; it was parsed as
+  YAML and its service/env shape inspected, which is weaker.
+- The published provider limits are **documentation figures, not measurements**. Newsdata's unit is
+  *credits* and it is **not verified that one request costs one credit** — hence `rate_per_day =
+  NULL` for newsdata in the seed. A wrong allowance is worse than none: the counter would close the
+  gate early and look like a dead collector.
+- `Collector.Sources` in `appsettings.Development.json` is **dead config** — 55 entries nothing
+  reads. Left in place as the provenance the seed was generated from; `docker-compose.dev.yml` says
+  plainly not to edit it expecting a change.
+- **No e2e suite was run.** The Cypress and Playwright suites were not executed for this change.
+
+---
+
+## 2026-12-21 — Market articles: sources became mandatory
+
+The AI-written market notes were being generated from market data alone. Three defects, all in
+`NetJournal.Market`, all found by reading the code rather than by a failing test:
+
+1. **No source was required.** A candidate could be written from quotes with no collected article
+   behind it, so the model had nothing to explain the move with. Generation now *requires* at
+   least one collected article, and regeneration is **cancelled** (not silently rewritten) when
+   none exists — publishing `MarketChanges.Regenerated` so the console refreshes.
+2. **The lookup was too narrow and had no fallback.** It searched the instrument's full legal name
+   ("Apple Inc.") against titles only. It now searches a distinctive token then the symbol, against
+   **title or annotation tag**, within a 3-day window of the quote date, falling back to GDELT
+   (free, key-less) behind the `INewsSource` abstraction when the local corpus is empty.
+3. **The prompt never asked for the cause.** The required sections were *what moved → context →
+   to watch → limits*; there was no section for an explanation, the causation rule banned causes
+   outright, and both provenance lines told the model its only source was quotes while the context
+   block was simultaneously handing it news. Added a **"Ce qui l'explique / What explains it"**
+   section, made causation *attributed* rather than banned (a cause may be stated only when a
+   source states it, naming it), and corrected both provenance lines.
+
+Two bugs surfaced while testing this, neither visible to a unit test:
+
+- **`42P08: could not determine data type of parameter`** — the new window filter put a possibly-null
+  parameter into `@Since IS NULL OR …`, which Postgres cannot type. Fixed by following the file's own
+  convention (`GetByStatusAsync`): two SQL variants chosen in C#. Caught only by a new Testcontainers
+  test, which also pins the PascalCase `metadata->'Tags'` key that `AnnotateHandler` serializes.
+- **GDELT timestamps were an hour off** on a CET host — `DateTimeStyles.AssumeUniversal` alone returns a
+  *local-kind* `DateTime` (12:00Z became 13:00). Fixed with `AdjustToUniversal`.
+
+**Verified:** `dotnet test src/backend/` → 321 tests, 0 failures. `npm run test:unit` → 120, 0 failures.
+Market image rebuilt and all containers up on it.
+
+| Suite | Tests | Result |
+|---|---|---|
+| Shared.Unit | 4 | ✅ |
+| Shared.Integration | 12 | ✅ |
+| Annotator.Unit | 19 | ✅ |
+| Annotator.Integration | 6 | ✅ |
+| Search.Unit | 53 | ✅ |
+| Search.Integration | 9 | ✅ |
+| Collector.Unit | 58 | ✅ |
+| Market.Unit | 122 | ✅ |
+| Market.Integration | 38 | ✅ |
+| **Backend total** | **321** | **0 failures** |
+| Frontend unit (Vitest, 9 files) | 120 | ✅ |
+
+**Not verified:** no article has been regenerated end-to-end since these changes, so the new
+"explains it" section has not been seen in real output. GDELT has never been called live.
 
 ---
 
@@ -38,9 +167,10 @@ calls; root-caused and fixed, see the 2026-12-20 section at the bottom.
 
 ## ✅ Test Suite Status
 
-⚠️ **Superseded 2026-12-20** — the table below is the 2026-12-17 snapshot and is stale (it predates
-the news reader and the market-admin work). Current counts: **310 tests, 0 failures**, in the table
-in the "News / Article Providers (2026-12-20)" section at the bottom.
+⚠️ **Superseded 2026-12-22** — the table below is the 2026-12-17 snapshot and is stale (it predates
+the news reader, the market-admin work, the 2026-12-21 market-article changes and the 2026-12-22
+source-registry move). Current counts: **335 backend tests, 0 failures** across 9 suites —
+per-project breakdown in the 2026-12-22 section at the top of this file.
 
 ### Backend (.NET)
 **Total: 183 tests, all green** (verified 2026-12-17)
@@ -614,10 +744,11 @@ keep logging an isolated-source warning each cycle. Both behaviours are upstream
 
 ## Still open
 
-- **`docker-compose.e2e.full.yml` still sets only `ASPNETCORE_ENVIRONMENT`.** Its gate is green
-  because of the env-var source injection, so it is *not* broken — but it would silently collect
-  nothing if that injection were ever removed. Left alone deliberately: it is the deterministic
-  gate and was not part of this request.
+- ~~**`docker-compose.e2e.full.yml` still sets only `ASPNETCORE_ENVIRONMENT`.**~~ — **moot as of
+  2026-12-22.** The env-var injection this note was guarding has been removed (the list moved into
+  the database) and replaced by a seed mount, in that stack and in
+  `docker-compose.collector.real.yml`. The risk it described — silently collecting nothing — came
+  true for three stacks and is fixed; see the 2026-12-22 section at the top.
 - **The collector Docker image is 3 days old** (`ghcr.io/bbedis/netjournal-collector:latest`,
   `pull_policy: if_not_present`) and predates `NewsReader`. A compose `up` will reuse the stale image
   and collect **zero** news articles. `docker compose build collector` is required first.
