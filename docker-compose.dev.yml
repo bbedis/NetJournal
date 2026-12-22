@@ -4,10 +4,14 @@
 # a bug cannot reproduce here and vanish there. Each tag below was checked to exist upstream
 # with `docker manifest inspect`; that proves the tag exists, NOT that it is the newest one.
 #
-# The collector is deliberately given NO Collector__Sources__* override: the dev feed list in
-# NetJournal.Collector/appsettings.Development.json stays the single source of truth for this
-# stack. A third hand-copied feed list is exactly the drift that had left k8s/01-configmap.yaml
-# eight feeds behind (SPEC.md gap 1).
+# The collector reads its feed list from the database — collector_source, seeded by
+# docker/seed-collector.sql below — so it is given NO Collector__Sources__* override: those env
+# vars are read by nothing since the list moved out of config. A third hand-copied feed list is
+# exactly the drift that had left k8s/01-configmap.yaml eight feeds behind (SPEC.md gap 1).
+#
+# ⚠ Collector.Sources in NetJournal.Collector/appsettings.Development.json is now DEAD config:
+# the 55 entries there are unread, and seed-collector.sql was generated from them. Do not edit
+# the appsettings block expecting the stack to change — edit the seed.
 #
 # Market is part of this product, not a separate stack (it used to live in
 # docker-compose.market.dev.yml, now deleted): it shares this Postgres, this broker and this
@@ -32,9 +36,11 @@ services:
       # pre-existing pgdata keeps its old schema — `docker compose down -v` to re-materialise.
       # Same rule for the two SQL files below: on an existing volume they are NOT re-applied.
       - pgdata:/var/lib/postgresql/data
-      # Alphabetical order: init-db.sql (schema, incl. the 7 market_* tables) then
+      # Alphabetical order: init-db.sql (schema, incl. the 7 market_* tables and collector_source)
+      # then seed-collector.sql (the collector's providers, quotas and 55 feeds) then
       # seed-market.sql (verified providers + the curated instrument list).
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+      - ./docker/seed-collector.sql:/docker-entrypoint-initdb.d/seed-collector.sql:ro
       - ./docker/seed-market.sql:/docker-entrypoint-initdb.d/seed-market.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U netjournal -d netjournal"]
