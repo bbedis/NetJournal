@@ -12,6 +12,7 @@ using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Application.Handlers;
 using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Market.Infrastructure.Llm;
 using NetJournal.Market.Infrastructure.Market;
 using NetJournal.Market.Infrastructure.Repositories;

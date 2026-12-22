@@ -4,7 +4,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Application.Handlers;
 using NetJournal.Market.Domain.Abstractions;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NSubstitute;
 
 namespace NetJournal.Market.Unit.Tests.Application;

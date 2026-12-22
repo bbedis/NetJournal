@@ -1,5 +1,6 @@
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared;
 
 namespace NetJournal.Market.Application;
