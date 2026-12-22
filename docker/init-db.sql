@@ -61,6 +61,37 @@ CREATE TABLE IF NOT EXISTS market_provider_usage (
     PRIMARY KEY (provider_id, usage_date)
 );
 
+-- The provider registry and the counter above are SHARED with the Collector, not duplicated:
+-- the quota belongs to the API key, and one key can serve both services, so two registries would
+-- each hold half the truth and neither could close a gate the other had already spent.
+--
+-- cadence_minutes: how often a source on this key is worth fetching, independent of the global
+-- poll interval. NULL = unscheduled (polled every cycle). It is a FRESHNESS knob, not a quota —
+-- rate_per_day is the quota, and market_provider_usage is what enforces it.
+--
+-- There is deliberately NO key_env column: auth_header above already stores the ENV VAR NAME and
+-- never a key value. Forking that into a second column would fork the rule that keeps credentials
+-- out of the database.
+ALTER TABLE market_provider ADD COLUMN IF NOT EXISTS cadence_minutes INT;
+
+-- The Collector's source list, moving out of Collector:Sources configuration so that one list
+-- exists instead of a running config and a k8s manifest that drift apart. provider_id points at
+-- the SHARED registry above; url stays the source_cache key, so it stays unique and keyless.
+CREATE TABLE IF NOT EXISTS collector_source (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    type            TEXT NOT NULL,        -- rss | api | scraper | news
+    url             TEXT NOT NULL UNIQUE,
+    name            TEXT,
+    rate_limit      INT  NOT NULL DEFAULT 5,
+    provider_id     UUID REFERENCES market_provider(id),
+    cadence_minutes INT,                  -- NULL = fall back to the provider's; else unscheduled
+    css_selector    TEXT,                 -- scraper only
+    article_xpath   TEXT,                 -- scraper only
+    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS market_instrument (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     symbol           TEXT NOT NULL,
