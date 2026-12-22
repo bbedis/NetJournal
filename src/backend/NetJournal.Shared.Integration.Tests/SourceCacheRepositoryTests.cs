@@ -78,6 +78,21 @@ public class SourceCacheRepositoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GetAsync_ReadsUpdatedAt_AsLastWriteNotNullLastSuccess()
+    {
+        // updated_at is the row's own stamp: a 304 and a 429 both bump it. It is read so an
+        // operator can see when a source was last looked at — never as "last time we got
+        // articles", which is why the value is named LastWrittenAtUtc and not LastSuccessAtUtc.
+        const string url = "https://example.com/rss";
+        await _repo.UpsertAsync(new SourceCacheEntry(url, "\"v1\"", null, null));
+
+        var found = await _repo.GetAsync(url);
+
+        found!.LastWrittenAtUtc.Should().NotBeNull();
+        found.LastWrittenAtUtc!.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
     public async Task UpsertAsync_Nulls_RoundtripAsNulls()
     {
         var entry = new SourceCacheEntry("https://example.com/rss", null, null, null);

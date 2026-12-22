@@ -29,6 +29,7 @@ public sealed class SourceCacheRepository(string connectionString) : ISourceCach
         public string? ETag { get; set; }
         public DateTime? LastModified { get; set; }
         public DateTime? NextAttemptAt { get; set; }
+        public DateTime? UpdatedAt { get; set; }
     }
 
     public async Task<SourceCacheEntry?> GetAsync(string sourceUrl, CancellationToken ct = default)
@@ -39,12 +40,12 @@ public sealed class SourceCacheRepository(string connectionString) : ISourceCach
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
         var row = await conn.QueryFirstOrDefaultAsync<CacheRow>(
-            "SELECT etag, last_modified, next_attempt_at FROM source_cache WHERE source_url = @SourceUrl",
+            "SELECT etag, last_modified, next_attempt_at, updated_at FROM source_cache WHERE source_url = @SourceUrl",
             new { SourceUrl = sourceUrl }).ConfigureAwait(false);
 
         return row is null
             ? null
-            : new SourceCacheEntry(sourceUrl, row.ETag, row.LastModified, row.NextAttemptAt);
+            : new SourceCacheEntry(sourceUrl, row.ETag, row.LastModified, row.NextAttemptAt, row.UpdatedAt);
     }
 
     public async Task UpsertAsync(SourceCacheEntry entry, CancellationToken ct = default)
