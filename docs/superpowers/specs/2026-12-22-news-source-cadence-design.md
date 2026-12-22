@@ -244,49 +244,52 @@ limit edit takes effect on the next cycle. Cost: one query per cycle, against 55
 
 ### (f) Count attempts like Market — **decided by the requester, 2026-12-22**
 
-`collector_provider_usage`, incremented **before** the request. The earlier version of this document
-listed quota accounting as a non-goal; that is reversed, and the reason is the Market comment at
-fact 2 — deriving usage from successes silently under-counts every failed call.
+A usage counter, incremented **before** the request. The earlier version of this document listed quota
+accounting as a non-goal; that is reversed, and the reason is the Market comment at fact 2 — deriving
+usage from successes silently under-counts every failed call.
+
+### (g) ONE shared registry for both services — **decided by the requester, 2026-12-22**
+
+The earlier draft proposed a separate `collector_provider` + `collector_provider_usage`. **Reversed.**
+The quota is a property of the *API key*, and one key can serve both Market and the Collector — so two
+registries would each hold half the truth and neither could close a gate that the other had already
+spent. The registry and the counter are shared; Market's admin console is the NetJournal admin
+console, because Market is part of NetJournal.
+
+**The overlap is real but small, and today it is dormant.** `FINNHUB_API_KEY` is the only key named by
+both sides (measured 2026-12-22: Market seeds `EODHD, TWELVEDATA, ALPHAVANTAGE, TIINGO, MARKETSTACK,
+FMP, FINNHUB, POLYGON`; the Collector uses `FINNHUB, GUARDIAN, MARKETAUX, NEWDATA`). But Market has
+**no finnhub implementation** — `MarketDataProviderFactory` knows eight providers and finnhub is a
+seeded placeholder with `enabled = FALSE` and `NULL` limits. So the Collector's finnhub spend is
+currently the whole spend, and this design is about what must be true *when someone adds one*.
+
+**The split is derived, not a column.** A provider row cannot carry a `kind` of `market` or `news`,
+because finnhub would need to be both. Which providers serve which purpose falls out of who references
+them: `market_instrument.provider_id` for market data, `collector_source.provider_id` for articles.
+finnhub appears in both lists. That is the correct model and it costs no discriminator.
 
 ---
 
 ## Design (what changes)
 
-### Schema — three tables, in **both** DDL files
+### Schema — ONE new table, plus two columns on the existing registry
+
+The registry and the counter are **not** duplicated (approach g). `market_provider` and
+`market_provider_usage` already exist and already hold the right shape, so the news providers are
+*added to them* rather than given a parallel pair of tables.
+
+**New table — the collector's source list only:**
 
 ```sql
--- News/API provider registry. KeyEnv stores the ENV VAR NAME, never a key value: the same rule
--- market_provider.auth_header follows, and for the same reason.
-CREATE TABLE IF NOT EXISTS collector_provider (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name            TEXT UNIQUE NOT NULL,
-    key_env         TEXT,                 -- env var holding the credential; NULL = no key needed
-    rate_per_min    INT,                  -- the provider's own published allowance
-    rate_per_day    INT,
-    cadence_minutes INT,                  -- how often a source on this key is worth fetching
-    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- Attempts per provider per GMT day, incremented BEFORE the request so a 404/429 is never
--- invisible. Mirrors market_provider_usage.
-CREATE TABLE IF NOT EXISTS collector_provider_usage (
-    provider_id UUID NOT NULL REFERENCES collector_provider(id),
-    usage_date  DATE NOT NULL,
-    calls       INT  NOT NULL DEFAULT 0,
-    PRIMARY KEY (provider_id, usage_date)
-);
-
--- The source list, moving out of Collector:Sources config. Url stays the cache key, so it stays
--- unique and keyless.
+-- The collector's source list, moving out of Collector:Sources config. Url stays the cache key, so
+-- it stays unique and keyless. provider_id points at the SHARED market_provider registry.
 CREATE TABLE IF NOT EXISTS collector_source (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     type            TEXT NOT NULL,        -- rss | api | scraper | news
     url             TEXT NOT NULL UNIQUE,
     name            TEXT,
     rate_limit      INT  NOT NULL DEFAULT 5,
-    provider_id     UUID REFERENCES collector_provider(id),  -- news only
+    provider_id     UUID REFERENCES market_provider(id),
     cadence_minutes INT,                  -- NULL = fall back to the provider's; else unscheduled
     css_selector    TEXT,                 -- scraper only
     article_xpath   TEXT,                 -- scraper only
@@ -296,8 +299,37 @@ CREATE TABLE IF NOT EXISTS collector_source (
 );
 ```
 
-`source_cache` gains **nothing**. `next_attempt_at` is already the gate; `updated_at` is already
+**Two columns added to `market_provider`** — both nullable, so no existing row changes meaning:
+
+```sql
+ALTER TABLE market_provider ADD COLUMN IF NOT EXISTS key_env         TEXT;
+ALTER TABLE market_provider ADD COLUMN IF NOT EXISTS cadence_minutes INT;
+```
+
+`key_env` duplicates what `auth_header` already does — **`auth_header` is the column to use**, and
+`key_env` is *not* added. It is recorded here only because the first draft of this document invented
+it; `auth_header` already stores the env var NAME and that rule is not to be forked.
+
+So the only DDL that is genuinely new is `collector_source`, plus `cadence_minutes` on
+`market_provider`. Everything else already exists.
+
+**`source_cache` gains nothing.** `next_attempt_at` is already the gate; `updated_at` is already
 maintained and simply needs to be *read* (see below).
+
+### What the shared registry means in practice
+
+- **`market_provider` gains three rows** — marketaux, guardian, newsdata. finnhub is already there
+  (`docker/seed-market.sql:56`) as `enabled = FALSE` with `NULL` limits; it needs its limits filled in
+  and, if the Collector is to use it, `enabled = TRUE`.
+- **One counter, one cap.** Both services increment `market_provider_usage` before the request, so a
+  provider used by both is spent from a single daily allowance. That is the guarantee the requester
+  asked for, and it falls out of sharing the table rather than from any new code.
+- **`bnp-rss` is a provider row** with `auth_header = NULL` and no quotas, referenced by the 32 BNP
+  feeds — the same shape `market_provider` already gives `frankfurter` and `yahoo`. It groups them in
+  the admin instead of leaving 32 anonymous rows.
+- **The admin console is Market's.** It already has `features/providers`; it gains a view of which
+  collector sources use each provider. Whether that is a second section or a column on the existing
+  one is a UI decision, not a schema one.
 
 ### What stays in code, and why
 

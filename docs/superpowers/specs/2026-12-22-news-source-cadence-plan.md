@@ -2,130 +2,134 @@
 
 Date: 2026-12-22 · Spec : [`2026-12-22-news-source-cadence-design.md`](./2026-12-22-news-source-cadence-design.md)
 · Status: **DRAFT — not executed past Phase 0.**
-· **Amended 2026-12-22 (2nd):** the previous version of this plan (4 phases, "~15 lines across 3 files
-  + 9 tests", *"no new table"*) is **dead**. The requester redirected the scope to a database-backed
-  registry with quota accounting. Phases 1-4 of the old plan are gone; the one piece that survives is
-  recorded below.
+· **Amended 2026-12-22 (3rd):** the registry is **shared with Market**, not a parallel
+  `collector_provider` pair. That reverses the previous draft and changes Phases 1-3 entirely.
 
 Decided by the requester 2026-12-22:
-- cadence unit is **per provider** (the API key is the quota unit);
-- the mechanism applies to **every source type**;
-- scope is the **collector only** — the frontend items in `SPEC.md` §5.5 are not part of this;
-- **providers AND sources move into the database**, mirroring `market_provider`;
+- cadence unit is **per provider** (the API key is the quota unit); the mechanism applies to **every
+  source type**; scope is the **collector only** for the frontend items in `SPEC.md` §5.5;
+- **providers AND sources move into the database**, mirroring the market pattern;
 - the collector **re-reads the registry each cycle**;
-- **attempts are counted** per provider per day, like `market_provider_usage`.
+- **attempts are counted** per provider per day, like `market_provider_usage`;
+- **ONE shared registry for both services** — Market's admin console is the NetJournal admin console,
+  because Market is part of NetJournal;
+- **marketaux `limit=50` → `limit=3`** (the free tier returns 3 articles per request) — **done**;
+- the 32 BNP feeds are **regrouped as `bnp-rss`**, and they **stay** (BNP moved their RSS links; the
+  feeds are empty pending an upstream fix).
 
 **Legend**: ✅ à faire · 🔴 test d'abord (TDD) · 🟢 implémentation · 🧪 validation.
 
-**Estimated size**: this is a sprint, not a patch — 3 tables, 2 DDL mirrors, 2 repositories, a
-lifecycle change in `Program.cs` + `CollectArticlesHandler`, a reworked `NewsReaderBuilder`, a quota
-gate in `ConditionalFetcher`, and a re-seeded e2e stack. **Do not estimate it in lines.** The old
-estimate was wrong by an order of magnitude and is not repeated here.
+**Estimated size**: measured, not guessed — **1 genuinely new table**, 1 new column, **12 files** to
+move the provider concern into `Shared`, plus the loading/gate/seed work. The previous draft's
+"3 tables / 2 repositories" is dead; two of those three tables already exist.
 
 ---
 
-## Already built (green, before the redirect)
+## Already built (committed `78c5334`, green)
 
-Kept as-is — the mechanism is orthogonal to where configuration lives:
-
-- `SourceConfig.CadenceMinutes` (`Domain/ValueObjects/SourceConfig.cs`)
+- `SourceConfig.CadenceMinutes`
 - the `ConditionalFetcher` anchor: 2xx and 304 anchor `next_attempt_at` instead of clearing it;
-  429 persists the later of `Retry-After` and the cadence; a scheduled skip no longer logs "cooldown"
-- 4 new tests — `ConditionalFetcher.Unit.Tests` was **62/62 green** at the moment of the redirect
+  a 429 persists the later of `Retry-After` and the cadence; a scheduled skip no longer logs "cooldown"
+- 4 new tests — `NetJournal.Collector.Unit.Tests` was **62/62** at commit time
 
-Correction to the old plan, recorded so it is not repeated: it said the 429 branch would take the
-later of the two values with *"one `Math.Max`"*. **`System.Math` has no `DateTime` overload** — the
-code did not compile. It is a comparison now.
+Note: `System.Math` has **no `DateTime` overload**, so the 429 branch compares rather than calling
+`Math.Max`. Do not repeat the earlier plan's "one `Math.Max`".
 
 ---
 
-## Phase 0 — Cadrage (blocking)
+## Phase 0 — Cadrage
 
-### T0.1 ✅ Resolve the five open decisions
+### T0.1 ✅ The quota numbers are now verified, not aggregated
 
-The design lists them; none may be assumed. The two that block code:
+Read off each provider's **own** documentation on 2026-12-22. Two of the earlier aggregator figures
+were **wrong** and the design was sized against them:
 
-- **Open decision 3 — the cadence values.** No number is decided. With `rate_per_day` counted, the
-  cadence is a freshness choice, not a quota calculation. *The old 360-min proposal and the
-  per-provider spread are both void.*
-- **Open decision 5 — the `rate_per_day` values to seed.** Seeding a wrong allowance is worse than
-  seeding none: the counter would close the gate early and silently. Guardian's published figure is
-  disputed (100 vs 500/day) and newsdata's unit is credits, not requests, unverified.
+| provider | per min | per day | per month | articles/req | source |
+|---|---|---|---|---|---|
+| marketaux | — | **25** | — | **3** | marketaux.com/pricing |
+| finnhub | **60** | — | — | — | finnhub.io/pricing (+30 calls/sec, all plans) |
+| guardian | **1 call/sec** | **500** | — | — | open-platform.theguardian.com/access/ |
+| newsdata | 30 credits / 15 min | **200 credits** | — | 10 max | newsdata.io/documentation/api-rate-limit |
 
-The others do not block Phase 1. **Open decision 4 is resolved** (the requester, 2026-12-22: BNP moved
-their RSS links, the feeds are empty pending a fix, and **the sources stay** — replacing the URLs later
-is a data edit). The admin console and the repository location are free choices.
+Corrections: marketaux is **25/day, not 100** (4× tighter); guardian is **500/day, not the disputed
+100**. Neither publishes a monthly figure.
 
-### T0.2 ✅ Confirm the working tree
+### T0.2 ✅ Cadence values — proposed from the real caps
 
-`git status` — branch `feat/market-admin-console` with a large uncommitted diff. Nothing else should
-be staged with this change.
+Rule: ≤ 25% of the real published daily cap, rounded **up** (longer = safer).
+
+| provider | real cap | sources | cadence | calls/day | share |
+|---|---|---|---|---|---|
+| marketaux | 25/day | 2 | **480 min** | 6 | 24% |
+| guardian | 500/day | 2 | **30 min** | 96 | 19% |
+| newsdata | 200 credits/day | 2 | **60 min** | 48 | 24% |
+| finnhub | no daily cap (60/min) | 1 | **60 min** | 24 | n/a |
+
+The anchor is a **floor, not a ceiling**: a cadence longer than the global poll still throttles, so
+marketaux at 480 min is fetched every 8 h even though the global poll is 6 h. At 6 h it would be 32%
+of a 25/day cap.
+
+### T0.3 ✅ Confirm the working tree
+
+`git status` — branch `feat/market-admin-console`, large uncommitted diff. Stage only this change.
 
 ---
 
 ## Phase 1 — Schema
 
-### T1.1 🟢 `docker/init-db.sql` — three tables
+### T1.1 🟢 ONE new table: `collector_source`
 
-`collector_provider`, `collector_provider_usage`, `collector_source` per the design's §Design.
-`source_cache` gains **nothing**.
+Per the design's §Design. `provider_id REFERENCES market_provider(id)` — the registry is shared, so
+the new table points at it rather than duplicating it.
 
-### T1.2 🟢 `k8s/10-postgres.yaml` — the same DDL, mirrored
+### T1.2 🟢 ONE new column: `market_provider.cadence_minutes`
 
-**Not optional, but weigh it.** The two files are mirrors (the k8s file says so at line 39, and commit
-`254c83d` exists to fix exactly this omission for the market tables). Only `docker/init-db.sql` is
-*exercised* — the manifest has never been applied to any cluster — so a divergence here is latent, not
-a live outage. Keep them in step anyway; the repo has already paid for it once.
+Nullable, so no existing row changes meaning. **Do not add `key_env`** — `auth_header` already stores
+the env var NAME and that rule is not to be forked.
 
-### T1.3 🧪 Validation
+### T1.3 🟢 Both DDL files
 
-`docker compose -f docker-compose.dev.yml up -d postgres` then `\d collector_source` — or simply
-`psql -c '\d collector_provider'`. A table that does not create is the cheapest failure to find now.
+`docker/init-db.sql` **and** `k8s/10-postgres.yaml`. The manifest has never been applied, so a
+divergence there is latent rather than live — but commit `254c83d` exists to fix exactly this
+omission, so keep them in step.
 
----
+### T1.4 🧪 Validation
 
-## Phase 2 — Domain & abstractions
-
-### T2.1 🟢 Entities
-
-`CollectorProvider` and `CollectorSource` records in
-`NetJournal.Collector/Domain/Entities`, shaped after `MarketProvider` (which carries
-`Id, Name, BaseUrl, AuthHeader, RatePerMin, RatePerDay, RatePerMonth, Enabled`).
-
-`CollectorProvider.KeyEnv` stores the **env var name**, never a key value — the rule
-`market_provider.auth_header` follows and the rule `NewsReaderBuilder` already obeys.
-
-### T2.2 🟢 Repository interfaces
-
-`ICollectorProviderRepository`, `ICollectorSourceRepository`, `ICollectorProviderUsageRepository` in
-`NetJournal.Collector/Domain/Abstractions`, mirroring Market's three. `IMarketProviderUsageRepository`
-is the template: `CountCallsAsync(providerId, from, to)` and `RecordCallAsync(providerId, day)`, with
-the *"BEFORE issuing the request"* contract in its doc-comment.
+`docker compose -f docker-compose.dev.yml up -d postgres`, then `\d collector_source`.
 
 ---
 
-## Phase 3 — Infrastructure (Npgsql confined here)
+## Phase 2 — Move the provider concern into `Shared`
 
-### T3.1 🟢 The three repositories
+**This is the structural cost of a shared registry and it was not in the previous draft.**
 
-`NetJournal.Collector/Infrastructure/Repositories`, shaped after
-`PostgresMarketProviderRepository` / `PostgresMarketProviderUsageRepository`. **I1**: Npgsql and
-Dapper appear here and nowhere else in the collector.
+`MarketProvider`, `IMarketProviderRepository` and `IMarketProviderUsageRepository` are referenced by
+**12 files**, all inside `NetJournal.Market` and its two test projects. **No other project references
+`NetJournal.Market`** — so the Collector cannot reuse them as they stand, and must not take a project
+reference to a sibling service.
 
-`RecordCallAsync` is an upsert on `(provider_id, usage_date)` — `ON CONFLICT ... DO UPDATE SET calls =
-calls + 1`.
+### T2.1 🟢 Move the three types to `NetJournal.Shared`
+
+Namespace and `using` changes only — **no behaviour change**. Market keeps working; the Collector gains
+access to the same registry and the same counter.
+
+### T2.2 🧪 Validation
+
+`dotnet test src/backend/` — the Market suites must be unchanged in count and green. A rename that
+breaks Market's quota gate is the failure this phase exists to catch.
+
+---
+
+## Phase 3 — The source repository
+
+### T3.1 🟢 `CollectorSource` entity + `ICollectorSourceRepository` + Postgres implementation
+
+Shaped after the market repositories. **I1**: Npgsql and Dapper stay confined to the repository.
 
 ### T3.2 🟢 Read `source_cache.updated_at`
 
-`SourceCacheRepository.CacheRow` gains the column and `SourceCacheEntry` gains the field
-(`NetJournal.Shared` — the one shared-project edit this change needs). Its doc-comment must say the
-value is **last write, not last success**: a 304 and a 429 both bump it.
-
-### T3.3 🔴 Integration tests
-
-`NetJournal.Collector.Integration.Tests` — does that project exist? **Check before writing.** The
-counter's upsert and the source listing are the two worth covering against a real Postgres;
-`NetJournal.Shared.Integration.Tests/SourceCacheRepositoryTests.cs` is the precedent.
+`CacheRow` gains the column; `SourceCacheEntry` gains the field. Its doc-comment must say the value is
+**last write, not last success** — a 304 and a 429 both bump it.
 
 ---
 
@@ -134,23 +138,19 @@ counter's upsert and the source listing are the two worth covering against a rea
 ### T4.1 🟢 `Program.cs`
 
 Delete the `Collector:Sources` binding (`:60`) and the per-source `ISourceReader` singletons
-(`:61-65`). Register the three repositories. The four `ISourceReaderBuilder` singletons and
+(`:61-65`). Register the source repository. The four `ISourceReaderBuilder` singletons and
 `ISourceReaderFactory` stay.
 
-### T4.2 🔴 `CollectArticlesHandler` — read the registry per cycle (TDD)
-
-`IEnumerable<ISourceReader>` → `ICollectorSourceRepository` + `ICollectorProviderRepository`; build a
-reader per enabled source through the existing factory. Tests first:
+### T4.2 🔴 The handler reads the registry per cycle (TDD)
 
 - `DisabledSource_ShouldNotBeFetched`
 - `SourceFromDatabase_ShouldReachTheReader_WithItsCadence`
 
 ### T4.3 🔴 A missing key skips the source, loudly (TDD)
 
-`ProviderWithoutKey_ShouldSkipTheSource_WithALoudLog`. **This is a behavior change from today**: a
-missing key currently throws while DI resolves, so a misconfigured deployment fails at boot and is
-visible immediately. With providers in the DB it would throw *per source, per cycle*. Converting it to
-a skipped source with a loud log is deliberate, and it must be a decision, not a side effect.
+**A behavior change from today**: a missing key currently throws while DI resolves, so a misconfigured
+deployment fails at boot and is visible. With providers in the DB it would throw *per source, per
+cycle*. Converting it to a skipped source with a loud log is deliberate.
 
 ---
 
@@ -158,9 +158,8 @@ a skipped source with a loud log is deliberate, and it must be a decision, not a
 
 ### T5.1 🟢 The provider table comes from the DB
 
-`Providers` static dictionary → repository lookup. **`NewsShape` stays in code** — it is field names
-read off live APIs, and a wrong value in a console would silently empty the corpus rather than fail.
-An unlisted provider still throws (`UnknownProvider_ShouldThrow` keeps passing).
+**`NewsShape` stays in code** — it is field names read off live APIs, and a wrong value typed into a
+console would silently empty the corpus rather than fail. An unlisted provider still throws.
 
 ### T5.2 🟢 The cadence reaches the fetcher
 
@@ -168,118 +167,111 @@ An unlisted provider still throws (`UnknownProvider_ShouldThrow` keeps passing).
 cadence, and still must not put the API key, into `config.Url` — that value is the `source_cache` key
 and is printed in every log line.
 
-### T5.3 🔴 Tests
-
-`UnknownProvider_ShouldThrow` and `MissingKey_ShouldThrowNamingTheEnvVar` must be restated against the
-DB-backed table. `Key_ShouldReachTheRequest_ButNeverTheCacheKey` must keep passing unchanged — it is
-the guard on the credential rule.
-
 ---
 
 ## Phase 6 — Quota gate
 
-### T6.1 🔴 `ConditionalFetcher` — count before the request (TDD)
+### T6.1 🔴 Count the attempt before the request (TDD)
 
 `RecordCall_ShouldHappenBeforeTheRequest`: a 404 or a 429 still costs its allowance. This is the
-Market lesson (`IMarketProviderUsageRepository`'s doc-comment) and it is the reason the counter is not
-derived from successes.
+Market lesson and the reason the counter is not derived from successes.
 
 ### T6.2 🔴 The allowance closes the gate (TDD)
 
-`DailyAllowanceSpent_ShouldSkipSource_WithNoHttp`: `rate_per_day` set and today's count at or above
-it → skip with `CooldownActive`, anchored to the next GMT midnight, **no HTTP**.
+`DailyAllowanceSpent_ShouldSkipSource_WithNoHttp`: `rate_per_day` set and today's count at or above it
+→ skip with `CooldownActive`, anchored to the next GMT midnight, **no HTTP**.
 
 ### T6.3 🟢 The gate itself
 
-Beside the cadence anchor already built. A provider row can then stop collection with no cadence
-arithmetic at all, and the cadence stays a freshness knob rather than the only thing between us and a
-banned key.
+Because the counter is shared, a provider used by both services is spent from **one** daily allowance.
+That is the guarantee the requester asked for, and it falls out of sharing the table.
 
 ---
 
-## Phase 7 — The e2e stack (breaks if skipped)
+## Phase 7 — Seed
 
-### T7.1 🟢 Seed the sources the e2e suite asserts on
+### T7.1 🟢 Three new provider rows + finnhub's limits
 
-`docker-compose.e2e.full.yml:113-148` injects 9 sources by **environment variable**
-(`Collector__Sources__Count=9` + 36 lines). Those env vars stop being read. The 9 must become seeded
-`collector_source` rows, with `Name` values that still satisfy
-`tests/e2e/collector-real-feeds.spec.ts:66-69` (`SELECT DISTINCT source_name FROM articles`).
+marketaux, guardian, newsdata into `market_provider`. **finnhub is already there**
+(`docker/seed-market.sql:56`) as `enabled = FALSE` with `NULL` limits — fill in 60/min and decide
+whether the Collector's use flips it to `TRUE`.
 
-**Ordering matters**: this must land in the same change as T4.1, or the branch carries a collector
-that collects nothing and an e2e suite that fails on an empty `articles` table.
+**`bnp-rss` is a provider row** with `auth_header = NULL` and no quotas, referenced by the 32 BNP
+feeds — the shape `market_provider` already gives `frankfurter` and `yahoo`.
 
-### T7.2 🟢 Seed the source list
+Follow `docker/seed-market.sql`'s conventions: a header comment recording each quota's provenance and
+date, `ON CONFLICT (name) DO NOTHING`, and the note that it is applied separately because
+`init-db.sql` does not re-run on an existing volume.
 
-The **55 sources in `appsettings.Development.json`** (48 rss + 7 news) become rows. That is the list
-that runs: `docker-compose.dev.yml` injects no `Collector__Sources__*` of its own. Then bring
-`k8s/01-configmap.yaml` in line — it loses its 184 `COLLECTOR__SOURCES__*` lines and, with the
-registry in the database, has nothing left to carry.
+### T7.2 🟢 Seed the 55 sources
 
-**This is a sync, not a migration.** Per the requester (2026-12-22), *"dev = prod for now"* and the k8s
-manifest is *"set like dev"* — there is one environment, and the configmap is a stale mirror of it
-(behind by the 7 news sources and the BNP URL spelling), never having been applied to a cluster.
-
-**The provider half is not a question**: four `collector_provider` rows, seeded once, wherever a source
-names one.
+The list in `appsettings.Development.json` becomes rows. Then bring `k8s/01-configmap.yaml` in line —
+it loses its 184 `COLLECTOR__SOURCES__*` lines. That manifest has never been applied, so this is
+housekeeping on an unapplied file, not a migration.
 
 **The BNP feeds stay.** They are empty because BNP moved their RSS links, not because our config is
-wrong — verified 2026-12-22: the path BNP's own site publishes returns an empty `<channel>` with no
-items, in both language trees. Replacing those URLs once BNP's new links are known is a **data edit**,
-which is the point of the registry. Do not delete the 32 sources to make the logs quieter.
+wrong. Replacing those URLs once BNP's new links are known is a **data edit**. Do not delete the 32
+sources to make the logs quieter.
 
 ---
 
-## Phase 8 — Docs & clôture
+## Phase 8 — The e2e stack (breaks if skipped)
 
-### T8.1 ✅ `SPEC.md`
+### T8.1 🟢 Seed the sources the e2e suite asserts on
 
-§4.1 records the registry and the quota gate; §5.4 gap 27 moves from designed to implemented and
-records the scope redirect; gap 1 (the drift) is **closed by this change**, not fixed — say which;
-§6 records what was actually run.
+`docker-compose.e2e.full.yml:113-148` injects 9 sources by **environment variable**. Those env vars
+stop being read, so the 9 must become seeded `collector_source` rows whose `Name` still satisfies
+`tests/e2e/collector-real-feeds.spec.ts:66-69`.
 
-### T8.2 ✅ `PROGRESS.md`
+**Ordering matters**: this must land in the same change as T4.1, or the branch carries a collector that
+collects nothing and an e2e suite that fails on an empty `articles` table.
 
-What was executed, test counts as printed, and the fact that **no e2e suite exercises the cadence
-itself** (the e2e stack configures no news sources). Do not write that it was verified end-to-end
-unless it was.
+---
 
-### T8.3 🧪 Optional, only if a dev stack is brought up
+## Phase 9 — Admin console
 
-Bring the stack up and confirm in the logs that a news source is skipped on the second cycle while the
-RSS feeds keep polling, and that `collector_provider_usage` increments. **This spends real provider
-quota and needs the keys in a gitignored `.env`.** Skip it rather than fake it.
+### T9.1 ✅ Decide, then build
+
+Market's console already has `features/providers`. It gains a view of which collector sources use each
+provider. **The split is derived, not a column** — a provider cannot carry a `kind` of `market` or
+`news` because finnhub would need to be both; which providers serve which purpose falls out of
+`market_instrument.provider_id` vs `collector_source.provider_id`.
+
+Whether that is a second section or a column on the existing one is a UI decision. **Not started.**
+
+---
+
+## Phase 10 — Docs & clôture
+
+### T10.1 ✅ `SPEC.md`
+
+§4.1 records the registry and the quota gate; §5.4 gap 27 moves from designed to implemented; **gap 1
+is closed by this change** (one list) — say which; §6 records what was actually run.
+
+### T10.2 ✅ `PROGRESS.md`
+
+What was executed, test counts as printed, and that **no e2e suite exercises the cadence itself**.
 
 ---
 
 ## Risques & points de vigilance
 
-- **The e2e harness is the first casualty, not the last.** Phase 7 is not polish; without it the
-  branch has a collector that collects nothing.
-- **A missing key changes from fail-fast at boot to a per-cycle skip.** That is a real behavior
-  change (T4.3) and it makes a misconfiguration *quieter*. The log must be loud enough to notice.
-- **Seeding a wrong `rate_per_day` closes the gate early and looks like a dead collector.** Guardian's
-  figure is disputed and newsdata's unit is unverified. Seeding `NULL` (no allowance) is the safe
-  default; seeding a guessed number is not.
-- **The DDL lives in two mirrored files.** T1.2 is not optional.
-- **At the current dev cadence the cadence alone changes nothing.** Dev already polls at 6 h, so a
-  news source is fetched 4×/day before and after. The value is that shortening the *global* interval —
-  which `docker-compose.e2e.full.yml:154` already does, to 10 minutes — can no longer multiply
-  free-API calls. Do not claim a visible improvement from a dev `up`; there is none.
-- **Two sources on one key still make two calls per window.** The cadence is per-source (what the
-  existing schema gives us); the *allowance* is per-provider (what the quota unit implies) and is
-  enforced by the counter, which is shared across replicas. That combination is the answer to the
-  rejected key-level anchor row.
-- **`updated_at` is last *write*, not last *success*.** An operator reading it as "last collected
-  successfully" will be wrong after any 304 or 429.
-- **Do not widen `SourceConfig.Provider`** beyond `Type = "news"` — that would change behavior for the
-  48 RSS feeds.
+- **The e2e harness is the first casualty, not the last.** Phase 8 is not polish.
+- **Moving Market's provider types is a rename across 12 files.** Behaviour must not change; Phase 2's
+  validation exists to prove it.
+- **A missing key changes from fail-fast at boot to a per-cycle skip** — quieter by design, so the log
+  must be loud enough to notice.
+- **marketaux is the binding constraint at 25/day.** Seeding it from the old aggregator figure (100)
+  would allow 4× its real cap and the counter would never close before the provider bans the key.
+- **`updated_at` is last *write*, not last *success*.**
+- **At the current dev cadence the cadence alone changes nothing.** Dev polls at 6 h. The value is that
+  shortening the global interval can no longer multiply free-API calls.
+- **Do not widen `SourceConfig.Provider`** beyond `Type = "news"`.
 
 ## Hors périmètre
 
-- The admin console UI for the collector registry (open decision 1) — Market's is on this branch; a
-  second is separate work.
+- The admin console UI until T9.1 is decided.
 - Migrating `source_cache` off `source_url` as its key.
 - Changing the global polling interval, the 429 backoff, or `SourceConfig.RateLimit`'s meaning.
-- The Market collectors — untouched.
+- The Market collectors' own scheduling — they already anchor `NextAttemptAt`.
 - The frontend items in `SPEC.md` §5.5.
