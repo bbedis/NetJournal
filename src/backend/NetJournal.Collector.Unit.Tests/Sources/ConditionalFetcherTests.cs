@@ -67,6 +67,31 @@ public class ConditionalFetcherTests
     }
 
     [Fact]
+    public async Task FetchAsync_ProviderWithoutADailyCap_ShouldStillRecordTheAttempt()
+    {
+        // newsdata and finnhub are seeded with rate_per_day = NULL — no published daily cap — so
+        // they have a cadence but no allowance. The COUNT must still happen: Market splits it the
+        // same way (HasQuotaAsync checks a cap if one exists, then RecordCallAsync runs whatever
+        // the caps are). Counting only capped providers would mean a cap added later starts from
+        // zero with no history for the day, defeating "a lowered limit takes effect without a
+        // deploy". Found by reading the live usage table after a real cycle: neither provider had
+        // a row while marketaux and guardian did.
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var usage = Substitute.For<IMarketProviderUsageRepository>();
+        var providerId = Guid.NewGuid();
+        var handler = new FakeHttpHandler(FakeHttpHandler.Ok("<rss/>"));
+
+        var result = await NewFetcher(handler, cache,
+            providerId: providerId, ratePerDay: null, usage: usage).FetchAsync();
+
+        result.Kind.Should().Be(FetchResultKind.Content);
+        // Recorded, but never counted against an allowance that does not exist.
+        await usage.Received(1).RecordCallAsync(providerId, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>());
+        await usage.DidNotReceiveWithAnyArgs()
+            .CountCallsAsync(default, default, default, default);
+    }
+
+    [Fact]
     public async Task FetchAsync_DailyAllowanceSpent_ShouldSkipSource_WithNoHttp()
     {
         // The counter closes the gate: no download, no annotation, and the source is anchored to
