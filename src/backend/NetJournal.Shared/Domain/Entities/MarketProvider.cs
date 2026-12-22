@@ -16,4 +16,8 @@ public record MarketProvider(
     int? RatePerMin,
     int? RatePerDay,
     int? RatePerMonth,
-    bool Enabled);
+    bool Enabled,
+    // How often a source on this key is worth fetching, independent of the global poll interval.
+    // A FRESHNESS knob, not a quota — RatePerDay is the quota. Null = unscheduled. Read-only for
+    // now: it is deliberately absent from UpdateAsync's SET list, so an admin edit cannot null it.
+    int? CadenceMinutes = null);

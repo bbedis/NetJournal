@@ -1,17 +1,17 @@
 using MassTransit;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Collector.Application.Commands;
+using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Shared;
 using NetJournal.Shared.Domain.Entities;
-using NetJournal.Shared.Infrastructure;
 using NetJournal.Shared.Infrastructure.Repositories;
 
 namespace NetJournal.Collector.Application.Handlers;
 
 public class CollectArticlesHandler(
-    IEnumerable<ISourceReader> readers,
+    ICollectorSourceRepository sources,
+    IMarketProviderRepository providers,
+    ISourceReaderFactory readerFactory,
     IArticleRepository repo,
     IPublishEndpoint publishEndpoint,
     ILogger<CollectArticlesHandler> logger)
@@ -19,17 +19,49 @@ public class CollectArticlesHandler(
 {
     public async Task<CollectResult> HandleAsync(CollectArticlesCommand command, CancellationToken ct)
     {
+        // The registry is read PER CYCLE, not cached at startup: a source disabled in the database
+        // stops being fetched without a restart, and a newly seeded one starts being fetched.
+        var rows = (await sources.GetEnabledAsync(ct)).ToList();
+        var providerById = (await providers.GetAllAsync(ct)).ToDictionary(p => p.Id);
+
+        // A source that cannot be built is skipped for THIS cycle, not fatal. With the registry in
+        // the database a mis-seeded row or a missing API key would otherwise fail the whole cycle —
+        // the throw used to happen while DI resolved, so a bad deployment failed at boot and was
+        // visible there. This is the deliberate trade: the cycle survives, the log says why.
+        var readers = new List<ISourceReader>(rows.Count);
+        foreach (var row in rows)
+        {
+            try
+            {
+                _ = providerById.TryGetValue(row.ProviderId ?? Guid.Empty, out var provider);
+                readers.Add(readerFactory.Create(new SourceConfig(
+                    Type: row.Type,
+                    Url: row.Url,
+                    RateLimit: row.RateLimit,
+                    Name: row.Name,
+                    CssSelector: row.CssSelector,
+                    ArticleXpath: row.ArticleXPath,
+                    Provider: provider?.Name,
+                    // The source's own cadence wins; otherwise the provider's. Null = unscheduled =
+                    // polled on every cycle, which is what every RSS feed wants.
+                    CadenceMinutes: row.CadenceMinutes ?? provider?.CadenceMinutes)));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Source '{Url}' could not be built; skipped this cycle", row.Url);
+            }
+        }
+
         // Bounded parallel fan-out: each source runs a COMPLETE isolated pipeline (fetch -> insert
         // its own batch -> publish its own new) so one source's 429/DB blip can neither abort nor
         // delay the cycle or the other sources. The parallelism degree is command.MaxParallelSources
         // (default 2). Aggregation is via Interlocked — the per-source batches never share a list, so
         // there is no cross-task clobbering; the source_cache is already upserted inside each
         // reader's FetchAsync, so nothing is written here but the articles.
-        var readersArray = readers as ISourceReader[] ?? readers.ToArray();
         int retrieved = 0, fresh = 0;
 
         await Parallel.ForEachAsync(
-            readersArray,
+            readers,
             new ParallelOptions { MaxDegreeOfParallelism = command.MaxParallelSources, CancellationToken = ct },
             async (reader, token) =>
             {

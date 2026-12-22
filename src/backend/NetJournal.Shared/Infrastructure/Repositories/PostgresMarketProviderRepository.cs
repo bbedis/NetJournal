@@ -28,6 +28,7 @@ public sealed class PostgresMarketProviderRepository(string connectionString) : 
         public int? RatePerDay { get; set; }
         public int? RatePerMonth { get; set; }
         public bool Enabled { get; set; }
+        public int? CadenceMinutes { get; set; }
     }
 
     public async Task<MarketProvider?> GetByIdAsync(Guid id, CancellationToken ct = default)
@@ -108,5 +109,6 @@ public sealed class PostgresMarketProviderRepository(string connectionString) : 
 
     private static MarketProvider MapFrom(ProviderRow row) => new(
         row.Id, row.Name, row.BaseUrl, row.AuthHeader,
-        row.RatePerMin, row.RatePerDay, row.RatePerMonth, row.Enabled);
+        row.RatePerMin, row.RatePerDay, row.RatePerMonth, row.Enabled,
+        row.CadenceMinutes);
 }

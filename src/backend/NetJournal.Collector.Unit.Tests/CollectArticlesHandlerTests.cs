@@ -3,19 +3,22 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
+using NetJournal.Collector.Domain.ValueObjects;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Collector.Infrastructure.Sources;
-using NetJournal.Shared.Infrastructure;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
 using MassTransit;
 
 namespace NetJournal.Collector.Unit.Tests;
 
-// T3.1 — the handler is a BOUNDED PARALLEL per-source pipeline: each source runs a complete,
-// isolated fetch -> insert -> publish, and a per-source MaxArticles cap (no shared budget). The
-// tests pin that contract: per-source batching, per-source cap, empty-batch skipping, isolation,
-// the concurrency bound, cancellation propagation, and thread-safe aggregation.
+// T3.1 / T4.2 — the handler is a BOUNDED PARALLEL per-source pipeline: it reads the registry,
+// turns each row into a reader, and runs a complete isolated fetch -> insert -> publish per source
+// with a per-source MaxArticles cap (no shared budget). The tests pin that contract: per-source
+// batching, per-source cap, empty-batch skipping, isolation, the concurrency bound, cancellation
+// propagation, thread-safe aggregation, and — since the registry moved to the database — that a
+// row's cadence and provider reach the reader, and that a source which cannot be built is skipped
+// for this cycle instead of failing the cycle.
 public class CollectArticlesHandlerTests
 {
     private static ILogger<CollectArticlesHandler> Logger => NullLogger<CollectArticlesHandler>.Instance;
@@ -41,6 +44,56 @@ public class CollectArticlesHandlerTests
         return (repo, batches, inserted);
     }
 
+    // ── Wiring ────────────────────────────────────────────────────────────────────────────
+    // The registry and the factory are plumbing for these tests. An unwired url throws rather than
+    // handing back null, so a test can never pass because a source silently never ran.
+
+    private static CollectorSource Row(string url, int? cadenceMinutes = null, Guid? providerId = null)
+        => new(Guid.NewGuid(), "rss", url, null, 5, providerId, cadenceMinutes, null, null, true);
+
+    private static CollectArticlesHandler Handler(
+        IReadOnlyList<CollectorSource> rows,
+        IReadOnlyDictionary<string, ISourceReader> readersByUrl,
+        IArticleRepository repo,
+        IPublishEndpoint bus,
+        IReadOnlyList<MarketProvider>? providers = null,
+        List<SourceConfig>? captured = null,
+        ILogger<CollectArticlesHandler>? logger = null)
+    {
+        var registry = Substitute.For<ICollectorSourceRepository>();
+        registry.GetEnabledAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<CollectorSource>>(rows));
+
+        var providerRepo = Substitute.For<IMarketProviderRepository>();
+        providerRepo.GetAllAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<MarketProvider>>(providers ?? []));
+
+        var factory = Substitute.For<ISourceReaderFactory>();
+        factory.Create(Arg.Any<SourceConfig>()).Returns(ci =>
+        {
+            var config = ci.Arg<SourceConfig>();
+            captured?.Add(config);
+            return readersByUrl[config.Url];
+        });
+
+        return new CollectArticlesHandler(registry, providerRepo, factory, repo, bus, logger ?? Logger);
+    }
+
+    // One row + one reader per supplied reader, at generated distinct urls.
+    private static CollectArticlesHandler WithReaders(
+        IEnumerable<ISourceReader> readers, IArticleRepository repo, IPublishEndpoint bus,
+        IReadOnlyList<MarketProvider>? providers = null,
+        List<SourceConfig>? captured = null,
+        ILogger<CollectArticlesHandler>? logger = null)
+    {
+        var list = readers.ToList();
+        var rows = list.Select((r, i) => Row($"https://source-{i}.test/feed")).ToList();
+        var map = list
+            .Select((r, i) => ($"https://source-{i}.test/feed", r))
+            .ToDictionary(p => p.Item1, p => p.Item2);
+        return Handler(rows, map, repo, bus, providers, captured, logger);
+    }
+
     // ── Per-source pipeline + aggregation ──────────────────────────────────────────────
 
     [Fact]
@@ -50,17 +103,13 @@ public class CollectArticlesHandlerTests
         var a2 = Article.New("A2", "C2", "https://example.com/2", "RSS", "rss");
         var a3 = Article.New("A3", "C3", "https://example.com/3", "API", "api");
 
-        var rss = Substitute.For<ISourceReader>();
-        rss.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns((IEnumerable<Article>)[a1, a2]);
-        var api = Substitute.For<ISourceReader>();
-        api.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns((IEnumerable<Article>)[a3]);
+        var rss = ReaderReturning(a1, a2);
+        var api = ReaderReturning(a3);
 
         var (repo, batches, _) = EchoRepo();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new CollectArticlesHandler([rss, api], repo, bus, Logger);
+        var handler = WithReaders([rss, api], repo, bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
 
@@ -78,6 +127,14 @@ public class CollectArticlesHandlerTests
         await bus.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == a3.Id), Arg.Any<CancellationToken>());
     }
 
+    private static ISourceReader ReaderReturning(params Article[] articles)
+    {
+        var reader = Substitute.For<ISourceReader>();
+        reader.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns((IEnumerable<Article>)articles);
+        return reader;
+    }
+
     // ── Per-source cap (decision 7): no shared budget, no global total cap ───────────────
 
     [Fact]
@@ -88,13 +145,11 @@ public class CollectArticlesHandlerTests
         // decrementing "remaining".
         var many = Enumerable.Range(1, 100)
             .Select(i => Article.New($"A{i}", "C", $"https://example.com/{i}", "RSS", "rss")).ToList();
-        var r1 = Substitute.For<ISourceReader>();
-        r1.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((IEnumerable<Article>)many);
-        var r2 = Substitute.For<ISourceReader>();
-        r2.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((IEnumerable<Article>)[a0()]);
+        var r1 = ReaderReturning(many.ToArray());
+        var r2 = ReaderReturning(a0());
 
         var (repo, _, _) = EchoRepo();
-        var handler = new CollectArticlesHandler([r1, r2], repo, Substitute.For<IPublishEndpoint>(), Logger);
+        var handler = WithReaders([r1, r2], repo, Substitute.For<IPublishEndpoint>());
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(10), CancellationToken.None);
 
@@ -111,17 +166,19 @@ public class CollectArticlesHandlerTests
     [Fact]
     public async Task HandleAsync_When_SourceReturnsEmpty_ShouldNotCallRepo_NorPublish()
     {
-        var r = Substitute.For<ISourceReader>();
-        r.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((IEnumerable<Article>)[]);
+        var r = ReaderReturning();
         var (repo, _, _) = EchoRepo();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new CollectArticlesHandler([r], repo, bus, Logger);
+        var handler = WithReaders([r], repo, bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
 
         result.Retrieved.Should().Be(0);
         result.New.Should().Be(0);
+        // Pinned explicitly: a source that was never built would also produce zero, so the
+        // assertion above alone cannot tell "empty" from "skipped".
+        await r.Received(1).FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
         await repo.DidNotReceive().InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>());
         await bus.DidNotReceiveWithAnyArgs().Publish(Arg.Any<object>(), Arg.Any<CancellationToken>());
     }
@@ -132,9 +189,7 @@ public class CollectArticlesHandlerTests
     public async Task HandleAsync_When_OneReaderThrows_ShouldStillCollect_TheHealthySources()
     {
         var good = Article.New("Good", "C", "https://example.com/good", "RSS", "rss");
-        var goodReader = Substitute.For<ISourceReader>();
-        goodReader.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns((IEnumerable<Article>)[good]);
+        var goodReader = ReaderReturning(good);
 
         var badReader = Substitute.For<ISourceReader>();
         badReader.When(x => x.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()))
@@ -143,7 +198,7 @@ public class CollectArticlesHandlerTests
         var (repo, _, inserted) = EchoRepo();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new CollectArticlesHandler([goodReader, badReader], repo, bus, Logger);
+        var handler = WithReaders([goodReader, badReader], repo, bus);
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
 
@@ -159,17 +214,16 @@ public class CollectArticlesHandlerTests
     [Fact]
     public async Task HandleAsync_When_AllReadersThrow_ShouldReturnZero_AndNotCallRepo()
     {
-        var readers = new List<ISourceReader>();
-        for (var i = 0; i < 3; i++)
+        var readers = Enumerable.Range(0, 3).Select(_ =>
         {
             var r = Substitute.For<ISourceReader>();
             r.When(x => x.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()))
                 .Throws(new HttpRequestException("429 Too Many Requests"));
-            readers.Add(r);
-        }
+            return r;
+        });
 
         var (repo, _, _) = EchoRepo();
-        var handler = new CollectArticlesHandler(readers, repo, Substitute.For<IPublishEndpoint>(), Logger);
+        var handler = WithReaders(readers, repo, Substitute.For<IPublishEndpoint>());
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
 
@@ -184,58 +238,54 @@ public class CollectArticlesHandlerTests
     public async Task HandleAsync_WithMaxParallelTwo_ShouldBoundConcurrency_ToTwo()
     {
         // Five sources, 50 ms each, cap 2: at most two fetches overlap.
-        int active = 0, peak = 0;
-        var readers = Enumerable.Range(0, 5).Select(_ =>
-        {
-            var r = Substitute.For<ISourceReader>();
-            r.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
-                .Returns(async ci =>
-                {
-                    var ct = ci.Arg<CancellationToken>();
-                    var now = Interlocked.Increment(ref active);
-                    Bump(ref peak, now);
-                    try { await Task.Delay(50, ct); }
-                    finally { Interlocked.Decrement(ref active); }
-                    return (IEnumerable<Article>)[];
-                });
-            return r;
-        }).ToList();
+        var probe = new ConcurrencyProbe();
+        var readers = SlowReaders(5, 50, probe);
 
-        var handler = new CollectArticlesHandler(readers, Substitute.For<IArticleRepository>(),
-            Substitute.For<IPublishEndpoint>(), Logger);
+        var handler = WithReaders(readers, Substitute.For<IArticleRepository>(),
+            Substitute.For<IPublishEndpoint>());
 
         await handler.HandleAsync(new CollectArticlesCommand(2000, 2), CancellationToken.None);
 
-        Volatile.Read(ref peak).Should().BeLessThanOrEqualTo(2);
+        Volatile.Read(ref probe.Peak).Should().BeLessThanOrEqualTo(2);
     }
 
     [Fact]
     public async Task HandleAsync_WithMaxParallelOne_ShouldRunSequentially()
     {
-        int active = 0, peak = 0;
-        var readers = Enumerable.Range(0, 4).Select(_ =>
+        var probe = new ConcurrencyProbe();
+        var readers = SlowReaders(4, 30, probe);
+
+        var handler = WithReaders(readers, Substitute.For<IArticleRepository>(),
+            Substitute.For<IPublishEndpoint>());
+
+        await handler.HandleAsync(new CollectArticlesCommand(2000, 1), CancellationToken.None);
+
+        Volatile.Read(ref probe.Peak).Should().Be(1);
+    }
+
+    // A ref parameter cannot be captured by a lambda, so the counters live on an object.
+    private sealed class ConcurrencyProbe
+    {
+        public int Active;
+        public int Peak;
+    }
+
+    private static List<ISourceReader> SlowReaders(int count, int delayMs, ConcurrencyProbe probe)
+        => Enumerable.Range(0, count).Select(_ =>
         {
             var r = Substitute.For<ISourceReader>();
             r.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(async ci =>
                 {
                     var ct = ci.Arg<CancellationToken>();
-                    var now = Interlocked.Increment(ref active);
-                    Bump(ref peak, now);
-                    try { await Task.Delay(30, ct); }
-                    finally { Interlocked.Decrement(ref active); }
+                    var now = Interlocked.Increment(ref probe.Active);
+                    Bump(ref probe.Peak, now);
+                    try { await Task.Delay(delayMs, ct); }
+                    finally { Interlocked.Decrement(ref probe.Active); }
                     return (IEnumerable<Article>)[];
                 });
             return r;
         }).ToList();
-
-        var handler = new CollectArticlesHandler(readers, Substitute.For<IArticleRepository>(),
-            Substitute.For<IPublishEndpoint>(), Logger);
-
-        await handler.HandleAsync(new CollectArticlesCommand(2000, 1), CancellationToken.None);
-
-        Volatile.Read(ref peak).Should().Be(1);
-    }
 
     private static void Bump(ref int peak, int candidate)
     {
@@ -255,12 +305,10 @@ public class CollectArticlesHandlerTests
     {
         var cts = new CancellationTokenSource();
         cts.Cancel();
-        var r = Substitute.For<ISourceReader>();
-        r.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns((IEnumerable<Article>)[a0()]);
+        var r = ReaderReturning(a0());
 
-        var handler = new CollectArticlesHandler([r], Substitute.For<IArticleRepository>(),
-            Substitute.For<IPublishEndpoint>(), Logger);
+        var handler = WithReaders([r], Substitute.For<IArticleRepository>(),
+            Substitute.For<IPublishEndpoint>());
 
         Func<Task> act = () => handler.HandleAsync(new CollectArticlesCommand(), cts.Token);
 
@@ -272,23 +320,89 @@ public class CollectArticlesHandlerTests
     [Fact]
     public async Task HandleAsync_When_TenReadersThreeArticles_ShouldAggregateThirty()
     {
-        var readers = Enumerable.Range(0, 10).Select(_ =>
-        {
-            var r = Substitute.For<ISourceReader>();
-            r.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((IEnumerable<Article>)[
-                Article.New("A", "C", "https://example.com/x", "RSS", "rss"),
-                Article.New("B", "C", "https://example.com/y", "RSS", "rss"),
-                Article.New("C", "C", "https://example.com/z", "RSS", "rss")
-            ]);
-            return r;
-        }).ToList();
+        var readers = Enumerable.Range(0, 10).Select(_ => ReaderReturning(
+            Article.New("A", "C", "https://example.com/x", "RSS", "rss"),
+            Article.New("B", "C", "https://example.com/y", "RSS", "rss"),
+            Article.New("C", "C", "https://example.com/z", "RSS", "rss")));
 
-        var handler = new CollectArticlesHandler(readers, EchoRepo().repo,
-            Substitute.For<IPublishEndpoint>(), Logger);
+        var handler = WithReaders(readers, EchoRepo().repo,
+            Substitute.For<IPublishEndpoint>());
 
         var result = await handler.HandleAsync(new CollectArticlesCommand(2000, 2), CancellationToken.None);
 
         result.Retrieved.Should().Be(30);
         result.New.Should().Be(30);
+    }
+
+    // ── T4.2 — the database row reaches the reader ──────────────────────────────────────
+
+    [Fact]
+    public async Task SourceFromDatabase_ShouldReachTheReader_WithItsCadence()
+    {
+        // The row carries the cadence and the provider; the reader is built from both. A cadence
+        // that never reached the fetcher would leave a quota-carrying source polled every cycle.
+        var marketaux = new MarketProvider(Guid.NewGuid(), "marketaux", "https://m.test",
+            "MARKETAUX_API_KEY", null, 25, null, true, CadenceMinutes: 60);
+        var configured = Row("https://news.test/a", cadenceMinutes: 240, providerId: marketaux.Id);
+        var inherited = Row("https://news.test/b", cadenceMinutes: null, providerId: marketaux.Id);
+
+        var captured = new List<SourceConfig>();
+        var handler = Handler(
+            [configured, inherited],
+            new Dictionary<string, ISourceReader>
+            {
+                [configured.Url] = ReaderReturning(),
+                [inherited.Url] = ReaderReturning(),
+            },
+            Substitute.For<IArticleRepository>(), Substitute.For<IPublishEndpoint>(),
+            providers: [marketaux], captured: captured);
+
+        await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
+
+        captured.Should().HaveCount(2);
+        captured.Single(c => c.Url == configured.Url).CadenceMinutes.Should().Be(240);
+        captured.Single(c => c.Url == configured.Url).Provider.Should().Be("marketaux");
+        // The source's own cadence wins; with none set, the provider's is inherited.
+        captured.Single(c => c.Url == inherited.Url).CadenceMinutes.Should().Be(60);
+    }
+
+    // ── T4.3 — a source that cannot be built is skipped, loudly ─────────────────────────
+
+    [Fact]
+    public async Task ProviderWithoutKey_ShouldSkipTheSource_WithALoudLog()
+    {
+        // A missing key used to throw while DI resolved, so a misconfigured deployment failed at
+        // boot. With the registry in the database it throws per source per cycle; the cycle must
+        // survive and the log must say which source was dropped and why.
+        var healthy = Row("https://ok.test/feed");
+        var broken = Row("https://nokey.test/feed");
+
+        var logger = new CapturingLogger();
+        var handler = Handler(
+            [healthy, broken],
+            new Dictionary<string, ISourceReader> { [healthy.Url] = ReaderReturning(a0()) },
+            EchoRepo().repo, Substitute.For<IPublishEndpoint>(), logger: logger);
+
+        var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
+
+        result.Retrieved.Should().Be(1);
+        logger.Warnings.Should().Contain(w => w.Contains("nokey.test") && w.Contains("skipped this cycle"));
+    }
+
+    // Captures warnings so "skipped loudly" is asserted rather than assumed.
+    private sealed class CapturingLogger : ILogger<CollectArticlesHandler>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
+        }
     }
 }
