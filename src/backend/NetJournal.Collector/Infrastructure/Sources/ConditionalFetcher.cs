@@ -104,24 +104,34 @@ public sealed class ConditionalFetcher(
         //    lessons Market already paid for: the attempt is recorded BEFORE the request (a 404 or a
         //    429 still costs its allowance, so a run that failed every call cannot look like a free
         //    day), and the gate closes once the day's count reaches the allowance.
-        if (usage is not null && config.ProviderId is { } providerId && config.RatePerDay is { } allowance)
+        //
+        //    The COUNT is unconditional; only the GATE needs an allowance. Market splits it the same
+        //    way (CollectMarketHandler: HasQuotaAsync checks a cap if one exists, then RecordCallAsync
+        //    runs whatever the caps are). Counting only capped providers would mean a cap added later
+        //    — newsdata and finnhub are both NULL today — starts from zero with no history for the
+        //    day, which is exactly the "a lowered limit takes effect without a deploy" property this
+        //    gate exists to provide.
+        if (usage is not null && config.ProviderId is { } providerId)
         {
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
             try
             {
-                var spent = await usage.CountCallsAsync(providerId, today, today, ct);
-                if (spent >= allowance)
+                if (config.RatePerDay is { } allowance)
                 {
-                    // Anchored to the next GMT midnight, not "soon": the allowance resets with the
-                    // provider's own day, so a shorter anchor would only re-poll into a closed gate.
-                    await TryUpsertAsync(new SourceCacheEntry(
-                        config.Url,
-                        ETag: entry?.ETag,
-                        LastModified: entry?.LastModified,
-                        NextAttemptAtUtc: DateTime.UtcNow.Date.AddDays(1)), ct);
-                    logger.LogWarning("Source {Url} skipped; {Allowance}/day allowance spent ({Spent})",
-                        config.Url, allowance, spent);
-                    return new FetchResult(FetchResultKind.CooldownActive, null);
+                    var spent = await usage.CountCallsAsync(providerId, today, today, ct);
+                    if (spent >= allowance)
+                    {
+                        // Anchored to the next GMT midnight, not "soon": the allowance resets with the
+                        // provider's own day, so a shorter anchor would only re-poll into a closed gate.
+                        await TryUpsertAsync(new SourceCacheEntry(
+                            config.Url,
+                            ETag: entry?.ETag,
+                            LastModified: entry?.LastModified,
+                            NextAttemptAtUtc: DateTime.UtcNow.Date.AddDays(1)), ct);
+                        logger.LogWarning("Source {Url} skipped; {Allowance}/day allowance spent ({Spent})",
+                            config.Url, allowance, spent);
+                        return new FetchResult(FetchResultKind.CooldownActive, null);
+                    }
                 }
 
                 // Before the request, not after — see IMarketProviderUsageRepository.
