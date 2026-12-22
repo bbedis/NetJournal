@@ -1,6 +1,6 @@
-using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 
-namespace NetJournal.Market.Domain.Abstractions;
+namespace NetJournal.Shared.Infrastructure.Repositories;
 
 public interface IMarketProviderRepository
 {

@@ -1,7 +1,9 @@
 using FluentAssertions;
 using NetJournal.Market.Application;
 using NetJournal.Market.Domain.Abstractions;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NSubstitute;
 

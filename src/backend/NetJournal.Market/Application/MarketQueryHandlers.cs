@@ -1,7 +1,9 @@
 using MassTransit;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Abstractions;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 

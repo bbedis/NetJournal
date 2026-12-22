@@ -5,7 +5,9 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Abstractions;
+using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared;
 
 namespace NetJournal.Market.Application.Handlers;

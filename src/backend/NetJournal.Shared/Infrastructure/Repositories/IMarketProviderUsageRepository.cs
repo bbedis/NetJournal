@@ -1,4 +1,4 @@
-namespace NetJournal.Market.Domain.Abstractions;
+namespace NetJournal.Shared.Infrastructure.Repositories;
 
 /// <summary>
 /// Counts the HTTP attempts a provider has cost us, per GMT day.
@@ -7,6 +7,9 @@ namespace NetJournal.Market.Domain.Abstractions;
 /// on success, so a run whose calls all 404 or 429 looked like a free day and the quota gate
 /// never closed. EODHD's own docs state that 404 responses are billed, so the attempt — not
 /// the quote — is the unit that matters.
+///
+/// Shared with the Collector: both services increment the same counter, so a provider used by
+/// both is spent from a single daily allowance.
 /// </summary>
 public interface IMarketProviderUsageRepository
 {

@@ -1,13 +1,12 @@
 using Dapper;
-using NetJournal.Market.Domain.Abstractions;
-using NetJournal.Market.Domain.Entities;
+using NetJournal.Shared.Domain.Entities;
 using Npgsql;
 
-namespace NetJournal.Market.Infrastructure.Repositories;
+namespace NetJournal.Shared.Infrastructure.Repositories;
 
 /// <summary>
 /// Postgres implementation of <see cref="IMarketProviderRepository"/>. This is the only file
-/// that may touch Npgsql for the market concern (decoupling rule I1). Each call opens its own
+/// that may touch Npgsql for the provider concern (decoupling rule I1). Each call opens its own
 /// connection (pool-managed): CRUD statements are one row each.
 /// </summary>
 public sealed class PostgresMarketProviderRepository(string connectionString) : IMarketProviderRepository
@@ -87,6 +86,8 @@ public sealed class PostgresMarketProviderRepository(string connectionString) : 
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
+        // cadence_minutes is deliberately absent from the SET list: the entity does not carry it
+        // yet, and writing @CadenceMinutes here would null it on every admin edit.
         const string sql = @"
             UPDATE market_provider
             SET name = @Name, base_url = @BaseUrl, auth_header = @AuthHeader,

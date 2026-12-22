@@ -1,8 +1,7 @@
 using Dapper;
-using NetJournal.Market.Domain.Abstractions;
 using Npgsql;
 
-namespace NetJournal.Market.Infrastructure.Repositories;
+namespace NetJournal.Shared.Infrastructure.Repositories;
 
 /// <summary>
 /// Postgres implementation of <see cref="IMarketProviderUsageRepository"/>. Npgsql confined
