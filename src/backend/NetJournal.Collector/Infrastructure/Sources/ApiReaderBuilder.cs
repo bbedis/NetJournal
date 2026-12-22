@@ -14,7 +14,8 @@ public sealed class ApiReaderBuilder(
     IConfiguration config,
     ISourceCacheRepository cache,
     ILoggerFactory loggerFactory,
-    Func<SourceConfig, HttpClient>? httpClientFactory = null) : ISourceReaderBuilder
+    Func<SourceConfig, HttpClient>? httpClientFactory = null,
+    IMarketProviderUsageRepository? usage = null) : ISourceReaderBuilder
 {
     public string SourceType => "api";
 
@@ -27,7 +28,8 @@ public sealed class ApiReaderBuilder(
             cache,
             sourceConfig,
             loggerFactory.CreateLogger<ConditionalFetcher>(),
-            maxRetryAfter: ResolveMaxRetryAfter());
+            maxRetryAfter: ResolveMaxRetryAfter(),
+            usage: usage);
         return new ApiReader(sourceConfig.Url, sourceConfig.Name, sourceConfig, fetcher);
     }
 

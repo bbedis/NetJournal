@@ -26,7 +26,8 @@ public sealed class NewsReaderBuilder(
     IConfiguration config,
     ISourceCacheRepository cache,
     ILoggerFactory loggerFactory,
-    Func<SourceConfig, HttpClient>? httpClientFactory = null) : ISourceReaderBuilder
+    Func<SourceConfig, HttpClient>? httpClientFactory = null,
+    IMarketProviderUsageRepository? usage = null) : ISourceReaderBuilder
 {
     public string SourceType => "news";
 
@@ -82,7 +83,8 @@ public sealed class NewsReaderBuilder(
             maxRetryAfter: ResolveMaxRetryAfter(),
             // The credential rides on the request only; the fetcher keeps caching and logging
             // against the unkeyed config.Url.
-            requestUrl: WithKey(sourceConfig.Url, spec.KeyParam, apiKey));
+            requestUrl: WithKey(sourceConfig.Url, spec.KeyParam, apiKey),
+            usage: usage);
 
         return new NewsReader(name, spec.Shape, sourceConfig.Name, fetcher);
     }

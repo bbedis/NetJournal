@@ -14,7 +14,8 @@ public sealed class ScraperReaderBuilder(
     IConfiguration config,
     ISourceCacheRepository cache,
     ILoggerFactory loggerFactory,
-    Func<SourceConfig, HttpClient>? httpClientFactory = null) : ISourceReaderBuilder
+    Func<SourceConfig, HttpClient>? httpClientFactory = null,
+    IMarketProviderUsageRepository? usage = null) : ISourceReaderBuilder
 {
     public string SourceType => "scraper";
 
@@ -27,7 +28,8 @@ public sealed class ScraperReaderBuilder(
             cache,
             sourceConfig,
             loggerFactory.CreateLogger<ConditionalFetcher>(),
-            maxRetryAfter: ResolveMaxRetryAfter());
+            maxRetryAfter: ResolveMaxRetryAfter(),
+            usage: usage);
         return new Scraper(sourceConfig.Url, sourceConfig.Name, sourceConfig, fetcher);
     }
 

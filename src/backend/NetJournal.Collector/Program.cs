@@ -64,6 +64,10 @@ try
         _ => new PostgresCollectorSourceRepository(postgresConnStr));
     builder.Services.AddSingleton<IMarketProviderRepository, PostgresMarketProviderRepository>(
         _ => new PostgresMarketProviderRepository(postgresConnStr));
+    // The SHARED usage counter. The same table Market increments, so a key both services spend is
+    // spent from one daily allowance — which is the whole point of sharing the registry.
+    builder.Services.AddSingleton<IMarketProviderUsageRepository, PostgresMarketProviderUsageRepository>(
+        _ => new PostgresMarketProviderUsageRepository(postgresConnStr));
 
     builder.Services.AddCQRS(typeof(Program).Assembly);
     builder.Services.AddHostedService<CollectWorker>();
