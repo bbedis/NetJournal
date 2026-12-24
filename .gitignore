@@ -111,3 +111,8 @@ k8s/*.secrets.yaml
 # --- Playwright run output (never commit) ---
 test-results/
 tests/e2e/test-results/
+# playwright-cli session scratch: console logs + page dumps from an interactive run.
+tests/e2e/.playwright-cli/
+
+# --- Design-pass scratch output (screenshots taken while working, never commit) ---
+unslop/
