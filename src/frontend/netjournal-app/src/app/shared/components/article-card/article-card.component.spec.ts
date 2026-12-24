@@ -42,6 +42,23 @@ describe('ArticleCardComponent', () => {
     expect(titleEl?.textContent).toContain('Test Article Title');
   });
 
+  it('should strip markup from the excerpt', () => {
+    fixture.componentRef.setInput('article', {
+      ...fakeArticle,
+      content: '<ol><li><a href="https://example.com/a">Headline &amp; more</a></li></ol>',
+    });
+    fixture.detectChanges();
+
+    expect(component.excerpt).toBe('Headline & more');
+    const shown = fixture.nativeElement.querySelector('.card-content').textContent;
+    expect(shown).not.toContain('<');
+    expect(shown).toContain('Headline & more');
+  });
+
+  it('should leave plain-text excerpts untouched', () => {
+    expect(component.excerpt).toBe('This is a test article content for preview purposes.');
+  });
+
   it('should display source name', () => {
     const sourceEl = fixture.nativeElement.querySelector('.card-source');
     expect(sourceEl?.textContent).toContain('TestSource');

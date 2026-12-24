@@ -30,7 +30,7 @@ describe('SearchStateService', () => {
     expect(service.month).toBeNull();
     expect(service.day).toBeNull();
     expect(service.page).toBe(1);
-    expect(service.pageSize).toBe(20);
+    expect(service.pageSize).toBe(10);
     expect(service.results).toBeNull();
     expect(service.isLoading).toBe(false);
     expect(service.isSearching).toBe(false);
@@ -155,7 +155,7 @@ describe('SearchStateService', () => {
   describe('toSearchQuery()', () => {
     it('should return query only with page and pageSize', () => {
       const query = service.toSearchQuery();
-      expect(query).toEqual({ page: 1, pageSize: 20 });
+      expect(query).toEqual({ page: 1, pageSize: 10 });
     });
 
     it('should include query string when set', () => {

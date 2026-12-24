@@ -17,7 +17,7 @@ export class SearchStateService {
   private readonly _month = signal<number | null>(null);
   private readonly _day = signal<number | null>(null);
   private readonly _page = signal(1);
-  private readonly _pageSize = signal(20);
+  private readonly _pageSize = signal(10);
   private readonly _results = signal<SearchResult | null>(null);
   private readonly _isLoading = signal(false);
   private readonly _isSearching = signal(false);

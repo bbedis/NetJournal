@@ -1,6 +1,5 @@
-import { Component, OnInit, inject, ChangeDetectionStrategy, signal } from '@angular/core';
-import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { MatToolbarModule } from '@angular/material/toolbar';
+import { Component, OnInit, inject, computed, ChangeDetectionStrategy, signal } from '@angular/core';
+import { ActivatedRoute, Router } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 import { MatChipsModule } from '@angular/material/chips';
 import { MatCardModule } from '@angular/material/card';
@@ -8,16 +7,16 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { ArticleService } from '../../core/article.service';
 import { Article } from '../../shared/models/article.model';
 import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
+import { HeaderComponent } from '../../shared/components/header/header.component';
 
 @Component({
   selector: 'app-article-detail',
   imports: [
-    MatToolbarModule,
+    HeaderComponent,
     MatIconModule,
     MatChipsModule,
     MatCardModule,
     MatProgressSpinnerModule,
-    RouterModule,
     RelativeDatePipe,
   ],
   templateUrl: './article-detail.component.html',
@@ -27,12 +26,6 @@ import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
       display: block;
       min-height: 100vh;
       background: var(--color-background);
-    }
-
-    .detail-toolbar {
-      background: var(--color-primary);
-      border-bottom: 1px solid var(--color-border);
-      padding: var(--space-sm) var(--space-lg);
     }
 
     .detail-container {
@@ -72,16 +65,15 @@ import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
       white-space: pre-wrap;
     }
 
+
     .metadata-section {
       margin-bottom: var(--space-xl);
     }
 
     .metadata-title {
       font-size: 0.875rem;
-      font-weight: 600;
+      font-weight: 500;
       color: var(--color-foreground);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       margin-bottom: var(--space-sm);
       display: flex;
       align-items: center;
@@ -90,7 +82,7 @@ import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
 
     .metadata-title .material-icons {
       font-size: 18px;
-      color: var(--color-accent);
+      color: var(--color-muted);
     }
 
     .metadata-chips {
@@ -118,10 +110,11 @@ import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
       border: 1px solid var(--color-border);
       color: var(--color-muted);
       padding: 8px 16px;
-      border-radius: 8px;
+      border-radius: var(--shape-corner-full);
       cursor: pointer;
       font-size: 0.875rem;
-      transition: all 200ms ease;
+      transition: border-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        color var(--motion-duration-short) var(--motion-standard-decelerate);
       margin-bottom: var(--space-lg);
     }
 
@@ -140,13 +133,13 @@ import { RelativeDatePipe } from '../../shared/pipes/relative-date.pipe';
       padding: 8px 16px;
       border: 1px solid var(--color-accent);
       border-radius: 8px;
-      transition: all 200ms ease;
+      transition: background-color 200ms ease, color 200ms ease;
       margin-bottom: var(--space-xl);
     }
 
     .external-link:hover {
       background: var(--color-accent);
-      color: var(--color-on-primary);
+      color: var(--color-on-accent);
     }
 
     .loading-state {
@@ -176,6 +169,11 @@ export class ArticleDetailComponent implements OnInit {
 
   readonly article = signal<Article | null>(null);
   readonly isLoading = signal(false);
+
+  // Some sources store markup, others plain text. Plain text keeps the text
+  // binding so its line breaks survive; markup is rendered (Angular sanitizes
+  // innerHTML bindings by default).
+  readonly isRichText = computed(() => /<[a-z][^>]*>/i.test(this.article()?.content ?? ''));
 
   ngOnInit(): void {
     const id = this.route.snapshot.paramMap.get('id');

@@ -1,17 +1,41 @@
-<div class="filter-section" *ngFor="let group of groups">
-  <div class="filter-header">
-    <span class="material-icons">{{ group.icon }}</span>
-    {{ group.label }}
-  </div>
-  <div class="filter-chips">
+@for (group of groups; track group.key) {
+  <section class="facet" [class.open]="isOpen(group.key)">
     <button
-      *ngFor="let value of getFacetValues(group.key)"
-      class="filter-chip"
-      [class.active]="isActive(group.key, value)"
-      (click)="toggle(group.key, value)"
-      [attr.aria-pressed]="isActive(group.key, value)"
+      type="button"
+      class="facet-header"
+      (click)="toggleGroup(group.key)"
+      [attr.aria-expanded]="isOpen(group.key)"
+      aria-controls="facet-body-{{ group.key }}"
     >
-      {{ value }}
+      <span class="material-icons">{{ group.icon }}</span>
+      <span class="facet-label">{{ group.label }}</span>
+      @if (activeCount(group.key) > 0) {
+        <span class="facet-badge" aria-label="{{ activeCount(group.key) }} selected">{{ activeCount(group.key) }}</span>
+      }
+      <span class="material-icons chevron" aria-hidden="true">expand_more</span>
     </button>
-  </div>
-</div>
+
+    @if (isOpen(group.key)) {
+      <div class="facet-body" id="facet-body-{{ group.key }}">
+        <div class="filter-chips">
+          @for (value of visibleValues(group.key); track value) {
+            <button
+              type="button"
+              class="filter-chip"
+              [class.active]="isActive(group.key, value)"
+              (click)="toggle(group.key, value)"
+              [attr.aria-pressed]="isActive(group.key, value)"
+            >
+              {{ value }}
+            </button>
+          }
+        </div>
+        @if (hiddenCount(group.key) > 0) {
+          <button type="button" class="show-more" (click)="showMore()">
+            +{{ hiddenCount(group.key) }} more
+          </button>
+        }
+      </div>
+    }
+  </section>
+}
