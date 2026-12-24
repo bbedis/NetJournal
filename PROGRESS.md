@@ -50,7 +50,8 @@ stacks configured sources by env var, and Phase 4 had silently broken all three:
 
 All three now mount a seed. The two live stacks share `docker/seed-collector-e2e.sql`: their nine
 feeds were byte-identical, so one file serves both and the list cannot drift between them.
-`docker-compose.market.e2e.yml` runs no collector and is unaffected.
+`docker-compose.market.e2e.yml` ran no collector and was unaffected. (That file was deleted
+2026-12-23 — see "One e2e file" below; its `verify` gate moved into `docker-compose.e2e.full.yml`.)
 
 **Executed, not read:**
 
@@ -493,7 +494,7 @@ User directive: *"market is not independent from net journal it is a part of it.
 | `docker-compose.market.dev.yml` | **DELETED** |
 | `docker-compose.dev.yml` | + `market-api`, `market-collect`, `market-articles`; postgres mounts `seed-market.sql`. 11 services, `config` VALID |
 | `docker-compose.e2e.full.yml` | same three services; postgres mounts `seed-market.sql` + named volume `e2e_pgdata`. 11 services, `config` VALID |
-| `docker-compose.market.e2e.yml` | **kept** — see below |
+| `docker-compose.market.e2e.yml` | **kept** — see below *(reversed 2026-12-23, see "One e2e file")* |
 
 **Nothing was lost, verified not eyeballed:** every env entry per service was extracted from both
 files and diffed — **31 entries each side**, identical except two intentional changes
@@ -520,6 +521,30 @@ twelve assertions, and would put live provider calls plus an LLM dependency into
 pass on every run.
 
 ⚠️ **A dev `up` now spends provider quota** — both workers default to a 20-minute interval.
+
+## One e2e file (2026-12-23)
+
+The "kept deliberately" decision above was **reversed**: `docker-compose.market.e2e.yml` and
+`scripts/run-e2e-market.sh` are **DELETED**. Their `verify` service moved into
+`docker-compose.e2e.full.yml` so the repo has a single e2e file.
+
+What made the earlier objection answerable rather than fatal:
+
+- The objection was that folding it in drags live provider calls and an LLM into a gate that must
+  pass every run. That does not happen — the moved `verify` service is unchanged in substance and
+  still calls no provider and no model. What changed is only *which file* declares it.
+- The real hazard is `--abort-on-container-exit`: `verify` exits as soon as its assertions finish,
+  and an exiting container aborts **every** container — which would kill the Playwright run
+  mid-flight. So it sits behind `profiles: ["market"]` and is not started by a plain `up`.
+
+    docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify
+
+  `run --rm` also starts only `verify` + its dependency chain (`market-api` → `postgres`,
+  `rabbitmq`) — not collector, annotator, OpenSearch or frontend — so the gate stays as light as
+  the standalone file was.
+
+`scripts/verify-market-e2e.sh` (the assertions) is kept; the market service it points at is now
+`market-api`, so `MARKET_URL` is `http://market-api:8080`.
 
 ## ✅ Fused stack started + market pipeline run (2026-12-20)
 

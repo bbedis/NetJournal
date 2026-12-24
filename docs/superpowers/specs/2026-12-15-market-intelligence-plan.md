@@ -76,7 +76,7 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
   si Docker indispo : `dotnet test src/backend/ --filter FullyQualifiedName!~Integration`
 - Frontend (app + admin) : `npm run test:unit --prefix src/frontend/netjournal-app` et
   `npm run test:unit --prefix src/frontend/netjournal-market-admin`
-- E2E-Market local : `docker compose -f docker-compose.market.e2e.yml up --abort-on-container-exit`
+- E2E-Market local : `docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify`
 - Smoke dev : `docker compose -f docker-compose.dev.yml up` + `Market:RunMode=api` local
 
 ---
@@ -206,6 +206,12 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       **Fait** : suite verte (225 tests, 0 échec), 13 tests unitaires articles ajoutés.
       **Non fait** : le spike LM Studio — aucun échantillon généré, aucun revu. **Bloquant**
       avant le CronJob prod.
+      **Mis à jour 2026-12-21** : `dotnet test src/backend/` relancé → **321 tests, 0 échec**
+      sur 9 suites (Market.Unit 122). `npm run test:unit` frontend → **120 tests, 0 échec**.
+      Le spike reste **non fait au sens strict** (pas de revue échantillon par échantillon),
+      mais des notes ont été produites via la console admin les 20–21/12 — c'est précisément
+      de ces échantillons que sont sortis les défauts corrigés depuis (source obligatoire,
+      section « pourquoi », GDELT en repli).
       Note d'implémentation : le client LLM Market est `IMarketArticleWriter` /
       `LlmArticleWriter` (text → texte), **pas** une promotion de l'`ILlmClient` de
       l'Annotator — celui-ci parses un JSON d'entités et n'est pas réutilisable ici.
@@ -254,6 +260,11 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       `docker/MarketAdmin.Dockerfile` (pattern frontend.Dockerfile : node:22-alpine →
       nginx:alpine, `dist/netjournal-market-admin/browser`, nginx.conf + entrypoint
       réutilisés).
+      **Fait** : `docker/Market.Dockerfile` (image `ghcr.io/bbedis/netjournal-market` ;
+      les 3 runmodes `collect`/`articles`/`api` partagent ce tag).
+      **Non fait** : `docker/MarketAdmin.Dockerfile`. En dev, `market-admin` tourne en
+      `node:22-alpine` + `ng serve` sur volume monté (docker-compose.dev.yml) — correct en
+      local, **pas** une image de production.
 - [ ] 🟢 **T7.2** `k8s/24-market.yaml` (Deployment `market`, `Market__RUNMODE=api`,
       envFrom configMap+secrets, resources comme 22-collector) ; `k8s/25-market-cronjobs.yaml`
       (`market-collect` `*/20 * * * *` + `market-articles` `0 6 * * *`, `OnFailure`,
@@ -299,12 +310,21 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       `market` (api) + job `verify` (script sh : attendre santé API, assertions CRUD
       provider via curl + `GET /runs` + `GET /articles`) — **aucun appel provider live,
       aucun LLM** (décision #8).
-      **Écart assumé** : pas de `market-admin` (nginx) ni d'assertion `index.html` —
-      l'app admin n'existe pas avant la Phase 6. À ajouter en T6/T8 quand elle existe.
+      **Écart assumé** : pas de `market-admin` (nginx) ni d'assertion `index.html`.
+      **Mis à jour 2026-12-21** : l'app admin existe (Phase 6) mais n'est toujours pas
+      asserted ici — elle n'a pas d'image de production (T7.1) ni de spec Cypress propre.
+      Elle est vérifiée à la main sur `docker-compose.dev.yml` (:4201).
+      **Mis à jour 2026-12-23** : ce fichier compose est **supprimé** — le job `verify` a
+      été déplacé dans `docker-compose.e2e.full.yml` sous `profiles: ["market"]`.
 - [x] 🟢 **T8.2** `scripts/run-e2e-market.sh` (pattern `run-e2e-collector.sh`) +
       `scripts/verify-market-e2e.sh` + job pipeline branché (T7.5).
+      **Supprimé 2026-12-23** : `run-e2e-market.sh` partis avec le fichier compose ;
+      `verify-market-e2e.sh` (les assertions) est conservé, appelable via
+      `docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify`.
       **Fait** : les deux scripts (syntaxe vérifiée). **Non fait** : le branchement du job
-      pipeline (T7.5) — Phase 7 pas entamée.
+      pipeline (T7.5). **Mis à jour 2026-12-21** : `azure-pipelines.yml` ne contient toujours
+      aucune référence à market (0 occurrence) — la Phase 7 reste à faire, mais
+      `docker/Market.Dockerfile` existe désormais (T7.1 partiel).
 - [x] 🧪 **T8.3** Local : `./scripts/run-e2e-market.sh` vert ; `dotnet test src/backend/`
       complet vert ; `npm run test:unit` ×2 vert.
       **Vérifié 2026-12-16** : `run-e2e-market.sh` → **12/12 assertions ok**, exit 0
@@ -494,6 +514,14 @@ via `dotnet add package`, never `Version="*"`; context7 for any new library docs
       `scripts/run-e2e-market.sh`. Le plier dans `e2e.full` imposerait de monter collector,
       annotator, OpenSearch et frontend pour douze assertions, et mettrait des appels providers
       live plus une dépendance LLM dans un gate qui doit passer à chaque run.
+
+      **Révisé 2026-12-23** : cette conservation est annulée. Le fichier et son script
+      piloteur sont supprimés ; le job `verify` vit dans `docker-compose.e2e.full.yml` sous
+      `profiles: ["market"]`. Les deux objections ci-dessus ne survivent pas au déplacement :
+      aucun appel provider ni LLM n'est ajouté (le service `verify` est inchangé au fond), et
+      `run --rm verify` ne monte que `verify` + `market-api` → `postgres`/`rabbitmq`, pas
+      collector/annotator/OpenSearch/frontend. Le seul vrai piège est `--abort-on-container-exit`
+      (`verify` quitte dès ses assertions finies et aborte tous les conteneurs) — d'où le profile.
 
       **Non fait / non vérifié** : `k8s/` et `azure-pipelines.yml` ne mentionnent toujours pas
       Market (lacune 15 ouverte) ; **aucune de ces deux stacks fusionnées n'a été démarrée** —

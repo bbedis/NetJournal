@@ -1,6 +1,11 @@
 # Market intelligence — financial data collection + AI-written articles — design
 
-Date: 2026-12-15 · Status: **DRAFT — awaiting user approval** (SDD step 1; plan file comes after approval)
+Date: 2026-12-15 · Status: **APPROVED — IMPLEMENTED** (Phases 1–6 ; déploiement Phase 7
+partiel : `docker/Market.Dockerfile` seul, pas de `MarketAdmin.Dockerfile` ni de manifests
+k8s Market). Reste ouvert : Phase 7 (k8s, configmap, pipeline) et le spike qualité T5.4.
+Détail tâche par tâche : [`plan`](./2026-12-15-market-intelligence-plan.md).
+Les 3 runmodes (`collect`/`articles`/`api`) partagent l'image `netjournal-market` ;
+`market-admin` est une app Angular séparée, pas un runmode.
 
 Two features in one spec because feature 2 consumes feature 1's data:
 
@@ -534,11 +539,13 @@ Test→Build→Deploy pipeline with secret-key gate and `sed` tag pinning.
   is part of the product, so `docker-compose.e2e.full.yml` also runs `market-api`,
   `market-collect` and `market-articles` on the same Postgres, broker and network (plan T8.9).*
 - **New E2E-Market job** (user decision 2026-12-15: "docker database + api + admin"):
-  *(**Design intent, not built.** As of 2026-12-20: `docker-compose.market.e2e.yml` has no
-  `market-admin` service and asserts no UI; no pipeline job exists — `azure-pipelines.yml`
-  contains no `market` reference. The file that does exist is the curl gate driven by
-  `scripts/run-e2e-market.sh`, which passes 12/12 assertions locally.)*
-  `docker-compose.market.e2e.yml` spins Postgres + `market` (api mode) + `market-admin`
+  *(**Design intent, not built.** As of 2026-12-23: `docker-compose.market.e2e.yml` and
+  `scripts/run-e2e-market.sh` are **deleted** — their `verify` curl gate moved into
+  `docker-compose.e2e.full.yml` behind `profiles: ["market"]`, so the repo has one e2e file.
+  It still has no `market-admin` service and asserts no UI, and no pipeline job exists —
+  `azure-pipelines.yml` contains no `market` reference. Invoke the gate with
+  `docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify`.)*
+  The gate spins Postgres + `market` (api mode) + `market-admin`
   (nginx); **no LLM dependency** (no LlmPreflight gate) and **no live provider calls**
   (provider keys are not available in CI). The job asserts: schema applied (market_*
   tables + seed), management API CRUD (provider/instrument create-read-update-delete,
