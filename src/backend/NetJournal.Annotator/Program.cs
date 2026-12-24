@@ -63,20 +63,18 @@ try
             // e2e "Business" facet gate fails. One at a time each finishes in seconds.
             // MassTransit 8.3.6 exposes this as IConsumerConfigurator.ConcurrentMessageLimit
             // (there is no SetConsumerConcurrency in this version); 1 = strictly sequential.
+            // Per HOST, not per cluster: N annotator instances give N slots in aggregate, which
+            // is how throughput scales — raising this on one host starves that host's model.
             cfg.ReceiveEndpoint("annotator", e =>
                 e.ConfigureConsumer<AnnotateConsumer>(context, c =>
                 {
-                    c.ConcurrentMessageLimit = 2;
+                    c.ConcurrentMessageLimit = 1;
                 }));
         });
     });
 
     // CQRS
     builder.Services.AddCQRS(typeof(Program).Assembly);
-
-    // Retry-annotate worker: re-drives `failed` / stale `pending_annotation` articles through the
-    // normal annotation pipeline. Registered after MassTransit so it can resolve IPublishEndpoint.
-    builder.Services.AddHostedService<NetJournal.Annotator.Worker.RetryAnnotateWorker>();
 
     builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();

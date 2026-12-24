@@ -68,6 +68,12 @@ services:
       - DISABLE_INSTALL_DEMO_CONFIG=true
       - DISABLE_SECURITY_PLUGIN=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      # The index used to live in the container's writable layer, so a plain `down` (not just
+      # `down -v`) destroyed it — and rebuilding it means a full collector -> annotator -> indexer
+      # LLM pass, not a query. k8s/12-opensearch.yaml already persists this via a PVC; this
+      # brings compose in line. Same rule as pgdata: applied on FIRST volume creation only.
+      - opensearch-data:/usr/share/opensearch/data
     ports:
       - "9200:9200"
     healthcheck:
@@ -154,6 +160,66 @@ services:
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
+    networks:
+      - netjournal
+
+  # ── Annotator B: the SAME image, a second instance pinned to a second model host ──
+  # RabbitMQ is the load balancer: both instances subscribe to the one `annotator` queue and the
+  # broker hands each message to exactly one of them (Competing Consumers), so nothing double-
+  # annotates and no routing code is needed. Aggregate in-flight = 2, each host still sees 1.
+  #
+  # ⚠ Same LOGICAL model on both (20B gpt-oss), spelled per host: LM Studio says `gpt-oss-20b`,
+  # Ollama says `gpt-oss:latest`. Pointing one of them at a genuinely different model would make
+  # an article's facets depend on which host answered. The defaults below are the second PC on the
+  # LAN; override LLM_B_ENDPOINT / LLM_B_MODEL if that address moves.
+  annotator-b:
+    image: ghcr.io/bbedis/netjournal-annotator:latest
+    build:
+      context: .
+      dockerfile: docker/Annotator.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Llm__Endpoint=${LLM_B_ENDPOINT:-http://192.168.1.43:11434/v1}
+      # The tag actually pulled on that PC (verified 2026-12-24 via /api/tags: gpt-oss:latest,
+      # 20.9B MXFP4). Ollama spells the same logical model differently from LM Studio.
+      - Llm__Model=${LLM_B_MODEL:-gpt-oss:latest}
+      - Llm__ApiKey=${LLM_B_API_KEY:-ollama} # Ollama ignores it, but the client requires a value
+    networks:
+      - netjournal
+
+  # ── Annotator retry sweep: the ONE component that must never be scaled ──
+  # It re-publishes ArticleCollected for every stale `pending_annotation` row. N annotation
+  # instances each running this sweep would announce every row N times — Competing Consumers
+  # dedupes delivery, not production. Hence its own single-instance app, not a flag.
+  annotator-retry:
+    image: ghcr.io/bbedis/netjournal-annotator-retry:latest
+    build:
+      context: .
+      dockerfile: docker/Annotator.Retry.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      # The sweep repeats on this interval; there is no one-pass mode here (unlike market).
+      - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
+      - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
+      - Retry__BatchSize=${RETRY_BATCH_SIZE:-100}
     networks:
       - netjournal
 
@@ -350,4 +416,5 @@ networks:
     driver: bridge
 volumes:
   pgdata:
+  opensearch-data:
   market-admin-node-modules:

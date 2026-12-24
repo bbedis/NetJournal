@@ -7,13 +7,13 @@ using FluentAssertions;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
-using NetJournal.Annotator.Worker;
+using NetJournal.Annotator.Retry.Worker;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
 using Xunit;
 
-namespace NetJournal.Annotator.Unit.Tests;
+namespace NetJournal.Annotator.Retry.Unit.Tests;
 
 public class RetryAnnotateWorkerTests
 {
@@ -22,16 +22,13 @@ public class RetryAnnotateWorkerTests
         DateTime.UtcNow, status, JsonDocument.Parse("{}"), DateTime.UtcNow, DateTime.UtcNow);
 
     [Fact]
-    public async Task SweepAsync_ShouldReAnnounce_StalePending_And_Failed_Articles()
+    public async Task SweepAsync_ShouldReAnnounce_StalePending_Articles()
     {
         var pending = Make("pending_annotation", Guid.NewGuid());
-        var failed = Make("failed", Guid.NewGuid());
 
         var repo = Substitute.For<IArticleRepository>();
         repo.GetByStatusAsync("pending_annotation", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
             .Returns(new[] { pending });
-        repo.GetByStatusAsync("failed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
-            .Returns(new[] { failed });
 
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
@@ -39,21 +36,18 @@ public class RetryAnnotateWorkerTests
 
         var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
 
-        swept.Should().Be(2);
+        swept.Should().Be(1);
         await publish.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == pending.Id), Arg.Any<CancellationToken>());
-        await publish.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == failed.Id), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task SweepAsync_ShouldIsolate_PerRow_PublishFailure()
     {
-        var ok = Make("failed", Guid.NewGuid());
-        var boom = Make("failed", Guid.NewGuid());
+        var ok = Make("pending_annotation", Guid.NewGuid());
+        var boom = Make("pending_annotation", Guid.NewGuid());
 
         var repo = Substitute.For<IArticleRepository>();
         repo.GetByStatusAsync("pending_annotation", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
-            .Returns(Array.Empty<Article>());
-        repo.GetByStatusAsync("failed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
             .Returns(new[] { ok, boom });
 
         var publish = Substitute.For<IPublishEndpoint>();
@@ -85,16 +79,17 @@ public class RetryAnnotateWorkerTests
 
         await worker.SweepAsync(window, 42, CancellationToken.None);
 
-        // Both retry statuses are drained, with the same age cutoff and batch size.
+        // The swept status is drained with the age cutoff and the batch size.
         await repo.Received(1).GetByStatusAsync("pending_annotation", 42, Arg.Is<DateTime?>(d => d.HasValue && Math.Abs((d.Value - cutoff).TotalSeconds) < 5), Arg.Any<CancellationToken>());
-        await repo.Received(1).GetByStatusAsync("failed", 42, Arg.Is<DateTime?>(d => d.HasValue && Math.Abs((d.Value - cutoff).TotalSeconds) < 5), Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task SweepAsync_ShouldNotSweep_Terminal_Statuses()
+    public async Task SweepAsync_ShouldNotSweep_Other_Statuses()
     {
-        // "skipped" (body-less) and "annotated" are terminal: the sweep must never re-drive them,
-        // otherwise a skipped row loops forever and annotated rows are re-annotated every tick.
+        // "failed" was dropped from the sweep on purpose (a failed row bumps updated_at on every
+        // attempt, so it re-entered the window immediately and looped). "skipped" and the terminal
+        // "annotated"/"indexed" are done: re-driving them would loop a body-less row forever and
+        // re-annotate an article that is already in the index.
         var repo = Substitute.For<IArticleRepository>();
         repo.GetByStatusAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Article>());
@@ -104,7 +99,9 @@ public class RetryAnnotateWorkerTests
 
         await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
 
+        await repo.DidNotReceive().GetByStatusAsync("failed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
         await repo.DidNotReceive().GetByStatusAsync("skipped", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
         await repo.DidNotReceive().GetByStatusAsync("annotated", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+        await repo.DidNotReceive().GetByStatusAsync("indexed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
     }
 }
