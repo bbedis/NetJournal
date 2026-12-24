@@ -112,4 +112,35 @@ public class PostgresRepositoryTests : IAsyncLifetime
         var updated = await _repo.GetByIdAsync(article.Id);
         updated!.Status.Should().Be("annotated");
     }
+
+    // The market news context: a headline whose title OR whose annotation tag matches the term,
+    // narrowed to a publication window. Two things this pins down that a unit test cannot:
+    // that the AND (window) does not swallow the OR (title/tag), and that the tag leg reads the
+    // PascalCase key AnnotateHandler actually serializes — a casing slip finds nothing silently.
+    [Fact]
+    public async Task SearchByTitleAsync_MatchesTitleOrTag_InsideTheWindow()
+    {
+        var window = new DateTime(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
+        var tagged = Article.New("Marché des énergies", "C", "https://s.test/tag", "S", "rss",
+            publishedAt: new DateTime(2026, 12, 18, 9, 0, 0, DateTimeKind.Utc));
+        await _repo!.InsertUniqueAsync(
+        [
+            Article.New("Gold reaches a record", "C", "https://s.test/title", "S", "rss",
+                publishedAt: new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc)),
+            Article.New("Gold outside the window", "C", "https://s.test/old", "S", "rss",
+                publishedAt: new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc)),
+            tagged
+        ]);
+
+        var stored = await _repo.GetByIdAsync(tagged.Id);
+        await _repo.UpdateAsync(stored! with { Metadata = JsonDocument.Parse("{\"Tags\": [\"Gold\"]}") });
+
+        var inside = await _repo.SearchByTitleAsync("gold", 10, CancellationToken.None, window);
+
+        inside.Select(a => a.Url).Should().BeEquivalentTo(["https://s.test/title", "https://s.test/tag"]);
+
+        // No window: the stale row comes back too. Without the parentheses the window would have
+        // bound tighter than the OR and this would drop to 2.
+        (await _repo.SearchByTitleAsync("gold", 10)).Should().HaveCount(3);
+    }
 }

@@ -26,10 +26,12 @@ public interface IArticleQuery
     Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, DateTime? olderThanUtc = null, CancellationToken ct = default);
 
     /// <summary>
-    /// Headlines whose title matches <paramref name="term"/> (case-insensitive substring),
-    /// newest first, capped at <paramref name="limit"/>. Backs the Market service's news
-    /// context for AI-written market articles: callers depend on this abstraction, never on
-    /// raw SQL (rule I1). An empty or whitespace <paramref name="term"/> yields nothing.
+    /// Headlines whose title — or any annotation tag — matches <paramref name="term"/>
+    /// (case-insensitive substring), newest first, capped at <paramref name="limit"/>. Backs the
+    /// Market service's news context for AI-written market articles: callers depend on this
+    /// abstraction, never on raw SQL (rule I1). An empty or whitespace <paramref name="term"/>
+    /// yields nothing. <paramref name="sinceUtc"/> narrows to articles published at or after it.
     /// </summary>
-    Task<IEnumerable<Article>> SearchByTitleAsync(string term, int limit, CancellationToken ct = default);
+    Task<IEnumerable<Article>> SearchByTitleAsync(
+        string term, int limit, CancellationToken ct = default, DateTime? sinceUtc = null);
 }

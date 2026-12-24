@@ -157,7 +157,8 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         return rows.Select(MapFrom).ToList();
     }
 
-    public async Task<IEnumerable<Article>> SearchByTitleAsync(string term, int limit, CancellationToken ct = default)
+    public async Task<IEnumerable<Article>> SearchByTitleAsync(
+        string term, int limit, CancellationToken ct = default, DateTime? sinceUtc = null)
     {
         if (limit <= 0 || string.IsNullOrWhiteSpace(term))
             return Array.Empty<Article>();
@@ -165,18 +166,28 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
-        // Parameterized ILIKE (case-insensitive) on title, newest first. No index on title yet:
-        // this is a daily-cadence read of a few thousand rows, not a search path — add one only
-        // if the Market article CronJob makes it hot.
-        const string sql = @"SELECT * FROM articles
-                             WHERE title ILIKE @Pattern
-                             ORDER BY published_at DESC NULLS LAST
-                             LIMIT @Limit";
-        var rows = await conn.QueryAsync<ArticleRow>(sql, new
-        {
-            Pattern = $"%{term.Trim()}%",
-            Limit = limit
-        }).ConfigureAwait(false);
+        // Parameterized ILIKE (case-insensitive) on title OR an annotation tag, newest first.
+        // No index on title yet: this is a daily-cadence read of a few thousand rows, not a
+        // search path — add one only if the Market article CronJob makes it hot. Metadata keys
+        // are PascalCase (Companies/Tags/…), so the tag leg reads metadata->'Tags'.
+        // The window is a second SQL variant, as in GetByStatusAsync: a possibly-null parameter
+        // in "@Since IS NULL OR …" is a type Postgres cannot infer (42P08).
+        const string match = @"SELECT * FROM articles
+                               WHERE (title ILIKE @Pattern
+                                      OR EXISTS (
+                                           SELECT 1 FROM jsonb_array_elements_text(metadata->'Tags') AS t(value)
+                                           WHERE t.value ILIKE @Pattern
+                                       ))";
+        const string order = @" ORDER BY published_at DESC NULLS LAST LIMIT @Limit";
+        const string sql = match + order;
+        const string sqlSince = match + " AND published_at >= @Since" + order;
+
+        var pattern = $"%{term.Trim()}%";
+        object? args = sinceUtc is null
+            ? new { Pattern = pattern, Limit = limit }
+            : new { Pattern = pattern, Limit = limit, Since = sinceUtc.Value };
+        var rows = await conn.QueryAsync<ArticleRow>(sinceUtc is null ? sql : sqlSince, args)
+            .ConfigureAwait(false);
 
         return rows.Select(MapFrom).ToList();
     }
