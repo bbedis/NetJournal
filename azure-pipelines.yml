@@ -158,9 +158,10 @@ stages:
               }
               build_push collector docker/Collector.Dockerfile
               build_push annotator docker/Annotator.Dockerfile
+              build_push indexer   docker/Indexer.Dockerfile
               build_push search    docker/Search.Dockerfile
               build_push frontend docker/frontend.Dockerfile
-            displayName: "Build & push 4 images"
+            displayName: "Build & push 5 images"
           - script: docker logout $(GHCR_REGISTRY) || true
             condition: always()
             displayName: "docker logout"
@@ -186,6 +187,7 @@ stages:
               # Pinned tag per image → évite le cache "latest" stales des nœuds
               sed -i "s|netjournal-collector:latest|netjournal-collector:${TAG}|" k8s/22-collector.yaml
               sed -i "s|netjournal-annotator:latest|netjournal-annotator:${TAG}|" k8s/20-annotator.yaml
+              sed -i "s|netjournal-indexer:latest|netjournal-indexer:${TAG}|" k8s/24-indexer.yaml
               sed -i "s|netjournal-search:latest|netjournal-search:${TAG}|" k8s/21-search.yaml
               sed -i "s|netjournal-frontend:latest|netjournal-frontend:${TAG}|" k8s/23-frontend.yaml
               kubectl apply -f k8s/

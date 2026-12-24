@@ -1,4 +1,4 @@
-namespace NetJournal.Search.Infrastructure.OpenSearch;
+namespace NetJournal.Shared.Infrastructure.OpenSearch;
 
 public class SearchMetadata
 {

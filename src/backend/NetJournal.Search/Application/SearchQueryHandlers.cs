@@ -1,7 +1,7 @@
-using NetJournal.Search.Application;
-using NetJournal.Search.Infrastructure.OpenSearch;
 using NetJournal.Shared;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 
 namespace NetJournal.Search.Application;
 

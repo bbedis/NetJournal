@@ -2,6 +2,7 @@ using FluentAssertions;
 using FluentValidation.Results;
 using NetJournal.Search.Application;
 using NetJournal.Search.Validators;
+using NetJournal.Shared.Application;
 
 namespace NetJournal.Search.Unit.Tests;
 

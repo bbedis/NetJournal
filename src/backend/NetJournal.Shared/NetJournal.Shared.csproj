@@ -13,8 +13,12 @@
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Core" Version="2.3.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.0" />
     <PackageReference Include="Npgsql" Version="10.0.3" />
     <PackageReference Include="MassTransit.RabbitMQ" Version="8.3.6" />
+    <!-- OpenSearch wrapper (ISearchRepository / SearchRepository) lives here so both the Search
+         API and the Indexer worker depend on the abstraction, never on OpenSearch.Client. -->
+    <PackageReference Include="OpenSearch.Client" Version="1.8.0" />
     <PackageReference Include="Serilog" Version="4.4.0" />
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />

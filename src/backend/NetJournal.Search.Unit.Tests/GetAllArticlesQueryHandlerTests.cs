@@ -1,7 +1,8 @@
 using FluentAssertions;
 using NetJournal.Search.Application;
-using NetJournal.Search.Infrastructure.OpenSearch;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 using NSubstitute;
 
 namespace NetJournal.Search.Unit.Tests;

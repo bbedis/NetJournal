@@ -1,4 +1,4 @@
-namespace NetJournal.Search.Application;
+namespace NetJournal.Shared.Application;
 
 public record SearchOptions
 {

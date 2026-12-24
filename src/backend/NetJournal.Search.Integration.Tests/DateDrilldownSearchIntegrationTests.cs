@@ -1,9 +1,9 @@
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.Options;
-using NetJournal.Search.Application;
-using NetJournal.Search.Infrastructure.OpenSearch;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
