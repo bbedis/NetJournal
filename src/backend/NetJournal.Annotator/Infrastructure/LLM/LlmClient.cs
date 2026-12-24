@@ -25,7 +25,7 @@ public class LlmClient : ILlmClient
         // compose default (gpt-oss-20b) so local runs and E2E-full agree.
         var endpoint = config["Llm:Endpoint"] ?? "http://localhost:1234/v1";
         var model = config["Llm:Model"] ?? "gpt-oss-20b";
-        var apiKey = config["Llm:ApiKey"] ?? "none";
+        var apiKey = config["Llm:ApiKey"] ?? "lmstudio";
 
         // Retry the transient empty-output case: a local 20B model on cold start can answer
         // with empty/whitespace content or a truncated JSON before it warms up. Llm:MaxAttempts

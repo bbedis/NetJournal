@@ -66,7 +66,7 @@ try
             cfg.ReceiveEndpoint("annotator", e =>
                 e.ConfigureConsumer<AnnotateConsumer>(context, c =>
                 {
-                    c.ConcurrentMessageLimit = 1;
+                    c.ConcurrentMessageLimit = 2;
                 }));
         });
     });
