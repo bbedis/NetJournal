@@ -22,7 +22,7 @@ import { test, expect } from '@playwright/test';
 // E2E-Full is the single pre-deploy gate.)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const SEARCH_API = process.env.SEARCH_API_URL || 'http://localhost:5000';
+const SEARCH_API = process.env.SEARCH_API_URL || 'http://localhost:5005';
 const GATE_QUERY = process.env.E2E_GATE_QUERY || 'Business';
 // The LLM pipeline is serial + slow; give the gate a long budget (default 15 min).
 const GATE_TIMEOUT_MS = Number(process.env.E2E_GATE_TIMEOUT_MS || 15 * 60_000);

@@ -1,5 +1,5 @@
 using FluentAssertions;
-using NetJournal.Search.Infrastructure.OpenSearch;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 
 namespace NetJournal.Search.Unit.Tests;
 

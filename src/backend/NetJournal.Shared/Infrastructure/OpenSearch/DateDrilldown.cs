@@ -1,4 +1,4 @@
-namespace NetJournal.Search.Infrastructure.OpenSearch;
+namespace NetJournal.Shared.Infrastructure.OpenSearch;
 
 /// <summary>
 /// Which calendar field a <c>date_histogram</c> bucket key represents.

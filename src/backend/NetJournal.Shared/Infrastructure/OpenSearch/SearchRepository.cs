@@ -1,10 +1,10 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
-using NetJournal.Search.Application;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
 using OpenSearch.Client;
 
-namespace NetJournal.Search.Infrastructure.OpenSearch;
+namespace NetJournal.Shared.Infrastructure.OpenSearch;
 
 /// <summary>
 /// Document shape indexed into OpenSearch — matches the index mapping.
@@ -159,6 +159,15 @@ public class SearchRepository : ISearchRepository
                     return b;
                 }))
             .From((query.Page - 1) * query.PageSize)
+            // No text query → every hit scores identically, so order by recency instead:
+            // the home page then shows the latest articles, not an arbitrary slice of the
+            // index. Keyword searches keep score order (relevance first).
+            .Sort(so =>
+            {
+                if (string.IsNullOrWhiteSpace(query.Query))
+                    so = so.Descending(f => f.PublishedAt);
+                return so;
+            })
             .Aggregations(a =>
             {
                 a.Terms("fac_companies", t => t.Field(f => f.Metadata.Companies.Suffix("keyword")).Size(50));

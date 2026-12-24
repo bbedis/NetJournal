@@ -1,7 +1,7 @@
 using NetJournal.Shared.Domain.Entities;
-using NetJournal.Search.Application;
+using NetJournal.Shared.Application;
 
-namespace NetJournal.Search.Infrastructure.OpenSearch;
+namespace NetJournal.Shared.Infrastructure.OpenSearch;
 
 public interface ISearchRepository
 {

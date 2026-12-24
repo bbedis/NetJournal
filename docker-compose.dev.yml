@@ -112,11 +112,14 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
-      # Small caps so a dev `up` stays gentle on the feeds and on the local LLM.
-      - Collector__MaxArticlesPerCycle=3
+      # Per-source cap on articles taken from ONE feed per cycle. Not a quota: the quota gates
+      # (rate_per_day + cadence) live in ConditionalFetcher and are per-provider. This only bounds
+      # how many items a single reader keeps, so a huge feed can't flood the annotation queue.
       - Collector__MaxParallelSources=2
-      # Unset = the 6-hour default. Set to a positive minute value to make dev loop faster.
-      - Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-0}
+      # The worker ticks on this interval; each source is then fetched only when its own cadence
+      # (next_attempt_at) says it is due. 10 min is the tick — a source with a 60-min cadence is
+      # still fetched at most once per 60 min, and a source with no cadence is fetched every tick.
+      - Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-10}
       # News providers (Type=news). Each line carries the NAME of the env var holding the key;
       # NewsReaderBuilder resolves the value via IConfiguration and puts it on the REQUEST url
       # only — SourceConfig.Url stays keyless because it is the source_cache key and is logged.
@@ -154,7 +157,32 @@ services:
     networks:
       - netjournal
 
-  # ── Search: consumes AnnotatorDoneMessage -> indexes to OpenSearch; serves the HTTP API ──
+  # ── Indexer: consumes AnnotatorDoneMessage -> indexes the annotated row to OpenSearch ──
+  indexer:
+    image: ghcr.io/bbedis/netjournal-indexer:latest
+    build:
+      context: .
+      dockerfile: docker/Indexer.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    environment:
+      # DOTNET_ENVIRONMENT, not (only) ASPNETCORE_ENVIRONMENT: generic-host Worker, and the
+      # host reads the environment from DOTNET_ENVIRONMENT (same trap as the collector).
+      - DOTNET_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - OpenSearch__IndexName=netjournal-articles
+    networks:
+      - netjournal
+
+  # ── Search: serves the HTTP API over the index the Indexer fills ──
   search:
     image: ghcr.io/bbedis/netjournal-search:latest
     build:
@@ -164,7 +192,9 @@ services:
       dockerfile: docker/Search.Dockerfile
     pull_policy: if_not_present
     ports:
-      - "5000:8080"
+      # NOT 5000: macOS ControlCenter (AirPlay Receiver) holds host :5000, so the binding fails.
+      # environment.ts must point here too — keep the two in step.
+      - "5005:8080"
     depends_on:
       opensearch:
         condition: service_healthy
@@ -229,6 +259,8 @@ services:
       # Both must hold or the origin list is silently empty and the browser blocks every call:
       # no Market: prefix, and one key per origin (asserted by CorsConfigurationTests).
       - Cors__AllowedOrigins__0=http://localhost:4200
+      # The market-admin console runs on its own port; without this the browser blocks every call.
+      - Cors__AllowedOrigins__1=http://localhost:4201
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
@@ -292,8 +324,30 @@ services:
     networks:
       - netjournal
 
+  # ── Market admin console: ng serve against the working tree, same runmode as frontend ──
+  # node_modules is its own volume: the tree's copy is installed for macOS, and the Alpine
+  # container needs the linux build of every native dep (rollup, esbuild) or vite dies at boot.
+  market-admin:
+    image: node:22-alpine
+    working_dir: /app
+    ports:
+      - "4201:4201"
+    volumes:
+      - ./src/frontend/netjournal-market-admin:/app
+      - market-admin-node-modules:/app/node_modules
+    command: >-
+      sh -c "[ -f /app/node_modules/.installed-linux ]
+      || { npm ci --no-audit --no-fund && touch /app/node_modules/.installed-linux; };
+      npx ng serve --host 0.0.0.0 --port 4201"
+    depends_on:
+      market-api:
+        condition: service_started
+    networks:
+      - netjournal
+
 networks:
   netjournal:
     driver: bridge
 volumes:
   pgdata:
+  market-admin-node-modules:

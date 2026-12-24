@@ -1,15 +1,14 @@
 using FluentValidation;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Options;
-using MassTransit;
 using NetJournal.Search.Application;
-using NetJournal.Search.Infrastructure.Messaging;
-using NetJournal.Search.Infrastructure.OpenSearch;
 using NetJournal.Search.Validators;
 using NetJournal.Shared;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
@@ -53,22 +52,6 @@ try
             : throw new InvalidOperationException("ConnectionStrings:Postgres is not configured");
     builder.Services.AddSingleton<IArticleRepository>(sp =>
         new PostgresArticleRepository(postgresConnStr));
-
-    // MassTransit RabbitMQ
-    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
-    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
-        rabbitMqConnStr = builder.Environment.IsDevelopment()
-            ? "amqp://guest:guest@localhost:5672/"
-            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
-    builder.Services.AddMassTransit(x =>
-    {
-        x.AddConsumer<IndexerConsumer>();
-        x.UsingRabbitMq((context, cfg) =>
-        {
-            cfg.Host(rabbitMqConnStr);
-            cfg.ConfigureEndpoints(context);
-        });
-    });
 
     // CORS
     var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();

@@ -3,10 +3,10 @@ using Dapper;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using NetJournal.Search.Application;
-using NetJournal.Search.Infrastructure.Messaging;
-using NetJournal.Search.Infrastructure.OpenSearch;
+using NetJournal.Shared.Application;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure;
+using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
 using Npgsql;
@@ -150,7 +150,7 @@ public class IndexerIntegrationTests : IAsyncLifetime
 
         // Act: search via handler — point it at the SAME OpenSearch the doc was indexed into
         // (the Testcontainers instance), not the default localhost:9200 dev endpoint.
-        var options = Microsoft.Extensions.Options.Options.Create(new NetJournal.Search.Application.SearchOptions { IndexName = _osIndexName });
+        var options = Microsoft.Extensions.Options.Options.Create(new SearchOptions { IndexName = _osIndexName });
         var handler = new SearchQueryHandler(new SearchRepository(options, _osUrl));
 
         var result = await handler.HandleAsync(new ArticleSearchQuery(
@@ -196,14 +196,17 @@ public class IndexerIntegrationTests : IAsyncLifetime
             Url: "https://reuters.test/hormuz",
             SourceName: "Reuters",
             SourceType: "api",
-            PublishedAt: null,
+            // Not null on purpose: SearchAsync sorts by publishedAt when there is no text
+            // query, and an index whose only doc lacks the field has no mapping for it —
+            // the sort request then errors and the search comes back empty.
+            PublishedAt: new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc),
             CollectedAt: DateTime.UtcNow,
             Status: "annotated",
             Metadata: metadata,
             CreatedAt: DateTime.UtcNow,
             UpdatedAt: DateTime.UtcNow);
 
-        var options = Microsoft.Extensions.Options.Options.Create(new NetJournal.Search.Application.SearchOptions { IndexName = _osIndexName });
+        var options = Microsoft.Extensions.Options.Options.Create(new SearchOptions { IndexName = _osIndexName });
         var repo = new SearchRepository(options, _osUrl);
 
         await repo.IndexAsync(article, CancellationToken.None);

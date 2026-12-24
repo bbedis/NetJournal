@@ -1,5 +1,6 @@
 using FluentValidation;
 using NetJournal.Search.Application;
+using NetJournal.Shared.Application;
 
 namespace NetJournal.Search.Validators;
 

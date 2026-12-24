@@ -1,6 +1,6 @@
 using FluentAssertions;
 using NetJournal.Search.Validators;
-using NetJournal.Search.Application;
+using NetJournal.Shared.Application;
 
 namespace NetJournal.Search.Unit.Tests;
 

@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: indexer
+  namespace: netjournal
+  labels:
+    app: indexer
+spec:
+  # Worker only — no Service, no probes: nothing calls it over HTTP, it drains
+  # the annotator.done queue into OpenSearch. Indexing is I/O-bound (one Postgres
+  # read + one bulk index per message), so a 2nd replica is safe unlike the
+  # serial-LLM annotator.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: indexer
+  template:
+    metadata:
+      labels:
+        app: indexer
+    spec:
+      imagePullSecrets:
+        - name: ghcr-secret
+      containers:
+        - name: indexer
+          image: ghcr.io/bbedis/netjournal-indexer:latest
+          envFrom:
+            - configMapRef:
+                name: netjournal-config
+            - secretRef:
+                name: netjournal-secrets
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: "100m"
+            limits:
+              memory: 1Gi

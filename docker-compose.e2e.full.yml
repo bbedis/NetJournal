@@ -3,7 +3,7 @@
 # Runs the REAL pipeline end-to-end with NO seed and NO mocks, using the SAME
 # container images as the production k8s manifests (k8s/20-23):
 #   Collector ──▶ RabbitMQ ──▶ Annotator (real LLM) ──▶ Postgres ──▶
-#   RabbitMQ ──▶ Search (IndexerConsumer) ──▶ OpenSearch ──▶ Search HTTP API ──▶ Frontend (UI)
+#   RabbitMQ ──▶ Indexer (IndexerConsumer) ──▶ OpenSearch ──▶ Search HTTP API ──▶ Frontend (UI)
 #
 #   Market ──▶ same Postgres (market_* tables) ──▶ RabbitMQ
 #
@@ -147,7 +147,30 @@ services:
     networks:
       - e2e
 
-  # ── Search: consumes AnnotatorDoneMessage -> indexes to OpenSearch; serves the HTTP API ──
+  # ── Indexer: consumes AnnotatorDoneMessage -> indexes the annotated row to OpenSearch ──
+  indexer:
+    image: ghcr.io/bbedis/netjournal-indexer:latest
+    build:
+      context: .
+      dockerfile: docker/Indexer.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - OpenSearch__IndexName=netjournal-articles
+    networks:
+      - e2e
+
+  # ── Search: serves the HTTP API over the index the Indexer fills ──
   search:
     image: ghcr.io/bbedis/netjournal-search:latest
     build:
@@ -282,6 +305,29 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    networks:
+      - e2e
+
+  # ── Market gate: deterministic CRUD + validation assertions against the seeded DB ──
+  # Moved here from docker-compose.market.e2e.yml (deleted 2026-12-23) so the repo has one
+  # e2e file. Behind a profile ON PURPOSE: this stack is normally run with
+  # `--abort-on-container-exit`, and `verify` exits as soon as its assertions finish — an
+  # exiting container aborts EVERY container, which would kill the Playwright run mid-flight.
+  # No LLM and no live provider call here; that is the point of the gate.
+  #   docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify
+  verify:
+    image: curlimages/curl:latest
+    profiles: ["market"]
+    depends_on:
+      market-api:
+        # service_started, not service_healthy: market-api has no healthcheck (the aspnet
+        # runtime image ships no curl/wget to rely on), so readiness is polled by the script.
+        condition: service_started
+    environment:
+      - MARKET_URL=http://market-api:8080
+    volumes:
+      - ./scripts/verify-market-e2e.sh:/verify/verify-market-e2e.sh:ro
+    entrypoint: ["sh", "/verify/verify-market-e2e.sh"]
     networks:
       - e2e
 
