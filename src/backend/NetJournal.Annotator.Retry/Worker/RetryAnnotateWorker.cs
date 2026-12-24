@@ -3,7 +3,7 @@ using MassTransit;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Infrastructure.Repositories;
 
-namespace NetJournal.Annotator.Worker;
+namespace NetJournal.Annotator.Retry.Worker;
 
 /// <summary>
 /// Periodically re-annotates articles that never got a real result: those stuck in
@@ -12,10 +12,13 @@ namespace NetJournal.Annotator.Worker;
 /// an <see cref="ArticleCollected"/> so the existing AnnotateConsumer -> AnnotateHandler path
 /// re-drives it — no new handler or message.
 ///
-/// Both statuses are gated by the same age window (config <c>Retry:StaleMinutes</c>) so a just-
-/// failed / just-collected row is not re-drained every tick: a <c>failed</c> row bumps <c>updated_at</c>
-/// on failure, so it only becomes re-eligible after the window — a natural backoff. The single
-/// annotator consumer (ConcurrentMessageLimit = 1) keeps the retried LLM calls serialized.
+/// The swept statuses are gated by the same age window (config <c>Retry:StaleMinutes</c>) so a
+/// just-collected row is not re-drained every tick. The annotator consumer
+/// (ConcurrentMessageLimit = 1) keeps the retried LLM calls serialized.
+///
+/// This worker lives in its OWN single-instance app on purpose: with N annotator instances, N
+/// workers would each re-publish every stale row, and Competing Consumers dedupes *delivery*, not
+/// *production* — the same article would be announced N times.
 ///
 /// shortcut: no max-retry cap / TTL — a genuinely un-extractable non-empty article loops every
 /// StaleMinutes. Add a retry_count/TTL column if that ever bites.

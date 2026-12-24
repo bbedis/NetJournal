@@ -147,6 +147,30 @@ services:
     networks:
       - e2e
 
+  # ── Annotator retry sweep: left the annotator host so N annotation instances can never
+  # double-fire it. Exactly one instance, always — it re-publishes, it does not consume. ──
+  annotator-retry:
+    image: ghcr.io/bbedis/netjournal-annotator-retry:latest
+    build:
+      context: .
+      dockerfile: docker/Annotator.Retry.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      # The sweep repeats on this interval; there is no one-pass mode here (unlike market).
+      - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
+      - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
+      - Retry__BatchSize=${RETRY_BATCH_SIZE:-20}
+    networks:
+      - e2e
+
   # ── Indexer: consumes AnnotatorDoneMessage -> indexes the annotated row to OpenSearch ──
   indexer:
     image: ghcr.io/bbedis/netjournal-indexer:latest
