@@ -5,13 +5,16 @@ using NetJournal.Collector.Domain.ValueObjects;
 
 namespace NetJournal.Collector.Infrastructure.Sources;
 
-public class SourceReaderFactory(IEnumerable<ISourceReaderBuilder> builders) : ISourceReaderFactory
+public class SourceReaderFactory(
+    IEnumerable<ISourceReaderBuilder> builders,
+    ILogger<LoggingSourceReader> logger) : ISourceReaderFactory
 {
     public ISourceReader Create(SourceConfig source)
     {
         var builder = builders.FirstOrDefault(b => b.SourceType.Equals(source.Type, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException($"Unknown source type: {source.Type}");
 
-        return builder.Build(source);
+        // Every reader is wrapped so the cycle log names each source it asked, whatever type it is.
+        return new LoggingSourceReader(builder.Build(source), logger, source.Type, source.Name, source.Url);
     }
 }
