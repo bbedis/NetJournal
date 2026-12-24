@@ -28,13 +28,13 @@ public class RetryAnnotateWorker(
     : BackgroundService
 {
     // Statuses the worker sweeps, re-announced through the normal annotation pipeline.
-    private static readonly string[] RetryStatuses = ["pending_annotation", "failed"];
+    private static readonly string[] RetryStatuses = ["pending_annotation"/*, "failed"*/];
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        var intervalMinutes = config.GetValue<int>("Retry:IntervalMinutes", 5);
-        var staleMinutes = config.GetValue<int>("Retry:StaleMinutes", 15);
-        var batchSize = config.GetValue<int>("Retry:BatchSize", 50);
+        var intervalMinutes = config.GetValue<int>("Retry:IntervalMinutes", 10);
+        var staleMinutes = config.GetValue<int>("Retry:StaleMinutes", 60);
+        var batchSize = config.GetValue<int>("Retry:BatchSize", 20);
 
         logger.LogInformation(
             "Retry-annotate worker started. Interval: {Interval} min, Stale window: {Stale} min, Batch: {Batch}",
