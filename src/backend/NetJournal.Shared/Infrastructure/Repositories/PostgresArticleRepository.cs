@@ -135,18 +135,19 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
-        // Parameterized + idx_status; newest first so the export captures the freshest backlog.
-        // Dapper does not inline text params, so the age gate is a second SQL variant rather than
-        // an interpolated token: when olderThanUtc is set we drain only STALE rows, not freshly
-        // updated ones — the natural backoff between retries for the retry worker.
+        // Parameterized + idx_status; newest collected first so the export captures the freshest
+        // backlog. Dapper does not inline text params, so the age gate is a second SQL variant
+        // rather than an interpolated token: when olderThanUtc is set we drain only STALE rows,
+        // aged from collected_at — the moment the collector wrote them, which does not move when
+        // a later pass touches the row.
         const string sqlNoAge = @"SELECT * FROM articles
                                    WHERE status = @Status
-                                   ORDER BY updated_at DESC
+                                   ORDER BY collected_at DESC
                                    LIMIT @Limit";
         const string sqlAge = @"SELECT * FROM articles
                                  WHERE status = @Status
-                                 AND updated_at < @Cutoff
-                                 ORDER BY updated_at DESC
+                                 AND collected_at < @Cutoff
+                                 ORDER BY collected_at DESC
                                  LIMIT @Limit";
         object? args = olderThanUtc is null
             ? new { Status = status, Limit = limit }

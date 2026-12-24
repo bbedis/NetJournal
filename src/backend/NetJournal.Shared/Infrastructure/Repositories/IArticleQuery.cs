@@ -18,10 +18,10 @@ public interface IArticleQuery
     /// so no caller reaches into raw SQL / Dapper.
     /// </summary>
     /// <param name="olderThanUtc">
-    /// Optional age gate: when non-null, only rows whose <c>updated_at</c> is strictly before this
-    /// instant are returned. This is what lets the retry worker pick *stale* backlog (a pending
-    /// article whose <c>ArticleCollected</c> message was lost, or a <c>failed</c> article worth a
-    /// retry) without re-draining freshly-annotated rows every tick. Default null = no age filter.
+    /// Optional age gate: when non-null, only rows whose <c>collected_at</c> is strictly before
+    /// this instant are returned. This is what lets the retry worker pick *stale* backlog (a
+    /// pending article whose <c>ArticleCollected</c> message was lost) without re-draining rows
+    /// the collector has only just written. Default null = no age filter.
     /// </param>
     Task<IEnumerable<Article>> GetByStatusAsync(string status, int limit, DateTime? olderThanUtc = null, CancellationToken ct = default);
 
