@@ -28,6 +28,7 @@ public class AnnotateHandler(
             try
             {
                 var body = await bodyFetcher.FetchAndCleanAsync(article.Url, ct);
+                body = body?.Trim()?.ReplaceLineEndings();
                 if (string.IsNullOrWhiteSpace(body))
                 {
                     // Page fetched but no extractable text: a genuinely body-less link. Terminal —
