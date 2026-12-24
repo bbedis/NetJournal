@@ -30,7 +30,7 @@ public class LlmClient : ILlmClient
         // Retry the transient empty-output case: a local 20B model on cold start can answer
         // with empty/whitespace content or a truncated JSON before it warms up. Llm:MaxAttempts
         // (default 3) and Llm:RetryDelayMs (default 1500) make the tolerance tunable per deploy.
-        _maxAttempts = (int.TryParse(config["Llm:MaxAttempts"], out var ma) && ma > 0) ? ma : 3;
+        _maxAttempts = (int.TryParse(config["Llm:MaxAttempts"], out var ma) && ma > 0) ? ma : 2;
         _retryDelayMs = (int.TryParse(config["Llm:RetryDelayMs"], out var rd) && rd > 0) ? rd : 1500;
 
         var options = new OpenAIClientOptions { Endpoint = new Uri(endpoint) };
@@ -110,7 +110,12 @@ public class LlmClient : ILlmClient
         var options = new ChatCompletionOptions
         {
             Temperature = 0f,
-            MaxOutputTokenCount = 1500 // Expanded token count for rich JSON output.
+            // Measured 2026-12-24, not guessed: at 1500 the Ollama host hit finish_reason=length
+            // and truncated the JSON mid-object (it spends 1759 completion tokens on one article,
+            // reasoning included — GPT-OSS cannot disable thinking). 4000 lets it finish at
+            // finish_reason=stop. LM Studio used 800 for the same article, so the higher cap
+            // costs it nothing — a cap bounds, it does not target.
+            MaxOutputTokenCount = 4000
             // Text mode: the gpt-oss-20b backend rejects response_format "json_object"
             // (only "json_schema"/"text" are accepted), so the JSON shape is enforced by
             // the system prompt, not by the API response_format field.
