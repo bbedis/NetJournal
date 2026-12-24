@@ -14,13 +14,22 @@ import { NgClass } from '@angular/common';
       border: 1px solid var(--color-border);
       border-radius: 12px;
       padding: var(--space-lg);
-      transition: all 200ms ease;
+      transition: box-shadow var(--motion-duration-short) var(--motion-standard-decelerate),
+        transform var(--motion-duration-short) var(--motion-standard-decelerate),
+        background-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        border-color var(--motion-duration-short) var(--motion-standard-decelerate);
       cursor: pointer;
     }
 
     :host:hover {
       box-shadow: var(--shadow-lg);
       transform: translateY(-2px);
+    }
+
+    /* Staggered entrance; --i comes from the results grid (@for index). */
+    :host {
+      animation: nj-rise 400ms ease both;
+      animation-delay: calc(var(--i, 0) * 45ms);
     }
 
     .card-header {
@@ -30,12 +39,12 @@ import { NgClass } from '@angular/common';
       margin-bottom: var(--space-sm);
     }
 
+    /* The byline carries the palette's accent: it is where the article came from, so it
+       reads as provenance rather than as part of the headline. */
     .card-source {
       font-size: 0.75rem;
       color: var(--color-accent);
       font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       white-space: nowrap;
       flex-shrink: 0;
     }
@@ -131,4 +140,33 @@ export class ArticleCardComponent {
     const a = this.article();
     return [...(a.metadata.Tags ?? []), ...(a.metadata.Companies ?? [])].slice(0, 4);
   }
+
+  /**
+   * Sources store either markup or plain text. A card excerpt is plain text, so
+   * tags come off and entities are decoded before the 2-line clamp. Stripping by
+   * regex rather than parsing through a detached element keeps the browser from
+   * fetching any image a scraped feed happens to reference.
+   */
+  get excerpt(): string {
+    const text = (this.article().content ?? '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => {
+        if (code[0] === '#') {
+          const hex = code[1] === 'x' || code[1] === 'X';
+          const point = parseInt(hex ? code.slice(2) : code.slice(1), hex ? 16 : 10);
+          return Number.isFinite(point) ? String.fromCodePoint(point) : match;
+        }
+        return NAMED_ENTITIES[code.toLowerCase()] ?? match;
+      });
+    return text.replace(/\s+/g, ' ').trim();
+  }
 }
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+};

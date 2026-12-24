@@ -1,7 +1,6 @@
 import { Component, OnInit, OnDestroy, inject, computed, effect, ChangeDetectionStrategy } from '@angular/core';
 import { FormControl, FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatInputModule } from '@angular/material/input';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
@@ -15,11 +14,12 @@ import { Article } from '../../shared/models/article.model';
 import { ArticleCardComponent } from '../../shared/components/article-card/article-card.component';
 import { SearchFiltersComponent } from '../../shared/components/search-filters/search-filters.component';
 import { DateDrilldownComponent } from '../../shared/components/date-drilldown/date-drilldown.component';
+import { HeaderComponent } from '../../shared/components/header/header.component';
 
 @Component({
   selector: 'app-search',
   imports: [
-    MatToolbarModule,
+    HeaderComponent,
     MatInputModule,
     MatFormFieldModule,
     MatIconModule,
@@ -42,12 +42,6 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
       background: var(--color-background);
     }
 
-    .search-toolbar {
-      background: var(--color-primary);
-      border-bottom: 1px solid var(--color-border);
-      padding: var(--space-md) var(--space-lg);
-    }
-
     .search-container {
       display: flex;
       gap: var(--space-xl);
@@ -56,17 +50,18 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
       margin: 0 auto;
     }
 
+    /* No max-height / overflow here on purpose: the facet rail is a bounded
+       single-open accordion, so the panel fits and the page is the only scroller. */
     .filters-panel {
       width: 280px;
       flex-shrink: 0;
+      align-self: flex-start;
       background: var(--color-primary);
       border: 1px solid var(--color-border);
-      border-radius: 12px;
+      border-radius: var(--shape-corner-large);
       padding: var(--space-lg);
       position: sticky;
       top: 80px;
-      max-height: calc(100vh - 100px);
-      overflow-y: auto;
     }
 
     .results-panel {
@@ -74,21 +69,63 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
       min-width: 0;
     }
 
+    /* A real search field: the wrapper owns the pill, the input fills it. The
+       bare matInput had no width of its own, so it sat at its intrinsic ~187px
+       and clipped the placeholder inside a 400px wrapper. */
     .search-input-wrapper {
-      position: relative;
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+      flex: 1;
+      min-width: 0;
+      max-width: 560px;
+      background: var(--color-secondary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-full);
+      padding: 6px var(--space-md);
+      transition: border-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        box-shadow var(--motion-duration-short) var(--motion-standard-decelerate);
     }
 
-    .search-input-wrapper .material-icons {
-      position: absolute;
-      left: 12px;
-      top: 50%;
-      transform: translateY(-50%);
+    .search-input-wrapper:focus-within {
+      border-color: var(--color-accent);
+      box-shadow: 0 0 0 3px var(--color-focus-ring);
+    }
+
+    .search-input-wrapper > .material-icons {
       color: var(--color-muted);
-      font-size: 22px;
+      font-size: 20px;
+      flex-shrink: 0;
     }
 
     .search-input-wrapper input {
-      padding-left: 44px;
+      flex: 1;
+      min-width: 0;
+      background: none;
+      border: none;
+      outline: none;
+      color: var(--color-foreground);
+      font: inherit;
+      font-size: 0.9375rem;
+      padding: 4px 0;
+    }
+
+    .search-input-wrapper input::placeholder {
+      color: var(--color-muted);
+    }
+
+    .search-clear {
+      display: inline-flex;
+      padding: 0;
+      background: none;
+      border: none;
+      color: var(--color-muted);
+      cursor: pointer;
+      transition: color var(--motion-duration-short) var(--motion-standard-decelerate);
+    }
+
+    .search-clear:hover {
+      color: var(--color-foreground);
     }
 
     .results-header {
@@ -101,6 +138,24 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
     .results-count {
       font-size: 0.875rem;
       color: var(--color-muted);
+    }
+
+    .page-size {
+      display: flex;
+      align-items: center;
+      gap: var(--space-xs);
+      font-size: 0.875rem;
+      color: var(--color-muted);
+    }
+
+    .page-size select {
+      background: var(--color-primary);
+      color: var(--color-foreground);
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-small);
+      padding: 4px 8px;
+      font: inherit;
+      cursor: pointer;
     }
 
     .active-filters {
@@ -118,10 +173,11 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
       border: 1px solid var(--color-border);
       color: var(--color-muted);
       padding: 4px 12px;
-      border-radius: 999px;
+      border-radius: var(--shape-corner-full);
       cursor: pointer;
       font-size: 0.75rem;
-      transition: all 200ms ease;
+      transition: border-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        color var(--motion-duration-short) var(--motion-standard-decelerate);
     }
 
     .clear-all-btn:hover {
@@ -168,7 +224,6 @@ import { DateDrilldownComponent } from '../../shared/components/date-drilldown/d
       .filters-panel {
         width: 100%;
         position: static;
-        max-height: none;
       }
       .results-grid {
         grid-template-columns: 1fr;
@@ -195,6 +250,7 @@ export class SearchComponent implements OnInit, OnDestroy {
   readonly query = computed(() => this.state.query);
   readonly results = computed(() => this.state.results?.hits ?? []);
   readonly total = computed(() => this.state.results?.total ?? 0);
+  readonly pageSize = computed(() => this.state.pageSize);
 
   get companies(): string[] { return this.state.companies; }
   get persons(): string[] { return this.state.persons; }
@@ -207,15 +263,27 @@ export class SearchComponent implements OnInit, OnDestroy {
   get day(): number | null { return this.state.day; }
 
   private subscription: Subscription | null = null;
-  // Facet chips live in SearchStateService, which the text pipeline does not watch.
-  // Re-run the search whenever any facet is active so results narrow live on chip click.
+  // Facet chips live in SearchStateService, which the text pipeline does not watch. Re-run
+  // the search whenever the facet selection changes. The old guard was `if (anyActive)`,
+  // which skipped the re-run when the selection changed BACK to empty — so clicking the
+  // last chip off unselected it in the UI but left the stale filtered results on screen.
+  // Track the selection as a key (same shape as the date effect) so every change fires,
+  // including the change back to nothing.
+  private lastFacetKey: string | null = null;
   private readonly facetEffect = effect(() => {
-    const active =
-      this.state.companies.length || this.state.persons.length ||
-      this.state.countries.length || this.state.cities.length ||
-      this.state.events.length || this.state.tags.length;
-    if (active) this.runSearch();
+    const key = this.facetKey();
+    if (this.lastFacetKey !== null && key !== this.lastFacetKey) {
+      this.runSearch();
+    }
+    this.lastFacetKey = key;
   });
+
+  private facetKey(): string {
+    return [
+      this.state.companies, this.state.persons, this.state.countries,
+      this.state.cities, this.state.events, this.state.tags,
+    ].map((values) => values.join(',')).join('|');
+  }
 
   // Date drilldown levels: unlike the keyword chips, a change to null (deselection)
   // MUST re-fire too, otherwise the date filter would stick. Track the (year, month,
@@ -231,6 +299,13 @@ export class SearchComponent implements OnInit, OnDestroy {
   });
 
   ngOnInit(): void {
+    // The state service is a root singleton: it outlives this component. Without this reset,
+    // returning from an article re-ran the previous query while the input box was freshly
+    // empty — results the user never asked for. Landing here is always a clean start.
+    this.state.reset();
+    this.lastDateKey = `${this.state.year ?? ''}|${this.state.month ?? ''}|${this.state.day ?? ''}`;
+    this.lastFacetKey = this.facetKey();
+
     this.subscription = this.searchControl.valueChanges.pipe(
       debounceTime(300),
       switchMap((value) => {
@@ -248,6 +323,9 @@ export class SearchComponent implements OnInit, OnDestroy {
         this.state.setIsLoading(false);
       }
     });
+    // The home page is never empty: one empty-query search on load brings the latest
+    // articles and their facets with it, before anyone types anything.
+    this.runSearch();
   }
 
   private runSearch(): void {
@@ -268,6 +346,18 @@ export class SearchComponent implements OnInit, OnDestroy {
     this.subscription?.unsubscribe();
   }
 
+  clearSearch(): void {
+    this.searchControl.setValue('');
+  }
+
+  onPageSizeChange(event: Event): void {
+    const value = Number((event.target as HTMLSelectElement).value);
+    if (!value || value === this.state.pageSize) return;
+    this.state.setPageSize(value);
+    this.state.setPage(1);
+    this.runSearch();
+  }
+
   viewArticle(article: Article): void {
     this.router.navigate(['/article', article.id]);
   }
@@ -278,6 +368,11 @@ export class SearchComponent implements OnInit, OnDestroy {
 
   clearFilters(): void {
     this.state.reset();
-    this.searchControl.setValue('');
+    // Pre-seed the date and facet trackers with the post-reset keys so those effects stay
+    // quiet; runSearch below owns the single re-request of the empty query.
+    this.lastDateKey = `${this.state.year ?? ''}|${this.state.month ?? ''}|${this.state.day ?? ''}`;
+    this.lastFacetKey = this.facetKey();
+    this.searchControl.setValue('', { emitEvent: false });
+    this.runSearch();
   }
 }

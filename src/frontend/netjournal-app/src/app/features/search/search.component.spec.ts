@@ -20,6 +20,7 @@ describe('SearchComponent', () => {
   let httpMock: HttpTestingController;
   let state: SearchStateService;
   let articleService: ArticleService;
+  let initialRequest: any;
 
   const fakeResult: SearchResult = {
     hits: [{
@@ -64,6 +65,13 @@ describe('SearchComponent', () => {
     state = TestBed.inject(SearchStateService);
     articleService = TestBed.inject(ArticleService);
     fixture.detectChanges();
+
+    // ngOnInit issues the initial empty-query search; capture and flush it so
+    // afterEach's httpMock.verify() does not see a pending request.
+    initialRequest = httpMock.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith('/api/articles/search')
+    );
+    initialRequest.flush(fakeResult);
   });
 
   afterEach(() => {
@@ -91,7 +99,17 @@ describe('SearchComponent', () => {
     expect(loadingText?.textContent).toContain('Searching');
   });
 
+  it('should load the latest articles on init with an empty query', () => {
+    const body: any = initialRequest.request.body;
+    expect('query' in body).toBe(false);
+    expect(body.pageSize).toBe(10);
+    expect(body.page).toBe(1);
+  });
+
   it('should display empty state when no results and query exists', () => {
+    vi.spyOn(articleService, 'search').mockReturnValue({
+      subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+    } as any);
     state.setQuery('nonexistent');
     state.setResults({ hits: [], total: 0, facets: { companies: [], persons: [], countries: [], cities: [], events: [], tags: [] } });
     fixture.detectChanges();
@@ -125,6 +143,19 @@ describe('SearchComponent', () => {
     vi.useRealTimers();
   });
 
+  it('should re-search from page 1 when the page size changes', () => {
+    const spy = vi.spyOn(articleService, 'search').mockReturnValue({
+      subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+    } as any);
+
+    component.onPageSizeChange({ target: { value: '50' } } as unknown as Event);
+
+    expect(state.pageSize).toBe(50);
+    const body: any = spy.mock.calls.at(-1)![0];
+    expect(body.pageSize).toBe(50);
+    expect(body.page).toBe(1);
+  });
+
   it('should navigate to article detail on viewArticle', async () => {
     const harness = await RouterTestingHarness.create();
     const navigateSpy = spyOn(TestBed.inject(Router), 'navigate');
@@ -149,6 +180,9 @@ describe('SearchComponent', () => {
   });
 
   it('should clear all filters on clearFilters', () => {
+    const spy = vi.spyOn(articleService, 'search').mockReturnValue({
+      subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+    } as any);
     state.setQuery('test');
     state.setCompanies(['Apple']);
     state.setPage(3);
@@ -159,6 +193,10 @@ describe('SearchComponent', () => {
     expect(state.companies).toEqual([]);
     expect(state.page).toBe(1);
     expect(component.searchControl.value).toBe('');
+    // Clearing must reload the home page: one empty-query search, not silence.
+    const body: any = spy.mock.calls.at(-1)![0];
+    expect('query' in body).toBe(false);
+    expect(body.page).toBe(1);
   });
 
   it('should not show results when loading', () => {
@@ -265,5 +303,48 @@ describe('SearchComponent', () => {
       expect(state.month).toBeNull();
       expect(state.day).toBeNull();
     });
+  });
+});
+
+// A sibling of the describe above on purpose: the stale state has to be seeded BEFORE the
+// component is built, which that describe's beforeEach cannot do.
+describe('SearchComponent (returning from an article)', () => {
+  it('starts a fresh unfiltered search, dropping whatever the last visit left behind', async () => {
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [
+        SearchComponent,
+        SearchFiltersComponent,
+        ArticleCardComponent,
+        DateDrilldownComponent,
+      ],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClientTesting(),
+        SearchStateService,
+        ArticleService,
+      ],
+    }).compileComponents();
+
+    // What the previous visit left in the root-singleton state service.
+    const stale = TestBed.inject(SearchStateService);
+    stale.setQuery('trump');
+    stale.toggleFacet('companies', 'Apple');
+    stale.setYear(2026);
+
+    const fixture = TestBed.createComponent(SearchComponent);
+    fixture.detectChanges();
+
+    const http = TestBed.inject(HttpTestingController);
+    const request = http.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith('/api/articles/search')
+    );
+    const body: any = request.request.body;
+    expect(body.query).withContext('stale query must not be re-sent').toBeUndefined();
+    expect(body.companies).withContext('stale facet must not be re-sent').toBeUndefined();
+    expect(body.year).withContext('stale date must not be re-sent').toBeUndefined();
+    request.flush({ hits: [], total: 0 });
+    http.verify();
   });
 });

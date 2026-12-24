@@ -1,9 +1,10 @@
-import { Component, inject, signal } from '@angular/core';
-import { NgFor } from '@angular/common';
+import { Component, effect, inject, signal } from '@angular/core';
 import { SearchStateService } from '@core/search-state.service';
 
+export type FacetKey = 'companies' | 'persons' | 'countries' | 'cities' | 'events' | 'tags';
+
 interface FacetGroup {
-  key: 'companies' | 'persons' | 'countries' | 'cities' | 'events' | 'tags';
+  key: FacetKey;
   label: string;
   icon: string;
 }
@@ -17,30 +18,81 @@ const FACET_GROUPS: FacetGroup[] = [
   { key: 'tags', label: 'Tags', icon: 'local_offer' },
 ];
 
+/** Chips shown per open group before the "+N more" disclosure. */
+const CHIP_LIMIT = 12;
+
 @Component({
   selector: 'app-search-filters',
-  imports: [NgFor],
+  imports: [],
   templateUrl: './search-filters.component.html',
   styles: [`
-    .filter-section {
-      margin-bottom: var(--space-lg);
+    .facet {
+      border-bottom: 1px solid var(--color-divider);
     }
 
-    .filter-header {
+    .facet:last-of-type {
+      border-bottom: none;
+    }
+
+    .facet-header {
       display: flex;
       align-items: center;
       gap: var(--space-sm);
-      font-size: 0.875rem;
-      font-weight: 600;
-      color: var(--color-foreground);
-      margin-bottom: var(--space-sm);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
+      width: 100%;
+      padding: 10px 0;
+      background: none;
+      border: none;
+      font: inherit;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      cursor: pointer;
+      transition: color var(--motion-duration-short) var(--motion-standard-decelerate);
     }
 
-    .filter-header .material-icons {
+    .facet-header:hover,
+    .facet.open .facet-header {
+      color: var(--color-foreground);
+    }
+
+    /* Icons take the colour of the label they sit beside, never their own. */
+    .facet-header .material-icons {
       font-size: 18px;
-      color: var(--color-accent);
+      color: inherit;
+    }
+
+    .facet-label {
+      flex: 1;
+      text-align: left;
+    }
+
+    /* How many values are selected in a closed group — the only hint a collapsed
+       section can give, so the rail never hides an active filter. */
+    .facet-badge {
+      min-width: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--color-accent);
+      color: var(--color-on-accent);
+      font-size: 0.6875rem;
+      font-weight: 700;
+      line-height: 18px;
+      text-align: center;
+      border-radius: var(--shape-corner-full);
+    }
+
+    .facet-header .chevron {
+      color: var(--color-muted);
+      transition: transform var(--motion-duration-short) var(--motion-emphasized);
+    }
+
+    .facet.open .facet-header .chevron {
+      transform: rotate(180deg);
+    }
+
+    .facet-body {
+      padding: 0 0 var(--space-md);
+      animation: nj-facet-open var(--motion-duration-short) var(--motion-standard-decelerate) both;
     }
 
     .filter-chips {
@@ -52,15 +104,17 @@ const FACET_GROUPS: FacetGroup[] = [
     .filter-chip {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
       padding: 4px 10px;
+      font: inherit;
       font-size: 0.75rem;
       color: var(--color-muted);
-      background: var(--color-primary);
+      background: var(--color-secondary);
       border: 1px solid var(--color-border);
-      border-radius: 999px;
+      border-radius: var(--shape-corner-full);
       cursor: pointer;
-      transition: all 200ms ease;
+      transition: background-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        border-color var(--motion-duration-short) var(--motion-standard-decelerate),
+        color var(--motion-duration-short) var(--motion-standard-decelerate);
       user-select: none;
     }
 
@@ -71,13 +125,35 @@ const FACET_GROUPS: FacetGroup[] = [
 
     .filter-chip.active {
       background: var(--color-accent);
-      color: var(--color-on-primary);
+      color: var(--color-on-accent);
       border-color: var(--color-accent);
     }
 
-    .filter-chip .count {
-      font-size: 0.625rem;
-      opacity: 0.7;
+    .show-more {
+      margin-top: var(--space-sm);
+      padding: 2px 0;
+      background: none;
+      border: none;
+      font: inherit;
+      font-size: 0.75rem;
+      color: var(--color-muted);
+      cursor: pointer;
+    }
+
+    .show-more:hover {
+      color: var(--color-foreground);
+      text-decoration: underline;
+    }
+
+    @keyframes nj-facet-open {
+      from {
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+      to {
+        opacity: 1;
+        transform: none;
+      }
     }
   `]
 })
@@ -86,7 +162,21 @@ export class SearchFiltersComponent {
 
   readonly groups = FACET_GROUPS;
 
-  getFacetValues(key: FacetGroup['key']): string[] {
+  // One group open at a time. That bound is what lets the rail live without a
+  // scrollbar of its own — the page scrolls, not the panel.
+  private readonly _open = signal<FacetKey | null>(null);
+  private readonly _limit = signal(CHIP_LIMIT);
+
+  constructor() {
+    // Open the first populated group once facets arrive, so the rail is never blank.
+    effect(() => {
+      if (this._open() !== null || !this.state.results) return;
+      const first = FACET_GROUPS.find((group) => this.getFacetValues(group.key).length > 0);
+      if (first) this._open.set(first.key);
+    });
+  }
+
+  getFacetValues(key: FacetKey): string[] {
     const results = this.state.results;
     if (!results) return [];
 
@@ -100,7 +190,7 @@ export class SearchFiltersComponent {
     }
   }
 
-  getActiveValues(key: FacetGroup['key']): string[] {
+  getActiveValues(key: FacetKey): string[] {
     switch (key) {
       case 'companies': return this.state.companies;
       case 'persons': return this.state.persons;
@@ -111,11 +201,41 @@ export class SearchFiltersComponent {
     }
   }
 
-  isActive(key: FacetGroup['key'], value: string): boolean {
+  isActive(key: FacetKey, value: string): boolean {
     return this.getActiveValues(key).includes(value);
   }
 
-  toggle(key: FacetGroup['key'], value: string): void {
+  toggle(key: FacetKey, value: string): void {
     this.state.toggleFacet(key, value);
+  }
+
+  isOpen(key: FacetKey): boolean {
+    return this._open() === key;
+  }
+
+  /** Selected-value count, shown on the collapsed header. */
+  activeCount(key: FacetKey): number {
+    return this.getActiveValues(key).length;
+  }
+
+  toggleGroup(key: FacetKey): void {
+    if (this._open() === key) {
+      this._open.set(null);
+      return;
+    }
+    this._open.set(key);
+    this._limit.set(CHIP_LIMIT);
+  }
+
+  visibleValues(key: FacetKey): string[] {
+    return this.getFacetValues(key).slice(0, this._limit());
+  }
+
+  hiddenCount(key: FacetKey): number {
+    return Math.max(0, this.getFacetValues(key).length - this._limit());
+  }
+
+  showMore(): void {
+    this._limit.update((limit) => limit + CHIP_LIMIT);
   }
 }

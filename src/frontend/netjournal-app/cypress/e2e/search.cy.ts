@@ -60,10 +60,11 @@ describe('Search Page', () => {
 
   it('should show results after search', () => {
     cy.visit('/search');
+    cy.wait('@searchArticles'); // the initial empty-query load, not a typed search
     cy.get('input[aria-label="Search articles"]').type('Angular{enter}');
     cy.wait('@searchArticles')
       .its('request.body')
-      .should('deep.include', { query: 'Angular', page: 1, pageSize: 20 });
+      .should('deep.include', { query: 'Angular', page: 1, pageSize: 10 });
     cy.get('app-article-card').should('have.length', 2);
     cy.contains('Angular 21 Released').should('be.visible');
     cy.contains('OpenSearch 3.0 Performance').should('be.visible');
@@ -77,11 +78,12 @@ describe('Search Page', () => {
     }).as('slowArticles');
 
     cy.visit('/search');
+    cy.wait('@slowArticles'); // the initial empty-query load, not a typed search
     cy.get('input[aria-label="Search articles"]').type('test{enter}');
     cy.get('.loading-state').should('be.visible');
     cy.wait('@slowArticles')
       .its('request.body')
-      .should('deep.include', { query: 'test', page: 1, pageSize: 20 });
+      .should('deep.include', { query: 'test', page: 1, pageSize: 10 });
     cy.get('app-article-card').should('have.length', 2);
   });
 
@@ -105,6 +107,7 @@ describe('Search Page', () => {
 
     it('shows top years from facets', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').should('be.visible');
@@ -113,6 +116,7 @@ describe('Search Page', () => {
 
     it('clicking a year re-searches with year and expands months', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').click();
@@ -123,6 +127,7 @@ describe('Search Page', () => {
 
     it('clicking a month re-searches with year+month and expands days', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').click();
@@ -135,6 +140,7 @@ describe('Search Page', () => {
 
     it('clicking a day re-searches with year+month+day', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').click();
@@ -147,6 +153,7 @@ describe('Search Page', () => {
 
     it('re-clicking the selected year deselects it in cascade', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').click();
@@ -175,6 +182,7 @@ describe('Search Page', () => {
 
     it('clear all resets the date tree', () => {
       cy.visit('/search');
+      cy.wait('@searchArticles'); // the initial empty-query load
       typeQuery();
       cy.wait('@searchArticles');
       node('2026').click();

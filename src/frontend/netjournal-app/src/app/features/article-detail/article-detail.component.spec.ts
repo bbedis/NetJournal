@@ -120,6 +120,23 @@ describe('ArticleDetailComponent', () => {
     component.goBack();
     expect(routerNavigateSpy).toHaveBeenCalledWith(['/search']);
   });
+
+  it('should keep plain-text content as text', () => {
+    component.article.set(fakeArticle);
+    fixture.detectChanges();
+    expect(component.isRichText()).toBe(false);
+    expect(fixture.nativeElement.querySelector('.article-rich')).toBeNull();
+  });
+
+  it('should render markup content as HTML', () => {
+    component.article.set({ ...fakeArticle, content: '<p>Hello <strong>world</strong></p>' });
+    fixture.detectChanges();
+
+    expect(component.isRichText()).toBe(true);
+    const rich = fixture.nativeElement.querySelector('.article-rich') as HTMLElement;
+    expect(rich).toBeTruthy();
+    expect(rich.querySelector('strong')!.textContent).toBe('world');
+  });
 });
 
 import { Router } from '@angular/router';

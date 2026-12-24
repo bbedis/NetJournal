@@ -92,4 +92,44 @@ describe('SearchFiltersComponent', () => {
     expect(state.companies).toContain('Apple');
     expect(state.companies).toContain('Google');
   });
+
+  it('should open the first populated group once facets arrive', () => {
+    state.setResults(fakeResult);
+    fixture.detectChanges();
+    expect(component.isOpen('companies')).toBe(true);
+    expect(component.isOpen('persons')).toBe(false);
+  });
+
+  it('should keep a single group open at a time', () => {
+    state.setResults(fakeResult);
+    fixture.detectChanges();
+    component.toggleGroup('persons');
+    expect(component.isOpen('persons')).toBe(true);
+    expect(component.isOpen('companies')).toBe(false);
+  });
+
+  it('should collapse the open group when its header is clicked again', () => {
+    state.setResults(fakeResult);
+    fixture.detectChanges();
+    component.toggleGroup('companies');
+    expect(component.isOpen('companies')).toBe(false);
+  });
+
+  it('should cap the chips of an open group and disclose the rest', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `Company ${i}`);
+    state.setResults({ ...fakeResult, facets: { ...fakeResult.facets, companies: many } });
+    fixture.detectChanges();
+    expect(component.visibleValues('companies').length).toBe(12);
+    expect(component.hiddenCount('companies')).toBe(18);
+
+    component.showMore();
+    expect(component.visibleValues('companies').length).toBe(24);
+    expect(component.hiddenCount('companies')).toBe(6);
+  });
+
+  it('should count the selected values per group', () => {
+    state.setCompanies(['Apple', 'Google']);
+    expect(component.activeCount('companies')).toBe(2);
+    expect(component.activeCount('persons')).toBe(0);
+  });
 });

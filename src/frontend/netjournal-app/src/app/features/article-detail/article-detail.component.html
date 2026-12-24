@@ -1,11 +1,4 @@
-<mat-toolbar class="detail-toolbar">
-  <button class="back-btn" (click)="goBack()" aria-label="Go back to search">
-    <span class="material-icons" style="font-size: 18px;">arrow_back</span>
-    Back to search
-  </button>
-  <span style="flex: 1;"></span>
-  <span style="font-weight: 700; font-size: 1.125rem;">NetJournal</span>
-</mat-toolbar>
+<app-header />
 
 @if (isLoading()) {
   <div class="loading-state">
@@ -19,6 +12,11 @@
   </div>
 } @else if (article()) {
   <div class="detail-container">
+    <button class="back-btn" (click)="goBack()">
+      <span class="material-icons" aria-hidden="true">arrow_back</span>
+      Back to search
+    </button>
+
     <div class="article-meta">
       <span class="source">{{ article()!.sourceName }}</span>
       <span>{{ article()!.publishedAt | relativeDate }}</span>
@@ -38,7 +36,11 @@
       Read full article on {{ article()!.sourceName }}
     </a>
 
-    <div class="article-content">{{ article()!.content }}</div>
+    @if (isRichText()) {
+      <div class="article-content article-rich" [innerHTML]="article()!.content"></div>
+    } @else {
+      <div class="article-content">{{ article()!.content }}</div>
+    }
 
     @if (article()!.metadata.Companies?.length) {
       <div class="metadata-section">
@@ -85,7 +87,7 @@
     @if (article()!.metadata.Cities?.length) {
       <div class="metadata-section">
         <div class="metadata-title">
-          <span class="material-icons">location-city</span>
+          <span class="material-icons">location_city</span>
           Cities
         </div>
         <div class="metadata-chips">

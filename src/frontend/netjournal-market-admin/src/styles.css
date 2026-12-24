@@ -450,7 +450,9 @@
 .panel-pad { padding: var(--space-lg); }
 .panel-body { padding: var(--space-lg); }
 
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-lg); }
+/* Each panel sizes to its own content. Stretching the short one to match the tall one left
+   an empty lower half in "Last collection run". */
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-lg); align-items: start; }
 
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-md); }
 
@@ -650,14 +652,6 @@ table.data tbody tr.is-selected td { background: var(--color-primary-soft); }
 .dot-warning { background: var(--color-warning); }
 .dot-danger { background: var(--color-danger); }
 .dot-muted { background: var(--color-subtle); }
-
-/* A live state breathes slowly; a settled one does not. */
-.dot-warning.pulse { animation: breathe 2.4s var(--ease) infinite; }
-
-@keyframes breathe {
-  0%, 100% { box-shadow: 0 0 0 0 currentColor; opacity: 1; }
-  50% { box-shadow: 0 0 0 4px transparent; opacity: 0.55; }
-}
 
 /* ------------------------------------------------------------------ empty + loading */
 

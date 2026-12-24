@@ -31,16 +31,14 @@ interface DateNode {
       align-items: center;
       gap: var(--space-sm);
       font-size: 0.875rem;
-      font-weight: 600;
+      font-weight: 500;
       color: var(--color-foreground);
       margin-bottom: var(--space-sm);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
     }
 
     .filter-header .material-icons {
       font-size: 18px;
-      color: var(--color-accent);
+      color: var(--color-muted);
     }
 
     .date-tree {
@@ -75,7 +73,7 @@ interface DateNode {
       border-radius: 6px;
       cursor: pointer;
       text-align: left;
-      transition: all 150ms ease;
+      transition: color 150ms ease, background-color 150ms ease;
       user-select: none;
     }
 
@@ -90,7 +88,7 @@ interface DateNode {
     }
 
     .node-btn.selected {
-      color: var(--color-foreground);
+      color: var(--color-on-accent);
       background: var(--color-accent);
       border-color: var(--color-accent);
     }
