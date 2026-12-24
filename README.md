@@ -12,6 +12,8 @@ Each collected article is automatically enriched using an external OpenAI-compat
 
 * **Autonomous Article Aggregation**: Fetches and deduplicates up to 2,000 articles per cycle using intelligent rate limiting, backoff policies, and round-robin scheduling.
 * **External LLM Enrichment**: Processes text via an OpenAI-compatible server — a local Ollama/LM Studio instance by default (free, no API cost) or a hosted model like GPT — to extract structured JSON metadata; the endpoint is a per-environment config (`Llm:Endpoint`).
+* **Market Intelligence** (`NetJournal.Market`): collects market quotes for stocks, world indices and commodities (gold, oil) from free providers, then has the local LLM write daily bilingual (FR/EN) notes explaining each significant move — grounded in the quotes *and* in the news articles NetJournal already collects. A candidate is written **only** when at least one collected article can explain the move; with no source, generation is skipped (or a regeneration is cancelled and the console told), never filled in from market data alone.
+* **Market Admin Console** (`market-admin`): a separate Angular app to manage providers, instruments, quotes and the AI-written articles, with live push over SignalR.
 * **Faceted Search**: Fast and precise search powered by OpenSearch with dynamic category counts (companies, locations, dates, tags).
 * **Modern UI**: A responsive, premium frontend designed with Angular 21 and Material Design 3.
 * **Microservice Architecture**: Asynchronous, event-driven microservices designed with Clean Architecture in .NET 10.
@@ -87,6 +89,38 @@ graph TD
 
 ---
 
+## 📈 Market Intelligence
+
+`NetJournal.Market` is a second pipeline that reuses the collected news corpus. One image,
+three runmodes selected by `MARKET__RUNMODE`:
+
+| Runmode | What it does | Schedule |
+|---|---|---|
+| `collect` | Pulls quotes for stocks, world indices and commodities from free providers | CronJob |
+| `articles` | Writes the daily FR/EN notes for instruments that moved | CronJob |
+| `api` | Serves the management API the admin console talks to | Deployment |
+
+**How an article is written.** A candidate is only considered when its quote moved at least
+`Market:Articles:MinChangePct`. Before anything is written, the handler looks for collected
+articles that can explain the move — by instrument name and symbol, within a few days of the
+quote date, matching either the title or an annotation tag. If nothing is found it falls back
+to an external provider (GDELT, free and key-less); if that is empty too, **no article is
+written** and the candidate is skipped. The same rule guards regeneration: with no source, the
+rewrite is cancelled and a `MarketChanges.Regenerated` message is published so the console
+refreshes rather than showing a note invented from market data alone.
+
+The prompt asks for a dedicated section on *why* the move happened, and a cause may only be
+stated when a supplied source states it — naming that source. Every figure must be traceable
+to the context block; invented figures are counted, not published.
+
+**Admin console** (`src/frontend/netjournal-market-admin`, port `4201`): manage providers,
+instruments, quotes and articles, with live push over SignalR.
+
+> In the dev stack `market-admin` runs as `ng serve` against the working tree. There is no
+> production image for it yet (plan T7.1) and no Cypress spec of its own.
+
+---
+
 ## 📂 Project Structure
 
 ```
@@ -98,9 +132,11 @@ NetJournal/
 │   │   ├── NetJournal.Collector/              # Article harvester service
 │   │   ├── NetJournal.Annotator/              # Metadata extractor (LLM via Llm:Endpoint)
 │   │   ├── NetJournal.Search/                 # ASP.NET Search API
+│   │   ├── NetJournal.Market/                 # Market quotes + AI-written market notes
 │   │   └── *.Tests/                           # Unit and Integration test suites
 │   └── frontend/
-│       └── netjournal-app/                    # Angular 21 web application
+│       ├── netjournal-app/                    # Angular 21 web application
+│       └── netjournal-market-admin/           # Angular 21 market admin console
 ├── k8s/                                       # Kubernetes deployment manifests
 ├── docker/                                    # Dockerfiles and Nginx configurations
 └── docker-compose.dev.yml                     # Local development Docker compose stack

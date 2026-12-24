@@ -8,7 +8,8 @@ src/
 │  ├─ NetJournal.Shared/          # domain + app + infra: Dispatcher, repos, abstractions
 │  ├─ NetJournal.Collector/       # K8s CronJob: harvester
 │  ├─ NetJournal.Annotator/       # MassTransit consumer: LLM enrichment
-│  ├─ NetJournal.Search/          # OpenSearch index + Search API (hosts IndexerConsumer)
+│  ├─ NetJournal.Indexer/         # MassTransit worker: IndexerConsumer -> OpenSearch
+│  ├─ NetJournal.Search/          # Search HTTP API (query-only; indexing lives in Indexer)
 │  ├─ *.Unit.Tests / *.Integration.Tests/   # per-service test projects
 │  └─ ...
 ├─ frontend/

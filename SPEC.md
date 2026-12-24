@@ -98,10 +98,19 @@ PostgreSQL  market_provider / market_instrument / market_instrument_source /
 **Market is part of the NetJournal product, not a separate stack (2026-12-20).** It shares the
 main Postgres, broker and network. `docker-compose.dev.yml` and `docker-compose.e2e.full.yml`
 each run all three run modes; the standalone `docker-compose.market.dev.yml` was deleted after
-its services were merged (env entries diffed one-for-one, nothing dropped). The only market
-compose file left is `docker-compose.market.e2e.yml` — the deterministic no-LLM/no-provider gate
-driven by `scripts/run-e2e-market.sh`, kept separate on purpose because folding it into the full
-simulation would drag live provider calls and an LLM into a gate that must pass on every run.
+its services were merged (env entries diffed one-for-one, nothing dropped).
+
+**One e2e file (2026-12-23).** `docker-compose.market.e2e.yml` and `scripts/run-e2e-market.sh`
+were deleted once their `verify` service moved into `docker-compose.e2e.full.yml`. That service
+is the deterministic gate — seeded schema + management CRUD assertions, no LLM and no live
+provider call — and it sits behind `profiles: ["market"]` on purpose: the full stack is normally
+run with `--abort-on-container-exit`, and `verify` exits as soon as its assertions finish, which
+would abort every other container including the Playwright run. Invoke it explicitly:
+
+    docker compose -f docker-compose.e2e.full.yml --profile market run --rm verify
+
+`scripts/verify-market-e2e.sh` (the assertions themselves) is kept; only the driver and the
+standalone compose file went away.
 
 ---
 
@@ -127,7 +136,7 @@ simulation would drag live provider calls and an LLM into a gate that must pass 
   `Cors__AllowedOrigins__0=...` — one key per origin (see §3.4). Swagger (Swashbuckle)
   dev-only; it exists mainly to make minimal-API startup boot (`Program.cs:98-108`).
 - All search handlers delegate to `ISearchRepository` → OpenSearch. Postgres is read only
-  for the by-id route and for `IndexerConsumer` reloads.
+  for the by-id route. (Indexing is no longer here — see §4.3b `NetJournal.Indexer`.)
 
 **NetJournal.Market** (added 2026-12-16 — read from `NetJournal.Market/Program.cs:127-237`)
 
@@ -166,7 +175,7 @@ simulation would drag live provider calls and an LLM into a gate that must pass 
 |---|---|---|---|
 | `BusReadyProbe` (Collector-internal) | Collector `CollectWorker` liveness probe | Collector `BusReadyConsumer` | convention |
 | `ArticleCollected(Guid ArticleId)` | Collector `CollectArticlesHandler`; Annotator `RetryAnnotateWorker` | Annotator `AnnotateConsumer` | **"annotator"**, `ConcurrentMessageLimit = 1` |
-| `AnnotatorDoneMessage(Guid ArticleId, EntityMetadata Metadata)` | Annotator `AnnotateHandler` (success only) | Search `IndexerConsumer` | convention (consumer class name) |
+| `AnnotatorDoneMessage(Guid ArticleId, EntityMetadata Metadata)` | Annotator `AnnotateHandler` (success only) | Indexer `IndexerConsumer` | convention (consumer class name) |
 
 ### 3.3 Data model
 
@@ -326,10 +335,17 @@ counted quotes and made a 100%-failed run look like a free day.
 
 ### 4.3 Search (Web SDK — the only HTTP service)
 
+- Query-only since the Indexer split: handlers call `ISearchRepository.SearchAsync` and the
+  by-id route reads Postgres. No consumer lives here any more.
+
+### 4.3b Indexer (Worker SDK — added 2026-12-23)
+
 - See §3.1. `IndexerConsumer` on `AnnotatorDoneMessage`: reload article from Postgres →
   `searchRepository.IndexAsync`. Facet casing: DB/LLM side PascalCase vs lowercase reader was
   a past bug class — index-side field naming must stay consistent (see memory
   `index-facets-casing-fix`).
+- `ISearchRepository` / `SearchRepository` live in `NetJournal.Shared` so both this worker and
+  the Search API depend on the abstraction, never on `OpenSearch.Client`.
 
 ### 4.4 Frontend — netjournal-app (Angular 21)
 
