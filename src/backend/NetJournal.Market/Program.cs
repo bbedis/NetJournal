@@ -15,10 +15,12 @@ using NetJournal.Market.Domain.Entities;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Market.Infrastructure.Llm;
 using NetJournal.Market.Infrastructure.Market;
+using NetJournal.Market.Infrastructure.News;
 using NetJournal.Market.Infrastructure.Repositories;
 using NetJournal.Market.Validators;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
+using NetJournal.Shared.Infrastructure.News;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
@@ -305,6 +307,10 @@ static void ConfigureServices(
     // house abstraction (rule I1), and the LLM sits behind its own wrapper.
     services.AddSingleton<IArticleQuery>(_ => new PostgresArticleRepository(postgresConnStr));
     services.AddSingleton<IMarketArticleWriter, LlmArticleWriter>();
+
+    // External news fallback for when the local corpus explains nothing. Behind INewsSource so
+    // the handler never touches GDELT directly (rule I1).
+    services.AddHttpClient<INewsSource, GdeltNewsSource>();
 
     // Runs a regeneration off the request. Scoped, not singleton: it publishes through
     // IPublishEndpoint, which MassTransit registers as scoped, and a singleton cannot consume

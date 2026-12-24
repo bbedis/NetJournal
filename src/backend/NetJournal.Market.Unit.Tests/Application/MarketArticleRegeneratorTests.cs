@@ -32,6 +32,11 @@ public class MarketArticleRegeneratorTests
         => new(Guid.NewGuid(), instrument.Id, date, close, close, close, close, 1_000, "USD",
             "test", DateTime.UtcNow);
 
+    // A rewrite is only allowed to run when the model is handed at least one collected article.
+    private static List<Article> Headlines()
+        => [Article.New("L'or atteint un record", "La banque centrale a acheté 42 tonnes.",
+            "https://n.test/1", "Reuters", "rss")];
+
     private record Harness(
         MarketArticleRegenerator Regenerator,
         IMarketArticleRepository Articles,
@@ -50,7 +55,7 @@ public class MarketArticleRegeneratorTests
         var quotes = Substitute.For<IMarketQuoteRepository>();
         quotes.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns(history);
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync(instrument.Name, Arg.Any<int>(), Arg.Any<CancellationToken>())
+        news.SearchByTitleAsync(instrument.Name, Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
             .Returns(headlines);
         var writer = Substitute.For<IMarketArticleWriter>();
         writer.Model.Returns("gpt-oss-20b");
@@ -139,12 +144,36 @@ public class MarketArticleRegeneratorTests
         var instrument = Gold();
         // +0.1 % — under the 2 % gate the daily pass applies, yet this article exists.
         var (regenerator, articles, _, _) = Setup(article, instrument,
-            [Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 100.1m)], []);
+            [Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 100.1m)], Headlines());
 
         regenerator.Start(article);
 
         await Until(() => articles.ReceivedCalls()
             .Any(c => c.GetMethodInfo().Name == nameof(IMarketArticleRepository.SetRegeneratedAsync)));
+    }
+
+    [Fact]
+    public async Task NoCollectedArticle_CancelsTheRewriteButAnnouncesIt()
+    {
+        var article = Draft();
+        var instrument = Gold();
+        var (regenerator, articles, writer, publisher) = Setup(article, instrument,
+            [Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)], []);
+
+        regenerator.Start(article);
+
+        // The marker clears so the row is never left stuck, the content is NOT rewritten,
+        // and the console is told so it can drop the regenerating state.
+        await Until(() => articles.ReceivedCalls()
+            .Any(c => c.GetMethodInfo().Name == nameof(IMarketArticleRepository.SetRegeneratingAsync)));
+
+        await articles.DidNotReceive().SetRegeneratedAsync(
+            Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await writer.DidNotReceive().WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await publisher.Received(1).Publish(
+            Arg.Is<MarketChangedMessage>(m => m.Source == MarketChanges.Regenerated),
+            Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -176,8 +205,8 @@ public class MarketArticleRegeneratorTests
         quotes.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
             .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)]);
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns([]);
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
+            .Returns(Headlines());
         var writer = Substitute.For<IMarketArticleWriter>();
         writer.WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<string>(_ => throw new HttpRequestException("LM Studio is down"));
@@ -205,7 +234,7 @@ public class MarketArticleRegeneratorTests
         var article = Draft();
         var instrument = Gold();
         var (regenerator, _, _, publisher) = Setup(article, instrument,
-            [Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)], []);
+            [Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)], Headlines());
 
         regenerator.Start(article);
 
@@ -231,8 +260,8 @@ public class MarketArticleRegeneratorTests
         quotes.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
             .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)]);
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns([]);
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
+            .Returns(Headlines());
         var writer = Substitute.For<IMarketArticleWriter>();
         writer.WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns("<h1>Nouveau titre</h1><p>Nouveau corps</p>");

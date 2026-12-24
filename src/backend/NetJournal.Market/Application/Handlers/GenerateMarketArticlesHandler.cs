@@ -9,6 +9,7 @@ using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
+using NetJournal.Shared.Infrastructure.News;
 using NetJournal.Shared.Infrastructure.Repositories;
 
 namespace NetJournal.Market.Application.Handlers;
@@ -33,7 +34,8 @@ public partial class GenerateMarketArticlesHandler(
     IMarketArticleWriter writer,
     IConfiguration config,
     IPublishEndpoint publisher,
-    ILogger<GenerateMarketArticlesHandler> logger)
+    ILogger<GenerateMarketArticlesHandler> logger,
+    INewsSource? externalNews = null)
     : ICommandHandler<GenerateMarketArticlesCommand, GenerateMarketArticlesResult>
 {
     // Context window fed to the model (spec §6.2).
@@ -41,6 +43,10 @@ public partial class GenerateMarketArticlesHandler(
 
     // Headlines pulled per candidate as narrative context.
     private const int NewsLimit = 5;
+
+    // How far back the source search reaches around the quote date. A move is explained by
+    // news from the last few days, not the whole corpus.
+    private const int SourceWindowDays = 3;
 
     // How much of each source's body reaches the model. A title alone cannot tell it what
     // happened — the title says a record was set, not why or according to whom. A full body
@@ -117,15 +123,24 @@ public partial class GenerateMarketArticlesHandler(
             return new GenerateMarketArticlesResult(0, 0, 0);
         }
 
-        int written = 0, unverified = 0, failures = 0;
+        int written = 0, unverified = 0, failures = 0, skipped = 0;
 
         foreach (var candidate in candidates)
         {
             var topicKey = $"{candidate.Instrument.Symbol}:{targetDate:yyyy-MM-dd}";
             var existing = (await articles.GetByTopicAsync(topicKey, ct)).ToList();
 
-            // Fresh headlines per candidate — best-effort narrative context, never required.
-            var headlines = SafeHeadlinesAsync(news, candidate.Instrument, logger, ct);
+            // Narrative context is REQUIRED, not best-effort: the quotes alone cannot say WHY a
+            // price moved, so a candidate with no collected article is skipped rather than
+            // explained from market data alone.
+            var refs = await SafeHeadlinesAsync(news, externalNews, candidate.Instrument, targetDate, logger, ct);
+            if (refs.Count == 0)
+            {
+                skipped++;
+                logger.LogInformation(
+                    "Market article skipped: no collected article explains {TopicKey}", topicKey);
+                continue;
+            }
 
             foreach (var language in languages)
             {
@@ -136,7 +151,6 @@ public partial class GenerateMarketArticlesHandler(
 
                 try
                 {
-                    var refs = await headlines;
                     var context = BuildContext(candidate, targetDate, refs);
                     var text = await writer.WriteAsync(BuildPrompt(language, candidate, targetDate, context), ct);
                     var (title, body) = SplitTitleAndBody(text);
@@ -183,8 +197,9 @@ public partial class GenerateMarketArticlesHandler(
                 $"Market articles: all {failures} generation attempt(s) failed — nothing written");
 
         logger.LogInformation(
-            "Market articles pass finished: {Candidates} candidates, {Written} drafted, {Unverified} unverified",
-            candidates.Count, written, unverified);
+            "Market articles pass finished: {Candidates} candidates, {Written} drafted, " +
+            "{Skipped} skipped for lack of sources, {Unverified} unverified",
+            candidates.Count, written, skipped, unverified);
 
         // Drafts are on disk, so open consoles can be told there is something new to review.
         await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Articles, ct);
@@ -228,19 +243,42 @@ public partial class GenerateMarketArticlesHandler(
     }
 
     internal static async Task<List<NetJournal.Shared.Domain.Entities.Article>> SafeHeadlinesAsync(
-        IArticleQuery news, MarketInstrument instrument, ILogger logger, CancellationToken ct)
+        IArticleQuery news,
+        INewsSource? external,
+        MarketInstrument instrument,
+        DateOnly targetDate,
+        ILogger logger,
+        CancellationToken ct)
     {
         try
         {
-            var byName = (await news.SearchByTitleAsync(HeadlineToken(instrument.Name), NewsLimit, ct)).ToList();
-            if (byName.Count == 0 && !string.Equals(instrument.Name, instrument.Symbol, StringComparison.OrdinalIgnoreCase))
-                byName = (await news.SearchByTitleAsync(instrument.Symbol, NewsLimit, ct)).ToList();
+            var since = targetDate
+                .AddDays(-SourceWindowDays)
+                .ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+
+            // Distinctive word first ("Apple Inc." -> "Apple"), then the symbol: headlines carry
+            // the trading name, the symbol is the fallback when the name matched nothing.
+            var terms = new[] { HeadlineToken(instrument.Name), instrument.Symbol }
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            List<NetJournal.Shared.Domain.Entities.Article> byName = [];
+            foreach (var term in terms)
+            {
+                byName = (await news.SearchByTitleAsync(term, NewsLimit, ct, since)).ToList();
+                if (byName.Count > 0)
+                    break;
+            }
+
+            // Local corpus explained nothing — widen to the external provider before giving up.
+            if (byName.Count == 0 && external is not null)
+                byName = (await external.SearchAsync(terms.First(), since, NewsLimit, ct)).ToList();
 
             return byName;
         }
         catch (Exception ex)
         {
-            // Missing headlines narrow the article, they do not stop it.
+            // An empty result means "no sources", which the caller treats as a skip — a failed
+            // lookup must not let an article be written without its context.
             logger.LogWarning(ex, "Market articles: headline lookup failed for {Symbol}", instrument.Symbol);
             return [];
         }
@@ -270,7 +308,8 @@ public partial class GenerateMarketArticlesHandler(
         sb.AppendLine($"TYPE: {candidate.Instrument.Kind}");
         sb.AppendLine($"DEVISE: {candidate.Instrument.Currency ?? "n/d"}");
         sb.AppendLine($"DATE DE COTATION: {targetDate:yyyy-MM-dd}");
-        sb.AppendLine($"PROVENANCE: NetJournal market_quote (donnée de clôture quotidienne)");
+        sb.AppendLine("PROVENANCE: cotations NetJournal market_quote (clôture quotidienne) " +
+                      "+ les SOURCES NETJOURNAL listées ci-dessous");
         sb.AppendLine();
         sb.AppendLine("HISTORIQUE (30 jours, date=clôture):");
         foreach (var q in candidate.Window)
@@ -330,8 +369,9 @@ public partial class GenerateMarketArticlesHandler(
         - N'invente aucun chiffre, aucune date, aucun événement, aucune source, aucune prévision.
         - Chaque chiffre cité porte son unité ET la période à laquelle il se rapporte.
         - Une information manquante s'écrit comme manquante. Ne combles jamais un trou.
-        - Les SOURCES disent ce qu'elles rapportent : tu peux le reprendre en les nommant,
-          mais tu n'affirmes aucune causalité qu'aucune source ne mentionne.
+        - Une cause ne s'affirme que si une SOURCE du bloc CONTEXTE l'énonce ; elle porte alors
+          le nom de cette source. Sans source, aucune causalité : écris que le mouvement reste
+          inexpliqué par les données fournies, plutôt que de l'attribuer.
         - Aucune projection, aucun objectif de cours, aucune recommandation.
 
         ## Format de sortie — HTML uniquement
@@ -346,12 +386,16 @@ public partial class GenerateMarketArticlesHandler(
 
         ## Structure attendue — sections dans cet ordre
         <h1> titre factuel, sobre, sans chiffre inventé
-        <p> CHAPEAU : une phrase qui ouvre sur le mouvement principal
+        <p> CHAPEAU : une phrase qui ouvre sur le mouvement principal et, lorsqu'une source
+             l'indique, ce qui le pilote
         <h2> Ce qui a bougé — la variation observée, la clôture, la fenêtre de comparaison
+        <h2> Ce qui l'explique — le pourquoi de ce mouvement : ce que les SOURCES rapportent
+             de cet actif, de son marché ou de son secteur, chaque explication nommant sa
+             source ; si aucune source n'explique le mouvement, dis-le explicitement
         <h2> Contexte — uniquement les éléments du bloc CONTEXTE
         <h2> À surveiller — points ouverts, formulés en questions, jamais en prévisions
         <h2> Limites et sources — ce que ces données ne montrent pas ;
-             source = cotations collectées automatiquement
+             sources = cotations collectées automatiquement et les SOURCES NETJOURNAL du bloc
 
         Termine par exactement cette phrase, dans un <p> :
         « Note rédigée par un modèle de langage à partir de cotations de marché collectées automatiquement, soumise à relecture humaine. Ceci n'est pas un conseil en investissement. »
@@ -375,8 +419,9 @@ public partial class GenerateMarketArticlesHandler(
         - Invent no figure, no date, no event, no source, no forecast.
         - Every figure you cite carries its unit AND the period it covers.
         - State missing information as missing. Never fill a gap.
-        - The SOURCES report what they report: you may repeat it by naming them, but you
-          assert no causation that no source mentions.
+        - A cause may be stated only when a SOURCE in the CONTEXT BLOCK states it, and then
+          carries that source's name. With no source, no causation: write that the move stays
+          unexplained by the data given, rather than attributing it.
         - No projection, no price target, no recommendation.
 
         ## Output format — HTML only
@@ -391,12 +436,16 @@ public partial class GenerateMarketArticlesHandler(
 
         ## Required structure — sections in this order
         <h1> a factual, restrained title with no invented figure
-        <p> LEAD: one sentence opening on the main move
+        <p> LEAD: one sentence opening on the main move and, where a source gives one, what
+             drives it
         <h2> What moved — the observed change, the close, the comparison window
+        <h2> What explains it — the why of this move: what the SOURCES report about this
+             instrument, its market or its sector, each explanation naming its source; if no
+             source explains the move, say so explicitly
         <h2> Context — only what the CONTEXT BLOCK contains
         <h2> To watch — open questions, phrased as questions, never as forecasts
         <h2> Limits and sources — what this data cannot show;
-             source = automatically collected market quotes
+             sources = automatically collected market quotes and the NetJournal SOURCES block
 
         End with exactly this sentence, inside a <p>:
         "Note written by a language model from automatically collected market quotes, pending human review. This is not investment advice."
@@ -551,7 +600,8 @@ public sealed class MarketArticleRegenerator(
     IArticleQuery news,
     IMarketArticleWriter writer,
     IPublishEndpoint publisher,
-    ILogger<MarketArticleRegenerator> logger) : IMarketArticleRegenerator
+    ILogger<MarketArticleRegenerator> logger,
+    INewsSource? externalNews = null) : IMarketArticleRegenerator
 {
     /// <summary>Fire-and-forget. Never throws: a failed rewrite is logged and the row unmarked.</summary>
     public void Start(MarketArticle article) => _ = Task.Run(() => RunAsync(article));
@@ -587,7 +637,21 @@ public sealed class MarketArticleRegenerator(
                 return;
             }
 
-            var headlines = await GenerateMarketArticlesHandler.SafeHeadlinesAsync(news, instrument, logger, ct);
+            // Same rule as the scheduled pass: a rewrite needs the collected articles that
+            // explain the move, not the quotes on their own.
+            var headlines = await GenerateMarketArticlesHandler.SafeHeadlinesAsync(
+                news, externalNews, instrument, date, logger, ct);
+            if (headlines.Count == 0)
+            {
+                logger.LogWarning(
+                    "Market article regeneration skipped: no collected article explains {TopicKey} — " +
+                    "refusing to rewrite from market data alone", article.TopicKey);
+                // The row is untouched, but the console still needs to hear about it so it can
+                // drop the "regenerating" state — the rewrite was canceled, not performed.
+                await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Regenerated, ct);
+                return;
+            }
+
             var context = GenerateMarketArticlesHandler.BuildContext(candidate, date, headlines);
 
             var text = await writer.WriteAsync(

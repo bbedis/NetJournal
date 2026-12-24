@@ -8,6 +8,7 @@ using NetJournal.Market.Application.Handlers;
 using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.News;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
 using System.Text.Json;
@@ -32,6 +33,11 @@ public class GenerateMarketArticlesHandlerTests
         => new(Guid.NewGuid(), instrument.Id, date, null, null, null, close, null, "USD", "eodhd",
             new DateTime(date.Year, date.Month, date.Day, 18, 0, 0, DateTimeKind.Utc));
 
+    // A generation run is only allowed to write when the model is handed at least one collected
+    // article; every "writes" test therefore supplies one.
+    private static List<Article> Headlines()
+        => [Article.New("Un titre", "corps", "https://n.test/1", "Reuters", "rss")];
+
     private static IConfiguration Config(params string[] languages)
         => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -55,8 +61,8 @@ public class GenerateMarketArticlesHandlerTests
         articles.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
 
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns([]);
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
+            .Returns(Headlines());
 
         var writer = Substitute.For<IMarketArticleWriter>();
         writer.Model.Returns("gpt-oss-20b");
@@ -99,6 +105,73 @@ public class GenerateMarketArticlesHandlerTests
 
         result.Candidates.Should().Be(0);
         await writer.DidNotReceive().WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task NoCollectedArticle_SkipsTheCandidateAndWritesNothing()
+    {
+        var instrument = Instrument();
+
+        var instruments = Substitute.For<IMarketInstrumentRepository>();
+        instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
+        var quoteRepo = Substitute.For<IMarketQuoteRepository>();
+        quoteRepo.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
+            .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 108m)]);
+        var articles = Substitute.For<IMarketArticleRepository>();
+        articles.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
+        var news = Substitute.For<IArticleQuery>();
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
+            .Returns([]); // above the movement gate, but nothing collected to explain it
+        var writer = Substitute.For<IMarketArticleWriter>();
+
+        var handler = new GenerateMarketArticlesHandler(
+            instruments, quoteRepo, articles, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
+            NullLogger<GenerateMarketArticlesHandler>.Instance);
+
+        var result = await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
+
+        result.Candidates.Should().Be(1);
+        result.ArticlesWritten.Should().Be(0);
+        await writer.DidNotReceive().WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await articles.DidNotReceive().InsertAsync(Arg.Any<MarketArticle>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task EmptyLocalCorpus_FallsBackToTheExternalSource()
+    {
+        var instrument = Instrument();
+
+        var instruments = Substitute.For<IMarketInstrumentRepository>();
+        instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
+        var quoteRepo = Substitute.For<IMarketQuoteRepository>();
+        quoteRepo.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>())
+            .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 108m)]);
+        var articles = Substitute.For<IMarketArticleRepository>();
+        articles.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
+        var news = Substitute.For<IArticleQuery>();
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>())
+            .Returns([]); // nothing collected locally
+        var external = Substitute.For<INewsSource>();
+        external.SearchAsync(Arg.Any<string>(), Arg.Any<DateTime?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns([Article.New("Le pétrole grimpe", "corps", "https://g.test/1", "Reuters", "gdelt")]);
+        var writer = Substitute.For<IMarketArticleWriter>();
+        writer.Model.Returns("gpt-oss-20b");
+        writer.WriteAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("TITRE: t\nCorps.");
+
+        var handler = new GenerateMarketArticlesHandler(
+            instruments, quoteRepo, articles, news, writer, Config("fr"),
+            Substitute.For<IPublishEndpoint>(),
+            NullLogger<GenerateMarketArticlesHandler>.Instance,
+            external);
+
+        var result = await handler.HandleAsync(new GenerateMarketArticlesCommand(), CancellationToken.None);
+
+        result.Candidates.Should().Be(1);
+        result.ArticlesWritten.Should().Be(1);
+        await external.Received(1).SearchAsync(
+            Arg.Any<string>(), Arg.Any<DateTime?>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+        await articles.Received(1).InsertAsync(Arg.Any<MarketArticle>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -152,7 +225,7 @@ public class GenerateMarketArticlesHandlerTests
         articleRepo.GetByTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns([]);
 
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([]);
+        news.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>()).Returns(Headlines());
 
         var handler = new GenerateMarketArticlesHandler(
             instruments, quoteRepo, articleRepo, news, writer, Config("fr"),
@@ -247,7 +320,7 @@ public class GenerateMarketArticlesHandlerTests
         instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
 
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync("Gold", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(
+        news.SearchByTitleAsync("Gold", Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>()).Returns(
             [Article.New("L'or atteint un record", "corps", "https://n.test/1", "Reuters", "rss")]);
 
         var articleRepo = Substitute.For<IMarketArticleRepository>();
@@ -299,7 +372,7 @@ public class GenerateMarketArticlesHandlerTests
             .Returns([Quote(instrument, Target.AddDays(-1), 100m), Quote(instrument, Target, 105m)]);
 
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync("Apple", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(
+        news.SearchByTitleAsync("Apple", Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>()).Returns(
             [Article.New("Apple hit an all-time high", "corps", "https://n.test/1", "Reuters", "rss")]);
 
         var articleRepo = Substitute.For<IMarketArticleRepository>();
@@ -396,6 +469,27 @@ public class GenerateMarketArticlesHandlerTests
         excerpt.Should().EndWith("…");
     }
 
+    // The collected sources exist to explain the move, so the prompt has to ask for that: a note
+    // that only recites the variation and lists headlines leaves the reader without the why.
+    [Theory]
+    [InlineData("fr", "Ce qui l'explique")]
+    [InlineData("en", "What explains it")]
+    public void ThePromptAsksForTheCauseOfTheMove(string language, string section)
+    {
+        var instrument = Instrument();
+        var previous = Quote(instrument, Target.AddDays(-1), 100m);
+        var current = Quote(instrument, Target, 108m);
+        var candidate = new GenerateMarketArticlesHandler.Candidate(
+            instrument, [previous, current], current, previous, 8m);
+
+        var prompt = GenerateMarketArticlesHandler.BuildPrompt(
+            language, candidate, Target, "SOURCES NETJOURNAL");
+
+        prompt.Should().Contain(section);
+        // Both languages must keep naming the source as the only licence to state a cause.
+        prompt.Should().Contain("source");
+    }
+
     [Fact]
     public async Task ExcerptOfEachSource_ReachesThePrompt()
     {
@@ -408,7 +502,7 @@ public class GenerateMarketArticlesHandlerTests
         instruments.GetAllAsync(Arg.Any<CancellationToken>()).Returns([instrument]);
 
         var news = Substitute.For<IArticleQuery>();
-        news.SearchByTitleAsync("Gold", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(
+        news.SearchByTitleAsync("Gold", Arg.Any<int>(), Arg.Any<CancellationToken>(), Arg.Any<DateTime?>()).Returns(
             [Article.New("L'or atteint un record", "<p>La banque centrale a acheté 42 tonnes.</p>",
                 "https://n.test/1", "Reuters", "rss")]);
 
