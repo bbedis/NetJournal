@@ -174,13 +174,16 @@ standalone compose file went away.
 | Contract | Publisher | Consumer | Queue |
 |---|---|---|---|
 | `BusReadyProbe` (Collector-internal) | Collector `CollectWorker` liveness probe | Collector `BusReadyConsumer` | convention |
-| `ArticleCollected(Guid ArticleId)` | Collector `CollectArticlesHandler`; Annotator `RetryAnnotateWorker` | Annotator `AnnotateConsumer` | **"annotator"**, `ConcurrentMessageLimit = 1` |
+| `ArticleCollected(Guid ArticleId)` | Collector `CollectArticlesHandler`; Annotator-Retry `RetryAnnotateWorker` | Annotator `AnnotateConsumer` | **"annotator"**, `ConcurrentMessageLimit = 1` |
 | `AnnotatorDoneMessage(Guid ArticleId, EntityMetadata Metadata)` | Annotator `AnnotateHandler` (success only) | Indexer `IndexerConsumer` | convention (consumer class name) |
 
 ### 3.3 Data model
 
 - `Article` (record): `Id, Title, Content, Url, SourceName, SourceType, PublishedAt?, CollectedAt, Status, Metadata (JsonDocument), CreatedAt, UpdatedAt`; computed `UrlHash` = SHA256(Url). Factory `Article.New` defaults status `"pending_annotation"`, metadata `{}`.
-- Statuses in use: `pending_annotation` → `annotated` | `failed` | `skipped`.
+- Statuses in use: `pending_annotation` → `annotated` → `indexed` | `failed` | `skipped`.
+  `annotated` is written by the Annotator **before** it publishes `AnnotatorDoneMessage`;
+  `indexed` is written by the Indexer after the OpenSearch write, and is the only proof the
+  document exists. A row whose index write was lost stays `annotated`.
 - `SourceCacheEntry` (record): `SourceUrl, ETag?, LastModified?, NextAttemptAtUtc?`.
 - `EntityMetadata`: `Companies/Persons/Countries/Cities/Events/Tags` (`string[]`, default `[]`), `EventDate?`, `Empty` singleton.
 - SQL (`docker/init-db.sql`): `articles` (url UNIQUE, url_hash TEXT UNIQUE, metadata JSONB, GIN index; naive `TIMESTAMP` columns) + `source_cache` (TIMESTAMPTZ columns, `ON CONFLICT DO UPDATE`). No migrations tool.
@@ -221,7 +224,8 @@ counted quotes and made a 100%-failed run look like a free day.
   - **A missing news provider key is a startup failure, not a skipped source**: `NewsReaderBuilder`
     throws while DI resolves the reader, which takes the whole collector down. Hence the `:-`
     defaults in `docker-compose.dev.yml`.
-- Annotator: `ConnectionStrings:*`, `Llm:Endpoint` (default `http://localhost:1234/v1`), `Llm:Model` (`gpt-oss-20b`), `Llm:ApiKey` (`none`), `Llm:MaxAttempts` (3), `Llm:RetryDelayMs` (1500), `Retry:IntervalMinutes` (5), `Retry:StaleMinutes` (15), `Retry:BatchSize` (50).
+- Annotator: `ConnectionStrings:*`, `Llm:Endpoint` (default `http://localhost:1234/v1`), `Llm:Model` (`gpt-oss-20b`), `Llm:ApiKey` (`none`), `Llm:MaxAttempts` (3), `Llm:RetryDelayMs` (1500). One scalar `(endpoint, model)` pair per process — the N-instance shape is a deployment manifest (one compose block per host), never an app-config array.
+- Annotator-Retry: `ConnectionStrings:Postgres|RabbitMQ`, `Retry:IntervalMinutes` (10), `Retry:StaleMinutes` (60), `Retry:BatchSize` (20). No `Llm:*` — it re-announces, it does not annotate.
 - Search: `ConnectionStrings:Postgres|RabbitMQ|OpenSearch`, `OpenSearch:IndexName`, `Cors:AllowedOrigins`, `Authentication:ApiKey`.
 - Market: `Market:RunMode` (`api` | `collect` | `articles` — read before any other DI so the
   three workloads share one image), `Market:PollingIntervalMinutes` (**collect only** —
@@ -329,8 +333,12 @@ counted quotes and made a 100%-failed run look like a free day.
 - LLM: OpenAI SDK against an OpenAI-compatible endpoint; French system prompt; **text mode**
   (no `response_format` — gpt-oss-20b rejects `json_object`); first JSON object extracted
   from free text; retry on empty/truncated output (`Llm:MaxAttempts`, `Llm:RetryDelayMs`).
-- `RetryAnnotateWorker`: every 5 min, re-publishes `ArticleCollected` for rows in
-  `pending_annotation`/`failed` older than 15 min, batch 50. **No retry cap** (documented
+- `RetryAnnotateWorker` — lives in **`NetJournal.Annotator.Retry`**, its own single-instance
+  app (not in the Annotator host): with N annotation instances, N sweeps would each re-publish
+  every stale row, and Competing Consumers dedupes *delivery*, not *production*. Publish-only
+  bus — no consumer, no `ILlmClient`. Sweeps `pending_annotation` older than
+  `Retry:StaleMinutes`, every `Retry:IntervalMinutes`, batch `Retry:BatchSize` (code defaults
+  60 / 10 / 20). `failed` is deliberately **not** swept. **No retry cap** (documented
   `shortcut:` in code).
 
 ### 4.3 Search (Web SDK — the only HTTP service)
