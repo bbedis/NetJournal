@@ -21,10 +21,11 @@ public class IndexerConsumer(
 
         await searchRepository.IndexAsync(article, context.CancellationToken);
 
-        // Record that the row reached OpenSearch. Without this the status stays whatever the
-        // annotator left ("annotated") forever, so nothing downstream can tell an indexed row
-        // from one that was never indexed.
-        await articleRepository.UpdateAsync(article with { Status = "annotated" }, context.CancellationToken);
+        // Record that the row reached OpenSearch. The annotator already committed "annotated"
+        // BEFORE publishing this message, so re-writing "annotated" here recorded nothing: a row
+        // whose index write was lost (index wiped, consumer down) was indistinguishable from one
+        // that was indexed. "indexed" is the terminal state and the only proof the doc exists.
+        await articleRepository.UpdateAsync(article with { Status = "indexed" }, context.CancellationToken);
 
         logger.LogInformation("Article {ArticleId} indexed successfully", doneMessage.ArticleId);
     }

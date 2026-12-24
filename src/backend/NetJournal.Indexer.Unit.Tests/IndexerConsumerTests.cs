@@ -37,6 +37,23 @@ public class IndexerConsumerTests
     }
 
     [Fact]
+    public async Task Consume_ShouldMarkTheArticleIndexed()
+    {
+        // "indexed", not "annotated": the annotator commits "annotated" before publishing, so
+        // re-writing it proved nothing. This write is the only record that the doc exists.
+        var articleId = Guid.NewGuid();
+        var article = Article.New("Title", "Content", "https://test.test/a", "Source", "rss", "annotated");
+        _articles.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
+
+        await Consumer().Consume(DoneMessage(articleId));
+
+        // The row's own id, not the message's: Article.New generates one, and the consumer
+        // persists the article it loaded.
+        await _articles.Received(1).UpdateAsync(
+            Arg.Is<Article>(a => a.Id == article.Id && a.Status == "indexed"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Consume_ShouldThrow_WhenTheArticleIsGone()
     {
         var articleId = Guid.NewGuid();

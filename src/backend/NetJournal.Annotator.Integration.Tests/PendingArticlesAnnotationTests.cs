@@ -112,14 +112,20 @@ public class PendingArticlesAnnotationTests
             take = n;
 
         // The not-yet-annotated backlog (`pending_annotation`) is drained, so snapshot the real
-        // `annotated` rows WITH their ground-truth metadata. Go through the repository abstraction
+        // processed rows WITH their ground-truth metadata. Go through the repository abstraction
         // (IArticleQuery.GetByStatusAsync), NEVER raw Dapper/Npgsql — the project rule forbids
         // third-party DB libs outside the repository wrapper.
+        //
+        // A processed row is `indexed` once the Indexer has written it to OpenSearch; rows from
+        // before that change are still `annotated`. Either carries the metadata this needs, so
+        // fall back rather than export nothing on a database mid-transition.
         List<ArticleFixture> snapshot;
         try
         {
             var repo = new PostgresArticleRepository(PostgresConn());
-            var rows = await repo.GetByStatusAsync("annotated", take);
+            var rows = await repo.GetByStatusAsync("indexed", take);
+            if (!rows.Any())
+                rows = await repo.GetByStatusAsync("annotated", take);
             snapshot = rows.Select(a => new ArticleFixture(
                 a.Id,
                 a.Title,
@@ -142,7 +148,8 @@ public class PendingArticlesAnnotationTests
         Console.WriteLine($"Exported {snapshot.Count} annotated article(s) to {FixturePath}");
 
         snapshot.Should().NotBeEmpty(
-            "expected a non-trivial annotated backlog to snapshot; re-run export after a fresh collection cycle");
+            "expected a non-trivial backlog of `indexed`/`annotated` rows to snapshot; " +
+            "re-run export after a fresh collection cycle");
     }
 
     // ── Phase 2: REPLAY (JSON -> real LLM) ──────────────────────────────────────
