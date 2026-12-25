@@ -1,0 +1,136 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { of } from 'rxjs';
+import { vi } from 'vitest';
+import { MarketsComponent } from './markets.component';
+import { MarketService } from '@core/market.service';
+import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
+
+const instrument = (id: string, symbol: string, name: string, continent: string): MarketInstrument => ({
+  id,
+  symbol,
+  name,
+  kind: 'stock',
+  continent,
+  country: null,
+  currency: 'USD',
+  providerId: 'tiingo',
+  fetchFrequency: 'daily',
+  enabled: true,
+  lastFetchedAt: null,
+  nextAttemptAt: null,
+});
+
+const quote = (instrumentId: string, date: string, close: number): MarketQuote => ({
+  id: `${instrumentId}-${date}`,
+  instrumentId,
+  quoteDate: date,
+  open: close,
+  high: close,
+  low: close,
+  close,
+  volume: 1000,
+  currency: 'USD',
+  provider: 'tiingo',
+  collectedAt: `${date}T00:00:00Z`,
+});
+
+const INSTRUMENTS: MarketInstrument[] = [
+  instrument('i1', 'AAPL', 'Apple Inc.', 'North America'),
+  instrument('i2', 'MSFT', 'Microsoft Corp.', 'North America'),
+  instrument('i3', 'MC.PA', 'LVMH', 'Europe'),
+];
+
+const QUOTES: Record<string, MarketQuote[]> = {
+  i1: [quote('i1', '2026-06-01', 100), quote('i1', '2026-06-02', 105)],
+  i2: [quote('i2', '2026-06-01', 200), quote('i2', '2026-06-02', 190)],
+  i3: [quote('i3', '2026-06-01', 50), quote('i3', '2026-06-02', 51)],
+};
+
+describe('MarketsComponent', () => {
+  let component: MarketsComponent;
+  let fixture: ComponentFixture<MarketsComponent>;
+  let market: MarketService;
+  let quotesCallCount = 0;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [MarketsComponent],
+      providers: [provideRouter([]), provideHttpClientTesting(), MarketService],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(MarketsComponent);
+    component = fixture.componentInstance;
+    market = TestBed.inject(MarketService);
+    quotesCallCount = 0;
+    vi.spyOn(market, 'getInstruments').mockReturnValue(of(INSTRUMENTS));
+    vi.spyOn(market, 'getQuotes').mockImplementation((id: string) => {
+      quotesCallCount++;
+      return of(QUOTES[id] ?? []);
+    });
+    fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should create', () => {
+    expect(component).toBeTruthy();
+  });
+
+  it('groups instruments by continent, known continents first', () => {
+    expect(component.groups().map((g) => g.continent)).toEqual(['North America', 'Europe']);
+  });
+
+  it('renders one row per instrument', () => {
+    const rows = fixture.nativeElement.querySelectorAll('tbody tr');
+    expect(rows.length).toBe(3);
+  });
+
+  it('colours the day move by direction', () => {
+    const rows = fixture.nativeElement.querySelectorAll('tbody tr');
+    // AAPL 100 -> 105 is up; MSFT 200 -> 190 is down.
+    expect(rows[0].querySelector('.up')).toBeTruthy();
+    expect(rows[1].querySelector('.down')).toBeTruthy();
+  });
+
+  it('formats the change and per-cent with a sign', () => {
+    expect(component.formatChange(5)).toBe('+5.00');
+    expect(component.formatChange(-5)).toBe('-5.00');
+    expect(component.formatChange(null)).toBe('—');
+    expect(component.formatPct(5)).toBe('+5.00%');
+    expect(component.formatPct(null)).toBe('—');
+  });
+
+  it('reloads quotes for every instrument when the range changes', () => {
+    const before = quotesCallCount;
+    component.setRange('5Y');
+    expect(component.range()).toBe('5Y');
+    expect(quotesCallCount).toBe(before + INSTRUMENTS.length);
+  });
+
+  it('ignores a range change to the range already active', () => {
+    const before = quotesCallCount;
+    component.setRange('1Y');
+    expect(quotesCallCount).toBe(before);
+  });
+
+  it('toggles an instrument into and out of the comparison chart', () => {
+    expect(component.chartData().datasets.length).toBe(0);
+    component.toggleSelect('i1');
+    expect(component.selected().has('i1')).toBe(true);
+    expect(component.chartData().datasets.length).toBe(1);
+    component.toggleSelect('i1');
+    expect(component.selected().has('i1')).toBe(false);
+    expect(component.chartData().datasets.length).toBe(0);
+  });
+
+  it('labels each comparison dataset with the instrument symbol', () => {
+    component.toggleSelect('i3');
+    const datasets = component.chartData().datasets;
+    expect(datasets.length).toBe(1);
+    expect(datasets[0].label).toBe('MC.PA');
+  });
+});

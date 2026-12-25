@@ -3,6 +3,10 @@
     <span class="material-icons" aria-hidden="true">dashboard</span>
     NetJournal
   </a>
+  <nav class="nav" aria-label="Primary">
+    <a routerLink="/search" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }">Search</a>
+    <a routerLink="/markets" routerLinkActive="is-active">Markets</a>
+  </nav>
   <span class="spacer"></span>
   <ng-content />
 </mat-toolbar>

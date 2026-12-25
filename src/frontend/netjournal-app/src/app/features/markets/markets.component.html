@@ -1,0 +1,87 @@
+<app-header>
+  <div class="range-switch" role="group" aria-label="Chart range">
+    @for (r of ranges; track r) {
+      <button
+        type="button"
+        class="range-btn"
+        [class.is-active]="range() === r"
+        [attr.aria-pressed]="range() === r"
+        (click)="setRange(r)"
+      >{{ r }}</button>
+    }
+  </div>
+</app-header>
+
+<main class="markets">
+  @if (loading()) {
+    <div class="state">Loading market data…</div>
+  } @else if (error()) {
+    <div class="state error">{{ error() }}</div>
+  } @else {
+    <section class="chart-panel">
+      <h2>Comparison · % change over {{ range() }}</h2>
+      @if (chartData().datasets.length > 0) {
+        <div class="chart-wrap">
+          <canvas
+            baseChart
+            [type]="'line'"
+            [data]="chartData()"
+            [options]="chartOptions"
+            [legend]="true"
+          ></canvas>
+        </div>
+      } @else {
+        <p class="hint">Pick instruments below to overlay them here, rebased to % of the window start.</p>
+      }
+    </section>
+
+    @for (group of groups(); track group.continent) {
+      <section class="group">
+        <h3>{{ group.continent }}</h3>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Name</th>
+              <th class="num">Last</th>
+              <th class="num">Change</th>
+              <th class="num">%</th>
+              <th>Trend</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of group.rows; track row.instrument.id) {
+              <tr
+                (click)="toggleSelect(row.instrument.id)"
+                [class.is-selected]="selected().has(row.instrument.id)"
+              >
+                <td class="symbol">{{ row.instrument.symbol }}</td>
+                <td>{{ row.instrument.name }}</td>
+                <td class="num">{{ row.last ? row.last.close : '—' }}</td>
+                <td class="num" [class.up]="(row.change ?? 0) > 0" [class.down]="(row.change ?? 0) < 0">
+                  {{ formatChange(row.change) }}
+                </td>
+                <td class="num" [class.up]="(row.changePct ?? 0) > 0" [class.down]="(row.changePct ?? 0) < 0">
+                  {{ formatPct(row.changePct) }}
+                </td>
+                <td class="spark">
+                  <svg
+                    role="img"
+                    aria-label="Recent trend"
+                    [attr.viewBox]="'0 0 120 28'"
+                    width="120"
+                    height="28"
+                  >
+                    <polyline [attr.points]="sparkline(row.spark)" />
+                  </svg>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+    } @empty {
+      <div class="state">No instruments to show.</div>
+    }
+  }
+</main>

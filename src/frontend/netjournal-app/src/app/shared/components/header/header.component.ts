@@ -40,6 +40,27 @@ import { MatToolbarModule } from '@angular/material/toolbar';
       color: var(--color-accent);
     }
 
+    .nav {
+      display: inline-flex;
+      gap: var(--space-md);
+      margin-left: var(--space-lg);
+    }
+
+    .nav a {
+      color: var(--color-muted);
+      text-decoration: none;
+      font-size: 0.9375rem;
+      transition: color var(--motion-duration-short) var(--motion-standard-decelerate);
+    }
+
+    .nav a:hover {
+      color: var(--color-foreground);
+    }
+
+    .nav a.is-active {
+      color: var(--color-accent);
+    }
+
     .spacer {
       flex: 1;
     }
