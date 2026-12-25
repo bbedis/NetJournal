@@ -1,5 +1,6 @@
 # Build stage
-FROM node:22-alpine AS build
+# Pinned: Angular 22 needs Node >=22.22.3; a floating 22-alpine from a stale cache can be older.
+FROM node:22.24-alpine AS build
 WORKDIR /app
 COPY src/frontend/netjournal-app/package*.json ./
 RUN npm install --no-audit --no-fund

@@ -1,13 +1,14 @@
 # Frontend unit-test runner.
 #
-# Runs `npm run test:unit` (Angular 21 + Vitest browser mode via Playwright chromium)
+# Runs `npm run test:unit` (Angular 22 + Vitest browser mode via Playwright chromium)
 # inside a container, so the CI agent needs NO local Node/npm or a system browser.
 #
 # Base = node bookworm (not alpine): Playwright's `install --with-deps` resolves its
 # shared libs via apt, which is reliable on Debian but flaky on Alpine.
 #
 # Build context = repo root.
-FROM node:22-bookworm
+# Pinned: Angular 22 needs Node >=22.22.3; a floating 22-bookworm from a stale cache can be older.
+FROM node:22.24-bookworm
 
 WORKDIR /app
 
