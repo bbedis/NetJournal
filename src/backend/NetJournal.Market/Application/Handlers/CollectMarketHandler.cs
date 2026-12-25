@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using MassTransit;
 using System.Text.Json.Nodes;
@@ -47,10 +46,6 @@ public class CollectMarketHandler(
     // Fallback cooldown when a 429 carries no usable server delay.
     private static readonly TimeSpan DefaultCooldown = TimeSpan.FromHours(1);
 
-    // Per-provider pacing state: the earliest instant the next call may go out.
-    private readonly ConcurrentDictionary<Guid, DateTime> _nextAllowed = new();
-    private readonly object _pacingLock = new();
-
     public async Task<CollectMarketResult> HandleAsync(CollectMarketCommand command, CancellationToken ct)
     {
         var now = command.NowUtc ?? DateTime.UtcNow;
@@ -68,12 +63,13 @@ public class CollectMarketHandler(
 
         var providerById = (await providers.GetAllAsync(ct)).ToDictionary(p => p.Id);
         var allDue = (await instruments.GetDueAsync(now, ct)).ToList();
+        var walker = new MarketChainWalker(sources, usage);
 
         var errors = new List<JsonObject>();
         int instrumentsTotal = 0, quotesWritten = 0, skipped = 0;
 
         // Resolve the chains up front so a mis-seeded row is reported once, not per attempt.
-        var plans = new List<(MarketInstrument Instrument, List<ChainLink> Chain)>();
+        var plans = new List<(MarketInstrument Instrument, List<MarketChainWalker.ChainLink> Chain)>();
         foreach (var instrument in allDue)
         {
             // Market-hours gate: fetching before the session is final (close + publish lag)
@@ -86,10 +82,10 @@ public class CollectMarketHandler(
                 continue;
             }
 
-            var chain = await ResolveChainAsync(instrument, providerById, ct);
+            var chain = await walker.ResolveChainAsync(instrument, providerById, ct);
             if (chain.Count == 0)
             {
-                errors.Add(ErrorObject(instrument.Symbol, "no usable provider in chain"));
+                errors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, "no usable provider in chain"));
                 continue;
             }
 
@@ -116,17 +112,17 @@ public class CollectMarketHandler(
 
                     if (!link.Provider.Enabled)
                     {
-                        providerErrors.Add(ErrorObject(instrument.Symbol, $"{link.Provider.Name}: disabled"));
+                        providerErrors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, $"{link.Provider.Name}: disabled"));
                         continue;
                     }
 
-                    if (!await HasQuotaAsync(link.Provider, now, token))
+                    if (!await walker.HasQuotaAsync(link.Provider, now, token))
                     {
-                        providerErrors.Add(ErrorObject(instrument.Symbol, $"{link.Provider.Name}: quota exhausted"));
+                        providerErrors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, $"{link.Provider.Name}: quota exhausted"));
                         continue;
                     }
 
-                    await PaceAsync(link.Provider, token);
+                    await walker.PaceAsync(link.Provider, token);
 
                     // Counted BEFORE the request: a call that 404s or 429s still costs the
                     // provider its allowance, so it must not be invisible to the gate.
@@ -144,18 +140,18 @@ public class CollectMarketHandler(
                     catch (MarketProviderException ex) when (ex.RetryAfter is { } delay)
                     {
                         // 429: hand the instrument to the next position, never wait in-run.
-                        providerErrors.Add(ErrorObject(instrument.Symbol, ex.Message));
+                        providerErrors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, ex.Message));
                         cooldown = delay > TimeSpan.Zero ? delay : DefaultCooldown;
                     }
                     catch (MarketProviderException ex)
                     {
-                        providerErrors.Add(ErrorObject(instrument.Symbol, ex.Message));
+                        providerErrors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, ex.Message));
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         // Per-instrument isolation: a failure here must not block another
                         // instrument or another chain position.
-                        providerErrors.Add(ErrorObject(instrument.Symbol, ex.Message));
+                        providerErrors.Add(MarketChainWalker.ErrorObject(instrument.Symbol, ex.Message));
                     }
                 }
 
@@ -210,8 +206,6 @@ public class CollectMarketHandler(
         return new CollectMarketResult(instrumentsTotal, quotesWritten);
     }
 
-    private readonly record struct ChainLink(MarketProvider Provider, string Symbol);
-
     // The instant today's session becomes final for this instrument: exchange close + publish
     // lag, in the instrument's own timezone, expressed in UTC. Null = ungated (no market
     // hours on the row, or an unresolvable zone — collection must not be blocked by a bad
@@ -240,79 +234,4 @@ public class CollectMarketHandler(
         }
     }
 
-    // The chain is market_instrument_source when present, else the instrument's own provider.
-    // A position whose provider row is missing is dropped rather than guessed at.
-    private async Task<List<ChainLink>> ResolveChainAsync(
-        MarketInstrument instrument,
-        Dictionary<Guid, MarketProvider> providerById,
-        CancellationToken ct)
-    {
-        var rows = (await sources.GetByInstrumentAsync(instrument.Id, ct)).ToList();
-
-        if (rows.Count == 0)
-        {
-            return providerById.TryGetValue(instrument.ProviderId, out var single)
-                ? [new ChainLink(single, instrument.Symbol)]
-                : [];
-        }
-
-        var chain = new List<ChainLink>();
-        foreach (var row in rows)
-        {
-            if (providerById.TryGetValue(row.ProviderId, out var provider))
-                chain.Add(new ChainLink(provider, row.ProviderSymbol));
-        }
-
-        return chain;
-    }
-
-    // Day and month gates over market_provider_usage, in GMT (decision #6).
-    private async Task<bool> HasQuotaAsync(MarketProvider provider, DateTime nowUtc, CancellationToken ct)
-    {
-        var today = DateOnly.FromDateTime(nowUtc);
-        var gmtStartOfMonth = new DateOnly(today.Year, today.Month, 1);
-
-        if (provider.RatePerDay is { } perDay)
-        {
-            var usedDay = await usage.CountCallsAsync(provider.Id, today, today, ct);
-            if (usedDay >= perDay)
-                return false;
-        }
-
-        if (provider.RatePerMonth is { } perMonth)
-        {
-            var usedMonth = await usage.CountCallsAsync(provider.Id, gmtStartOfMonth, today, ct);
-            if (usedMonth >= perMonth)
-                return false;
-        }
-
-        return true;
-    }
-
-    // Per-minute pacing inside a chain walk (decision #7): min gap = 60/rate_per_min seconds.
-    // Pacing, not a cooldown wait. Approximate under parallel fan-out by design — the bound is
-    // MaxParallelFetches, and a provider that still 429s is handled by the chain, not here.
-    private async Task PaceAsync(MarketProvider provider, CancellationToken ct)
-    {
-        var ratePerMin = provider.RatePerMin;
-        if (ratePerMin is null or <= 0)
-            return;
-
-        var gap = TimeSpan.FromSeconds(60d / ratePerMin.Value);
-        var now = DateTime.UtcNow;
-        DateTime ready;
-
-        lock (_pacingLock)
-        {
-            var earliest = _nextAllowed.TryGetValue(provider.Id, out var last) ? last : now;
-            ready = earliest > now ? earliest : now;
-            _nextAllowed[provider.Id] = ready + gap;
-        }
-
-        if (ready > now)
-            await Task.Delay(ready - now, ct);
-    }
-
-    private static JsonObject ErrorObject(string symbol, string message)
-        => new JsonObject { ["symbol"] = symbol, ["error"] = message };
 }

@@ -61,6 +61,14 @@ public class MarketDataProviderFactory(IConfiguration config) : IMarketDataProvi
                     "https://financialmodelingprep.com",
                     ResolveKey("FMP_API_KEY"));
 
+            // Polygon.io, renamed Massive 2025-10-30; api.polygon.io still answers (verified
+            // live 2026-12-25). Free Stocks Basic: 5 calls/min, 2 years of US EOD history.
+            case "polygon":
+                return new PolygonDataProvider(
+                    MarketHttp.Create("https://api.polygon.io"),
+                    "https://api.polygon.io",
+                    ResolveKey("POLYGON_API_KEY"));
+
             default:
                 throw new ArgumentException($"Unknown market provider: {providerName}", nameof(providerName));
         }

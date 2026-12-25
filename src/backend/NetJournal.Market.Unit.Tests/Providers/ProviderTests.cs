@@ -447,6 +447,186 @@ public class ProviderTests
         ex.Message.Should().Contain("FMP_API_KEY");
     }
 
+    // ---------- Polygon (renamed Massive) ----------
+
+    // Epoch-ms for the two bars every polygon test parses; June 1 and June 2, 2026 UTC.
+    private static long EpochMs(int day) =>
+        new DateTimeOffset(2026, 6, day, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+
+    // Newest bar first in the payload on purpose: the wrapper must sort by date itself.
+    private static string PolygonBody(long firstTs, long secondTs) =>
+        $$"""{"ticker":"AAPL","queryCount":2,"resultsCount":2,"adjusted":true,"results":[{"v":1000000.0,"vw":101.5,"o":100.0,"c":105.5,"h":106.0,"l":99.5,"t":{{firstTs}}},{"v":2000000.0,"vw":102.5,"o":105.0,"c":104.0,"h":105.5,"l":103.0,"t":{{secondTs}}}]}""";
+
+    [Fact]
+    public async Task Polygon_History_ParsesBarsAscendingWhateverTheJsonOrder()
+    {
+        // The live response carries epoch-ms "t" and single-letter OHLCV keys; JSON order is
+        // not guaranteed, so the wrapper must sort by date before it leaves.
+        var json = PolygonBody(EpochMs(2), EpochMs(1)); // newest bar first in the payload
+        var provider = new PolygonDataProvider(
+            NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "key");
+
+        var bars = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2))).ToList();
+
+        bars.Should().HaveCount(2);
+        bars[0].QuoteDate.Should().Be(new DateOnly(2026, 6, 1));
+        bars[0].Close.Should().Be(104.0m);
+        bars[1].QuoteDate.Should().Be(new DateOnly(2026, 6, 2));
+        bars[1].Close.Should().Be(105.5m);
+        bars[1].Open.Should().Be(100.0m);
+        bars[1].High.Should().Be(106.0m);
+        bars[1].Low.Should().Be(99.5m);
+        bars[1].Volume.Should().Be(1000000L);
+        bars[1].Provider.Should().Be("polygon");
+        bars[1].Currency.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Polygon_History_RequestsTheRangeEndpointWithTheApiKey()
+    {
+        var handler = new FakeHttpHandler(Ok(PolygonBody(EpochMs(1), EpochMs(2))));
+        var provider = new PolygonDataProvider(NewClient(handler), "https://example.test", "key");
+
+        await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2));
+
+        var url = handler.Requests.Single().RequestUri!.ToString();
+        url.Should().Contain("/v2/aggs/ticker/AAPL/range/1/day/2026-06-01/2026-06-02");
+        url.Should().Contain("apiKey=key");
+        url.Should().Contain("adjusted=true");
+    }
+
+    [Fact]
+    public async Task Polygon_DailyQuote_TakesTheMostRecentBarOfAWindow()
+    {
+        var json = PolygonBody(EpochMs(2), EpochMs(1));
+        var provider = new PolygonDataProvider(
+            NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "key");
+
+        var quote = await provider.GetDailyQuoteAsync(Guid.NewGuid(), "AAPL");
+
+        // Sorted ascending inside the wrapper, so "last" is the newest date, not the first row.
+        quote.QuoteDate.Should().Be(new DateOnly(2026, 6, 2));
+        quote.Close.Should().Be(105.5m);
+    }
+
+    [Fact]
+    public async Task Polygon_EmptyWindow_IsEmptyNotAFailure()
+    {
+        var provider = new PolygonDataProvider(
+            NewClient(new FakeHttpHandler(Ok("""{"ticker":"AAPL","resultsCount":0,"results":[]}"""))),
+            "https://example.test", "key");
+
+        var bars = await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2));
+
+        bars.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Polygon_RateLimited_ThrowsWithTheServerDelay()
+    {
+        var provider = new PolygonDataProvider(
+            NewClient(new FakeHttpHandler(RateLimited("30"))), "https://example.test", "key");
+
+        var ex = ActThrows(async () => await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2)));
+
+        ex.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task Polygon_MissingKey_ThrowsWithAClearMessage()
+    {
+        var provider = new PolygonDataProvider(
+            NewClient(new FakeHttpHandler(Ok("{}"))), "https://example.test", "");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "AAPL"));
+
+        ex.Message.Should().Contain("POLYGON_API_KEY");
+    }
+
+    // ---------- History on the existing wrappers ----------
+
+    [Fact]
+    public async Task Eodhd_History_AddsFromToAndSortsAscending()
+    {
+        var handler = new FakeHttpHandler(Ok(
+            """[{"date":"2026-06-05","open":1.0,"high":2.0,"low":0.5,"close":1.5,"volume":10},{"date":"2026-06-01","open":3.0,"high":4.0,"low":2.5,"close":3.5,"volume":20}]"""));
+        var provider = new EodhdDataProvider(NewClient(handler), "https://example.test", "key");
+
+        var bars = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL.US", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 5))).ToList();
+
+        var url = handler.Requests.Single().RequestUri!.ToString();
+        url.Should().Contain("from=2026-06-01");
+        url.Should().Contain("to=2026-06-05");
+        bars[0].QuoteDate.Should().Be(new DateOnly(2026, 6, 1));
+        bars[1].QuoteDate.Should().Be(new DateOnly(2026, 6, 5));
+        bars[1].Close.Should().Be(1.5m);
+    }
+
+    [Fact]
+    public async Task Tiingo_History_UsesStartEndDatesAndTrimsIsoTimestamps()
+    {
+        var handler = new FakeHttpHandler(Ok(
+            """[{"date":"2026-06-01T00:00:00.000Z","open":1.0,"high":2.0,"low":0.5,"close":1.5,"volume":10},{"date":"2026-06-02T00:00:00.000Z","open":2.0,"high":3.0,"low":1.5,"close":2.5,"volume":20}]"""));
+        var provider = new TiingoDataProvider(NewClient(handler), "https://example.test", "key");
+
+        var bars = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2))).ToList();
+
+        var url = handler.Requests.Single().RequestUri!.ToString();
+        url.Should().Contain("startDate=2026-06-01");
+        url.Should().Contain("endDate=2026-06-02");
+        bars.Should().HaveCount(2);
+        bars[0].QuoteDate.Should().Be(new DateOnly(2026, 6, 1));
+        bars[1].QuoteDate.Should().Be(new DateOnly(2026, 6, 2));
+    }
+
+    [Fact]
+    public async Task Yahoo_History_WalksTheParallelArraysAndSkipsNullCloses()
+    {
+        var t1 = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var t2 = new DateTimeOffset(2026, 6, 2, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var t3 = new DateTimeOffset(2026, 6, 3, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var json = """{"chart":{"result":[{"timestamp":[TS],"indicators":{"quote":[{"open":[1.0,2.0,null],"high":[3.0,4.0,5.0],"low":[0.5,1.5,2.5],"close":[105.0,null,107.5],"volume":[1000.0,2000.0,3000.0]}]},"meta":{"currency":"USD"}}]}}"""
+            .Replace("TS", $"{t1},{t2},{t3}");
+        var handler = new FakeHttpHandler(Ok(json));
+        var provider = new YahooDataProvider(NewClient(handler), "https://example.test");
+
+        var bars = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "AAPL", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 3))).ToList();
+
+        var url = handler.Requests.Single().RequestUri!.ToString();
+        url.Should().Contain($"period1={t1}");
+        url.Should().Contain($"period2={t3 + 86400}"); // one day past `to` so the last day lands
+        url.Should().Contain("interval=1d");
+        // The null close (holiday) is skipped; the other two keep their array positions.
+        bars.Should().HaveCount(2);
+        bars[0].QuoteDate.Should().Be(new DateOnly(2026, 6, 1));
+        bars[0].Open.Should().Be(1.0m);
+        bars[1].QuoteDate.Should().Be(new DateOnly(2026, 6, 3));
+        bars[1].Close.Should().Be(107.5m);
+        bars[1].Volume.Should().Be(3000L);
+    }
+
+    [Fact]
+    public async Task Frankfurter_GetHistory_ThrowsNotSupported()
+    {
+        // FX reference rates have no history endpoint in this wrapper; the backfill must see
+        // the default's NotSupportedException and walk to the next chain position. Typed as the
+        // interface because a default interface method is not reachable through the concrete type.
+        IMarketDataProvider provider = new FrankfurterDataProvider(
+            NewClient(new FakeHttpHandler(Ok("{}"))), "https://example.test/v2");
+
+        var act = async () => await provider.GetHistoryAsync(
+            Guid.NewGuid(), "XAU", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2));
+
+        await act.Should().ThrowAsync<NotSupportedException>();
+    }
+
     // ---------- MarketHttp ----------
 
     [Fact]

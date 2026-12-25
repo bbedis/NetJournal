@@ -35,23 +35,26 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    // Run-mode switch (decision #2): one image, three workloads.
-    //   Market:RunMode=collect|articles → build host, run the pipeline ONCE, exit with code (K8s CronJob)
-    //   Market:RunMode=api              → WebApplication (K8s Deployment)
+    // Run-mode switch (decision #2): one image, four workloads.
+    //   Market:RunMode=collect|articles|backfill → build host, run the pipeline ONCE, exit with code (K8s CronJob)
+    //   Market:RunMode=api                        → WebApplication (K8s Deployment)
     var runMode = (Environment.GetEnvironmentVariable("MARKET__RUNMODE")
         ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").AddEnvironmentVariables().Build()["Market:RunMode"]
         ?? "api").Trim().ToLowerInvariant();
 
-    if (runMode is "collect" or "articles")
+    if (runMode is "collect" or "articles" or "backfill")
     {
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddSerilog();
         ConfigureServices(builder.Configuration, builder.Environment, builder.Services, consumeMarketChanges: false);
         builder.Services.AddCQRS(typeof(Program).Assembly);
 
-        // One worker per pipeline: `collect` harvests quotes, `articles` writes drafts.
+        // One worker per pipeline: `collect` harvests quotes, `articles` writes drafts,
+        // `backfill` loads history once.
         if (runMode == "articles")
             builder.Services.AddHostedService<NetJournal.Market.Worker.MarketArticlesWorker>();
+        else if (runMode == "backfill")
+            builder.Services.AddHostedService<NetJournal.Market.Worker.MarketBackfillWorker>();
         else
             builder.Services.AddHostedService<NetJournal.Market.Worker.MarketCollectWorker>();
 

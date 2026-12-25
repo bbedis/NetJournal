@@ -388,12 +388,13 @@ counted quotes and made a 100%-failed run look like a free day.
   card byline carries the accent as provenance; transitions name their properties; the lagoon
   radial wash and its `--bg-image` token were removed.
 
-### 4.5 Market (one image, three run modes — added 2026-12-16)
+### 4.5 Market (one image, four run modes — added 2026-12-16; backfill added 2026-12-25)
 
 - `Program.cs` branches on `Market:RunMode` **before** building DI: `collect` → host with
-  `MarketCollectWorker`; `articles` → host with `MarketArticlesWorker`; `api` →
-  `WebApplication`. Both workers call `IHostApplicationLifetime.StopApplication()` in a
-  `finally` so the CronJob pod completes; a pass exception sets `Environment.ExitCode = 1`.
+  `MarketCollectWorker`; `articles` → host with `MarketArticlesWorker`; `backfill` → host with
+  `MarketBackfillWorker`; `api` → `WebApplication`. Each worker calls
+  `IHostApplicationLifetime.StopApplication()` in a `finally` so the CronJob pod completes; a
+  pass exception sets `Environment.ExitCode = 1`.
   `Market:PollingIntervalMinutes` is read by the collect worker and
   `Market:Articles:PollingIntervalMinutes` by the articles worker; both default to 0 = one pass
   then exit (the CronJob contract), and a positive value makes either one repeat on that
@@ -411,6 +412,16 @@ counted quotes and made a 100%-failed run look like a free day.
   context from `market_quote` + NetJournal article headlines, asks the local LLM for a FR and
   an EN draft, stores them as `draft`. Reports `{Candidates, ArticlesWritten,
   UnverifiedFigures}` — unverified figures are counted and **not** silently published.
+- **backfill** (`BackfillMarketHandler`, added 2026-12-25): one pass that loads historical daily
+  bars so the Markets page can offer ranges deeper than "since collection started". Unlike
+  collect it does **not** stop at the first provider that answers — it walks the whole chain and
+  **merges** every position's history into one set per instrument (union by date; on a conflict a
+  solid source beats `yahoo`, the registry's only unofficial provider, which fills only the dates
+  nobody solid covers), then upserts that once. No session gate and no instrument-row mutation
+  (`next_attempt_at`/`last_fetched_at` belong to the collect schedule); every HTTP attempt is
+  still counted **before** it is made. `Market:BackfillFrom` (default 5 years ago) and
+  `Market:MaxParallelFetches` drive it. A wrapper without a history endpoint throws
+  `NotSupportedException`, which moves the instrument to the next position instead of failing.
 - **api**: see §3.1. No OpenSearch, no RabbitMQ — Market talks to Postgres only.
 - Provider coverage and the free-tier limits are recorded in
   `docs/superpowers/specs/2026-12-15-market-intelligence-design.md` §1.3, verified by live
