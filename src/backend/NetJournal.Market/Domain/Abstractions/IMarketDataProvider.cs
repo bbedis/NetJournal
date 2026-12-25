@@ -18,6 +18,17 @@ public interface IMarketDataProvider
     /// handler can persist a cooldown without any in-run delay.
     /// </summary>
     Task<MarketQuote> GetDailyQuoteAsync(Guid instrumentId, string symbol, CancellationToken ct = default);
+
+    /// <summary>
+    /// Daily bars for <paramref name="symbol"/> in [from, to], ascending by date. The backfill
+    /// runmode calls this once per instrument; providers that only expose the latest quote keep
+    /// the default and the backfill walks to the next chain position. Same 429/quota semantics
+    /// as <see cref="GetDailyQuoteAsync"/> — an empty result is legal (weekends, holidays),
+    /// a failure is not.
+    /// </summary>
+    Task<IEnumerable<MarketQuote>> GetHistoryAsync(
+        Guid instrumentId, string symbol, DateOnly from, DateOnly to, CancellationToken ct = default)
+        => throw new NotSupportedException($"{ProviderName} does not support historical quotes");
 }
 
 /// <summary>

@@ -29,6 +29,10 @@
 --                page lists no indices and no commodity market data. Enabled, unplaced.
 --   stooq        Cannot be used: it answers with a JavaScript proof-of-work challenge
 --                ("This site requires JavaScript to verify your browser"). Kept, disabled.
+--   polygon      Polygon.io — renamed Massive on 2025-10-30; api.polygon.io still answers.
+--                Free "Stocks Basic": 5 calls/min, no published daily cap, 2 years of US EOD
+--                history, one call per date range. Verified live 2026-12-25 (HTTP 200, the
+--                {results[]} bar shape confirmed) — the backfill's cheapest US path.
 --
 -- VERIFIED 2026-12-17 (T8.5) — live calls, closing prices for 2026-12-17:
 --   * EODHD indices IXIC / DJI / FCHI / GDAXI / N225 / HSI .INDX: data returned. GSPC.INDX
@@ -48,13 +52,20 @@ INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per
   ('tiingo',       'https://api.tiingo.com',                'TIINGO_API_KEY',        NULL, 1000, 500,  TRUE),
   ('marketstack',  'https://api.marketstack.com',           'MARKETSTACK_API_KEY',   NULL, NULL, 100,  TRUE),
   ('yahoo',        'https://query1.finance.yahoo.com',     NULL,                    NULL, NULL, NULL, TRUE),
-  ('fmp',          'https://financialmodelingprep.com',    'FMP_API_KEY',            NULL, 250,  NULL, TRUE)
+  ('fmp',          'https://financialmodelingprep.com',    'FMP_API_KEY',            NULL, 250,  NULL, TRUE),
+  ('polygon',      'https://api.polygon.io',               'POLYGON_API_KEY',        5,    NULL, NULL, TRUE)
 ON CONFLICT (name) DO NOTHING;
 
+-- Existing volumes already hold the disabled placeholder row, and ON CONFLICT DO NOTHING
+-- would leave it disabled — re-assert the verified limits here.
+UPDATE market_provider
+   SET enabled = TRUE, rate_per_min = 5, rate_per_day = NULL, rate_per_month = NULL
+ WHERE name = 'polygon';
+
 -- Placeholders: no wrapper code yet, disabled until their limits are verified (spec §1.2.5).
+-- (polygon moved to the verified block above on 2026-12-25.)
 INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per_day, rate_per_month, enabled) VALUES
   ('finnhub', 'https://finnhub.io',        'FINNHUB_API_KEY',  NULL, NULL, NULL, FALSE),
-  ('polygon', 'https://api.polygon.io',    'POLYGON_API_KEY',  NULL, NULL, NULL, FALSE),
   ('stooq',   'https://stooq.com',         NULL,               NULL, NULL, NULL, FALSE)
 ON CONFLICT (name) DO NOTHING;
 

@@ -12,6 +12,7 @@ namespace NetJournal.Market.Application;
 public static class MarketChanges
 {
     public const string Collect = "collect";
+    public const string Backfill = "backfill";
     public const string Articles = "articles";
     public const string Regenerated = "regenerated";
     public const string Review = "review";
