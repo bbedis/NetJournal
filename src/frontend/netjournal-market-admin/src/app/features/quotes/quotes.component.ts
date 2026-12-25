@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MarketRealtimeService } from '../../core/market-realtime.service';
@@ -18,8 +18,8 @@ import { MarketApiService, MarketInstrument, MarketQuote } from '../../core/mark
         <div>
           <h1 class="page-title">Quotes</h1>
           <p class="page-sub">
-            Daily closing prints, one row per instrument per day. The picker drives the request;
-            the API has no cross-instrument quote listing.
+            Daily closing prints, one row per instrument per day. The picker drives the request; the
+            API has no cross-instrument quote listing.
           </p>
         </div>
       </div>
@@ -60,7 +60,9 @@ import { MarketApiService, MarketInstrument, MarketQuote } from '../../core/mark
           </label>
 
           <span class="toolbar-spacer"></span>
-          <span class="count"><b>{{ rows().length }}</b> of {{ quotes().length }}</span>
+          <span class="count"
+            ><b>{{ rows().length }}</b> of {{ quotes().length }}</span
+          >
         </div>
 
         @if (rows().length) {
@@ -86,12 +88,23 @@ import { MarketApiService, MarketInstrument, MarketQuote } from '../../core/mark
                   <td class="right num muted">{{ money(q.quote.high) }}</td>
                   <td class="right num muted">{{ money(q.quote.low) }}</td>
                   <td class="right num strong">{{ money(q.quote.close) }}</td>
-                  <td class="right num" [class.dim]="q.change === null" [class.pos]="q.change !== null && q.change >= 0" [class.neg]="q.change !== null && q.change < 0">
-                    {{ q.change === null ? '—' : (q.change >= 0 ? '+' : '') + q.change.toFixed(2) + '%' }}
+                  <td
+                    class="right num"
+                    [class.dim]="q.change === null"
+                    [class.pos]="q.change !== null && q.change >= 0"
+                    [class.neg]="q.change !== null && q.change < 0"
+                  >
+                    {{
+                      q.change === null
+                        ? '—'
+                        : (q.change >= 0 ? '+' : '') + q.change.toFixed(2) + '%'
+                    }}
                   </td>
                   <td class="right num muted">{{ volume(q.quote.volume) }}</td>
                   <td class="muted">{{ q.quote.provider }}</td>
-                  <td class="num muted nowrap">{{ q.quote.collectedAt | date: 'yyyy-MM-dd HH:mm' }}</td>
+                  <td class="num muted nowrap">
+                    {{ q.quote.collectedAt | date: 'yyyy-MM-dd HH:mm' }}
+                  </td>
                 </tr>
               }
             </tbody>
@@ -100,7 +113,9 @@ import { MarketApiService, MarketInstrument, MarketQuote } from '../../core/mark
           <div class="empty">
             <span class="material-symbols-outlined" aria-hidden="true">candlestick_chart</span>
             <span class="empty-title">Pick an instrument</span>
-            <span class="empty-hint">Quotes are listed per instrument, not across the universe.</span>
+            <span class="empty-hint"
+              >Quotes are listed per instrument, not across the universe.</span
+            >
           </div>
         } @else {
           <div class="empty">
@@ -112,7 +127,8 @@ import { MarketApiService, MarketInstrument, MarketQuote } from '../../core/mark
       </section>
     </div>
   `,
-  styles: []
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styles: [],
 })
 export class QuotesComponent implements OnInit {
   private api = inject(MarketApiService);
@@ -132,12 +148,12 @@ export class QuotesComponent implements OnInit {
 
   ngOnInit() {
     this.api.getInstruments().subscribe({
-      next: instruments => {
+      next: (instruments) => {
         this.instruments.set(instruments);
         if (instruments.length) this.instrumentId.set(instruments[0].id);
         this.load();
       },
-      error: error => console.error('Failed to load instruments:', error)
+      error: (error) => console.error('Failed to load instruments:', error),
     });
   }
 
@@ -148,8 +164,8 @@ export class QuotesComponent implements OnInit {
       return;
     }
     this.api.getQuotes(id, this.from || undefined, this.to || undefined).subscribe({
-      next: quotes => this.quotes.set(quotes),
-      error: error => console.error('Failed to load quotes:', error)
+      next: (quotes) => this.quotes.set(quotes),
+      error: (error) => console.error('Failed to load quotes:', error),
     });
   }
 
@@ -159,9 +175,7 @@ export class QuotesComponent implements OnInit {
     return byDate.map((quote, index) => {
       const previous = byDate[index + 1];
       const change =
-        previous && previous.close
-          ? ((quote.close - previous.close) / previous.close) * 100
-          : null;
+        previous && previous.close ? ((quote.close - previous.close) / previous.close) * 100 : null;
       return { quote, change };
     });
   }

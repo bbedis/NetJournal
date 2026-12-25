@@ -1,4 +1,12 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  OnDestroy,
+  OnInit,
+  computed,
+  inject,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { DatePipe, UpperCasePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatDialog } from '@angular/material/dialog';
@@ -72,7 +80,9 @@ import { ArticleEditDialogComponent } from './article-edit-dialog.component';
           </label>
 
           <span class="toolbar-spacer"></span>
-          <span class="count"><b>{{ filtered().length }}</b> of {{ articles().length }}</span>
+          <span class="count"
+            ><b>{{ filtered().length }}</b> of {{ articles().length }}</span
+          >
         </div>
 
         @if (message()) {
@@ -171,16 +181,38 @@ import { ArticleEditDialogComponent } from './article-edit-dialog.component';
       </section>
     </div>
   `,
-  styles: [`
-    .note { margin: 0; padding: var(--space-sm) var(--space-md); font-size: var(--text-sm);
-            color: var(--color-muted); background: var(--color-surface-raised);
-            border-bottom: 1px solid var(--color-border); }
-    .icon-btn.busy { color: var(--color-primary); }
-    .icon-btn.busy .material-symbols-outlined { animation: nj-spin 1.2s linear infinite; }
-    .icon-btn:disabled { opacity: .45; cursor: not-allowed; }
-    .badge.busy { margin-inline-start: var(--space-xs); color: var(--color-primary); }
-    @keyframes nj-spin { to { transform: rotate(360deg); } }
-  `]
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styles: [
+    `
+      .note {
+        margin: 0;
+        padding: var(--space-sm) var(--space-md);
+        font-size: var(--text-sm);
+        color: var(--color-muted);
+        background: var(--color-surface-raised);
+        border-bottom: 1px solid var(--color-border);
+      }
+      .icon-btn.busy {
+        color: var(--color-primary);
+      }
+      .icon-btn.busy .material-symbols-outlined {
+        animation: nj-spin 1.2s linear infinite;
+      }
+      .icon-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .badge.busy {
+        margin-inline-start: var(--space-xs);
+        color: var(--color-primary);
+      }
+      @keyframes nj-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    `,
+  ],
 })
 export class ArticlesComponent implements OnInit, OnDestroy {
   private api = inject(MarketApiService);
@@ -195,19 +227,19 @@ export class ArticlesComponent implements OnInit, OnDestroy {
   message = signal<string | null>(null);
 
   /** How many rows the API reports as being rewritten right now. */
-  inFlight = computed(() => this.articles().filter(a => a.regeneratingAt !== null).length);
+  inFlight = computed(() => this.articles().filter((a) => a.regeneratingAt !== null).length);
 
   readonly statusOptions = [
     { value: '' as const, label: 'All' },
     { value: 'draft' as const, label: 'Drafts' },
     { value: 'published' as const, label: 'Published' },
-    { value: 'rejected' as const, label: 'Rejected' }
+    { value: 'rejected' as const, label: 'Rejected' },
   ];
 
   readonly languageOptions = [
     { value: '' as const, label: 'All' },
     { value: 'fr' as const, label: 'FR' },
-    { value: 'en' as const, label: 'EN' }
+    { value: 'en' as const, label: 'EN' },
   ];
 
   statusClass = articleStatusClass;
@@ -229,11 +261,11 @@ export class ArticlesComponent implements OnInit, OnDestroy {
 
   load() {
     this.api.getArticles().subscribe({
-      next: articles => {
+      next: (articles) => {
         this.articles.set(articles);
         this.schedulePolling();
       },
-      error: error => console.error('Failed to load articles:', error)
+      error: (error) => console.error('Failed to load articles:', error),
     });
   }
 
@@ -262,7 +294,7 @@ export class ArticlesComponent implements OnInit, OnDestroy {
   }
 
   drafts(): MarketArticle[] {
-    return this.articles().filter(a => a.status === 'draft');
+    return this.articles().filter((a) => a.status === 'draft');
   }
 
   filtered(): MarketArticle[] {
@@ -270,10 +302,11 @@ export class ArticlesComponent implements OnInit, OnDestroy {
     const status = this.statusFilter();
     const language = this.languageFilter();
 
-    return this.articles().filter(a =>
-      (!q || a.title.toLowerCase().includes(q) || a.topicKey.toLowerCase().includes(q)) &&
-      (!status || a.status === status) &&
-      (!language || a.language === language)
+    return this.articles().filter(
+      (a) =>
+        (!q || a.title.toLowerCase().includes(q) || a.topicKey.toLowerCase().includes(q)) &&
+        (!status || a.status === status) &&
+        (!language || a.language === language),
     );
   }
 
@@ -287,9 +320,9 @@ export class ArticlesComponent implements OnInit, OnDestroy {
     const ref = this.dialog.open(ArticleEditDialogComponent, {
       data: article,
       width: '900px',
-      maxWidth: '95vw'
+      maxWidth: '95vw',
     });
-    ref.afterClosed().subscribe(saved => {
+    ref.afterClosed().subscribe((saved) => {
       if (saved) this.load();
     });
   }
@@ -297,14 +330,14 @@ export class ArticlesComponent implements OnInit, OnDestroy {
   publish(article: MarketArticle) {
     this.api.publishArticle(article.id).subscribe({
       next: () => this.load(),
-      error: error => console.error('Failed to publish article:', error)
+      error: (error) => console.error('Failed to publish article:', error),
     });
   }
 
   reject(article: MarketArticle) {
     this.api.rejectArticle(article.id).subscribe({
       next: () => this.load(),
-      error: error => console.error('Failed to reject article:', error)
+      error: (error) => console.error('Failed to reject article:', error),
     });
   }
 
@@ -318,17 +351,18 @@ export class ArticlesComponent implements OnInit, OnDestroy {
     this.message.set(null);
 
     this.api.regenerateArticle(article.id).subscribe({
-      next: rewritten => {
+      next: (rewritten) => {
         // Show the marker at once rather than waiting for the next poll.
-        this.articles.update(articles =>
-          articles.map(a => (a.id === rewritten.id ? rewritten : a)));
+        this.articles.update((articles) =>
+          articles.map((a) => (a.id === rewritten.id ? rewritten : a)),
+        );
         this.schedulePolling();
         this.message.set(`Regenerating “${article.title}” — this is one full LLM pass.`);
       },
-      error: error => {
+      error: (error) => {
         this.message.set(error?.message ?? 'Could not queue the regeneration.');
         console.error('Failed to queue article regeneration:', error);
-      }
+      },
     });
   }
 }

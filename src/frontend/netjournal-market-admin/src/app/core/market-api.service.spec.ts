@@ -1,9 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { MarketApiService } from './market-api.service';
 import {
   providerFixture,
@@ -20,7 +17,7 @@ describe('MarketApiService', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting(), MarketApiService],
+      providers: [provideHttpClient(withXhr()), provideHttpClientTesting(), MarketApiService],
     });
     service = TestBed.inject(MarketApiService);
     httpMock = TestBed.inject(HttpTestingController);
@@ -55,12 +52,10 @@ describe('MarketApiService', () => {
 
   it('getQuotes nests under the instrument and passes from/to', () => {
     const quotes = [quoteFixture()];
-    service.getQuotes('inst-1', '2026-12-01', '2026-12-17').subscribe((res) =>
-      expect(res).toEqual(quotes)
-    );
-    const req = httpMock.expectOne(
-      (r) => r.url === `${base}/api/market/instruments/inst-1/quotes`
-    );
+    service
+      .getQuotes('inst-1', '2026-12-01', '2026-12-17')
+      .subscribe((res) => expect(res).toEqual(quotes));
+    const req = httpMock.expectOne((r) => r.url === `${base}/api/market/instruments/inst-1/quotes`);
     expect(req.request.params.get('from')).toBe('2026-12-01');
     expect(req.request.params.get('to')).toBe('2026-12-17');
     req.flush(quotes);
@@ -90,22 +85,16 @@ describe('MarketApiService', () => {
   it('publishArticle / rejectArticle POST the review endpoints', () => {
     const article = articleFixture();
     service.publishArticle(article.id).subscribe();
-    httpMock
-      .expectOne(`${base}/api/market/articles/${article.id}/publish`)
-      .flush(article);
+    httpMock.expectOne(`${base}/api/market/articles/${article.id}/publish`).flush(article);
 
     service.rejectArticle(article.id).subscribe();
-    httpMock
-      .expectOne(`${base}/api/market/articles/${article.id}/reject`)
-      .flush(article);
+    httpMock.expectOne(`${base}/api/market/articles/${article.id}/reject`).flush(article);
   });
 
   it('regenerateArticle POSTs the rewrite endpoint', () => {
     const article = articleFixture();
 
     service.regenerateArticle(article.id).subscribe();
-    httpMock
-      .expectOne(`${base}/api/market/articles/${article.id}/regenerate`)
-      .flush(article);
+    httpMock.expectOne(`${base}/api/market/articles/${article.id}/regenerate`).flush(article);
   });
 });

@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { DatePipe, UpperCasePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import {
@@ -6,7 +6,7 @@ import {
   MarketArticle,
   MarketInstrument,
   MarketProvider,
-  MarketRun
+  MarketRun,
 } from '../../core/market-api.service';
 import { MarketRealtimeService } from '../../core/market-realtime.service';
 import { runDuration, runErrorCount, runStatusClass } from '../../core/market-format';
@@ -21,6 +21,7 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
   selector: 'app-dashboard',
   standalone: true,
   imports: [DatePipe, UpperCasePipe, RouterLink],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <div class="page">
       <div class="page-head">
@@ -33,7 +34,8 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
             <span class="material-symbols-outlined" aria-hidden="true">history</span> All runs
           </a>
           <a class="btn" routerLink="/articles">
-            <span class="material-symbols-outlined" aria-hidden="true">rate_review</span> Review queue
+            <span class="material-symbols-outlined" aria-hidden="true">rate_review</span> Review
+            queue
           </a>
         </div>
       </div>
@@ -42,7 +44,9 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
         <div class="kpi" style="--i: 0">
           <span class="kpi-label">Providers</span>
           <span class="kpi-value num">{{ animated()[0] }}</span>
-          <span class="kpi-note">{{ enabledCount() }} enabled · {{ providers().length - enabledCount() }} disabled</span>
+          <span class="kpi-note"
+            >{{ enabledCount() }} enabled · {{ providers().length - enabledCount() }} disabled</span
+          >
         </div>
         <div class="kpi" style="--i: 1">
           <span class="kpi-label">Instruments</span>
@@ -88,7 +92,8 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
                 <span class="material-symbols-outlined" aria-hidden="true">history</span>
                 <span class="empty-title">No run has completed yet</span>
                 <span class="empty-hint">
-                  Start one from the Collect now button in the header, or wait for the scheduled run.
+                  Start one from the Collect now button in the header, or wait for the scheduled
+                  run.
                 </span>
               </div>
             }
@@ -131,7 +136,7 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
         </section>
       </div>
     </div>
-  `
+  `,
 })
 export class DashboardComponent implements OnInit {
   private api = inject(MarketApiService);
@@ -164,24 +169,24 @@ export class DashboardComponent implements OnInit {
   }
 
   load() {
-    this.api.getProviders().subscribe(p => {
+    this.api.getProviders().subscribe((p) => {
       this.providers.set(p);
       this.providerCount.set(p.length);
       this.settled();
     });
-    this.api.getInstruments().subscribe(i => {
+    this.api.getInstruments().subscribe((i) => {
       this.instruments.set(i);
       this.instrumentCount.set(i.length);
       this.settled();
     });
-    this.api.getRuns().subscribe(r => {
+    this.api.getRuns().subscribe((r) => {
       this.runs.set(r);
       this.runCount.set(r.length);
       this.quoteCount.set(r.reduce((sum, run) => sum + run.quotesWritten, 0));
       this.settled();
     });
-    this.api.getArticles().subscribe(a => {
-      this.drafts.set(a.filter(x => x.status === 'draft').slice(0, 6));
+    this.api.getArticles().subscribe((a) => {
+      this.drafts.set(a.filter((x) => x.status === 'draft').slice(0, 6));
       this.settled();
     });
   }
@@ -192,7 +197,7 @@ export class DashboardComponent implements OnInit {
       this.providerCount(),
       this.instrumentCount(),
       this.lastRun()?.quotesWritten ?? 0,
-      this.drafts().length
+      this.drafts().length,
     ]);
   }
 
@@ -207,7 +212,7 @@ export class DashboardComponent implements OnInit {
     const step = (now: number) => {
       const t = Math.min((now - start) / 520, 1);
       const eased = 1 - Math.pow(1 - t, 3);
-      this.animated.set(targets.map(v => Math.round(v * eased)));
+      this.animated.set(targets.map((v) => Math.round(v * eased)));
       if (t < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -223,11 +228,11 @@ export class DashboardComponent implements OnInit {
   }
 
   enabledCount(): number {
-    return this.providers().filter(p => p.enabled).length;
+    return this.providers().filter((p) => p.enabled).length;
   }
 
   coolingCount(): number {
-    return this.instruments().filter(i => i.nextAttemptAt !== null).length;
+    return this.instruments().filter((i) => i.nextAttemptAt !== null).length;
   }
 
   /** Most recent run, whatever order the API returned them in. */

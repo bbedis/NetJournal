@@ -1,4 +1,11 @@
-import { Component, HostListener, OnInit, inject, signal } from '@angular/core';
+import {
+  Component,
+  HostListener,
+  OnInit,
+  inject,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MarketApiService, MarketRun } from './core/market-api.service';
 import { MarketRealtimeService } from './core/market-realtime.service';
@@ -8,7 +15,7 @@ import { MarketRealtimeService } from './core/market-realtime.service';
 const PALETTES = [
   { id: 'ledger', label: 'Ledger', dot: '#0f6e5c' },
   { id: 'terminal', label: 'Terminal', dot: '#e8a33d' },
-  { id: 'graphite', label: 'Graphite', dot: '#2f5d8c' }
+  { id: 'graphite', label: 'Graphite', dot: '#2f5d8c' },
 ] as const;
 
 type PaletteId = (typeof PALETTES)[number]['id'];
@@ -21,7 +28,8 @@ const STORAGE_KEY = 'nj-market-palette';
 @Component({
   selector: 'app-root',
   imports: [RouterOutlet, RouterLink, RouterLinkActive],
-  templateUrl: './app.html'
+  changeDetection: ChangeDetectionStrategy.Eager,
+  templateUrl: './app.html',
 })
 export class App implements OnInit {
   private api = inject(MarketApiService);
@@ -51,7 +59,7 @@ export class App implements OnInit {
     { path: '/instruments', label: 'Instruments', icon: 'candlestick_chart' },
     { path: '/quotes', label: 'Quotes', icon: 'monitoring' },
     { path: '/runs', label: 'Runs', icon: 'history' },
-    { path: '/articles', label: 'Articles', icon: 'rate_review' }
+    { path: '/articles', label: 'Articles', icon: 'rate_review' },
   ];
 
   ngOnInit() {
@@ -59,15 +67,15 @@ export class App implements OnInit {
     this.realtime.connect();
     this.api.health().subscribe({
       next: () => this.apiUp.set(true),
-      error: () => this.apiUp.set(false)
+      error: () => this.apiUp.set(false),
     });
     this.api.getRuns().subscribe({
-      next: runs =>
+      next: (runs) =>
         this.lastRun.set(
-          runs.length ? [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] : null
+          runs.length ? [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] : null,
         ),
       // A dead backend already shows in the health pill; the run pill just stays absent.
-      error: () => this.lastRun.set(null)
+      error: () => this.lastRun.set(null),
     });
   }
 
@@ -88,10 +96,13 @@ export class App implements OnInit {
     if (!run) return null;
     const mins = Math.round((Date.now() - new Date(run.startedAt).getTime()) / 60000);
     const ago =
-      mins < 1 ? 'just now'
-      : mins < 60 ? `${mins}m ago`
-      : mins < 60 * 24 ? `${Math.round(mins / 60)}h ago`
-      : `${Math.round(mins / (60 * 24))}d ago`;
+      mins < 1
+        ? 'just now'
+        : mins < 60
+          ? `${mins}m ago`
+          : mins < 60 * 24
+            ? `${Math.round(mins / 60)}h ago`
+            : `${Math.round(mins / (60 * 24))}d ago`;
     return `${ago} · ${run.status}`;
   }
 
@@ -120,7 +131,7 @@ export class App implements OnInit {
     this.collecting.set(true);
     this.api.triggerCollect().subscribe({
       next: () => this.collecting.set(false),
-      error: () => this.collecting.set(false)
+      error: () => this.collecting.set(false),
     });
   }
 
@@ -137,7 +148,7 @@ export class App implements OnInit {
   private storedPalette(): PaletteId {
     try {
       const saved = localStorage.getItem(STORAGE_KEY) as PaletteId | null;
-      if (saved && PALETTES.some(p => p.id === saved)) return saved;
+      if (saved && PALETTES.some((p) => p.id === saved)) return saved;
     } catch {
       /* no stored preference */
     }

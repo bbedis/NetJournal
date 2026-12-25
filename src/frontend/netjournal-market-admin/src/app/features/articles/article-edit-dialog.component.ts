@@ -1,4 +1,11 @@
-import { Component, Inject, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  Inject,
+  computed,
+  inject,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { UpperCasePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
@@ -22,7 +29,20 @@ const HTML_EDITOR_CONFIG = {
   // badge in the editor area.
   licenseKey: 'GPL',
   plugins: [Essentials, Heading, Bold, Italic, List, Paragraph, Link],
-  toolbar: ['heading', '|', 'bold', 'italic', '|', 'bulletedList', 'numberedList', '|', 'link', '|', 'undo', 'redo']
+  toolbar: [
+    'heading',
+    '|',
+    'bold',
+    'italic',
+    '|',
+    'bulletedList',
+    'numberedList',
+    '|',
+    'link',
+    '|',
+    'undo',
+    'redo',
+  ],
 };
 
 /** A body is HTML when it opens with a tag; anything else is markdown. */
@@ -47,12 +67,20 @@ const looksLikeHtml = (body: string) => /^\s*</.test(body);
         inside a tab it throws editor-source-element-not-attached and renders nothing.
       -->
       <div class="view-toggle">
-        <button type="button" class="view-btn" [class.on]="view() === 'edit'"
-                (click)="view.set('edit')">
+        <button
+          type="button"
+          class="view-btn"
+          [class.on]="view() === 'edit'"
+          (click)="view.set('edit')"
+        >
           {{ isHtml() ? 'Edit (HTML)' : 'Edit (markdown)' }}
         </button>
-        <button type="button" class="view-btn" [class.on]="view() === 'preview'"
-                (click)="view.set('preview')">
+        <button
+          type="button"
+          class="view-btn"
+          [class.on]="view() === 'preview'"
+          (click)="view.set('preview')"
+        >
           Preview
         </button>
       </div>
@@ -91,58 +119,94 @@ const looksLikeHtml = (body: string) => /^\s*</.test(body);
       <button mat-button (click)="ref.close()">Cancel</button>
     </mat-dialog-actions>
   `,
-  styles: [`
-    .field { display: flex; flex-direction: column; gap: var(--space-2xs); margin-bottom: var(--space-md); }
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styles: [
+    `
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2xs);
+        margin-bottom: var(--space-md);
+      }
 
-    .view-toggle {
-      display: flex;
-      gap: var(--space-2xs);
-      margin-bottom: var(--space-sm);
-    }
+      .view-toggle {
+        display: flex;
+        gap: var(--space-2xs);
+        margin-bottom: var(--space-sm);
+      }
 
-    .view-btn {
-      font: 500 var(--text-sm) / 1 var(--font-body);
-      padding: var(--space-2xs) var(--space-md);
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-surface);
-      color: var(--color-foreground);
-      cursor: pointer;
-    }
+      .view-btn {
+        font: 500 var(--text-sm) / 1 var(--font-body);
+        padding: var(--space-2xs) var(--space-md);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-surface);
+        color: var(--color-foreground);
+        cursor: pointer;
+      }
 
-    .view-btn.on {
-      border-color: var(--color-primary);
-      color: var(--color-primary);
-    }
+      .view-btn.on {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+      }
 
-    .source {
-      width: 100%;
-      box-sizing: border-box;
-    }
+      .source {
+        width: 100%;
+        box-sizing: border-box;
+      }
 
-    textarea.source {
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-surface);
-      color: var(--color-foreground);
-      font: 400 var(--text-sm) / 1.6 var(--font-mono);
-      padding: var(--space-md);
-      resize: vertical;
-    }
+      textarea.source {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-surface);
+        color: var(--color-foreground);
+        font: 400 var(--text-sm) / 1.6 var(--font-mono);
+        padding: var(--space-md);
+        resize: vertical;
+      }
 
-    textarea.source:focus { border-color: var(--color-primary); outline: none; }
+      textarea.source:focus {
+        border-color: var(--color-primary);
+        outline: none;
+      }
 
-    /* The preview is prose, so it leaves the mono face the markdown source uses. */
-    .article-preview { font-family: var(--font-body); }
-    .article-preview h1 { font-size: var(--text-lg); margin: 0 0 var(--space-md); }
-    .article-preview h2 { font-size: var(--text-md); margin: var(--space-lg) 0 var(--space-2xs); }
-    .article-preview h3 { font-size: var(--text-md); margin: var(--space-md) 0 var(--space-2xs); }
-    .article-preview p { margin: 0 0 var(--space-sm); }
-    .article-preview ul, .article-preview ol { margin: 0 0 var(--space-sm); padding-left: var(--space-lg); }
-    .article-preview hr { border: 0; border-top: 1px solid var(--color-border); margin: var(--space-md) 0; }
+      /* The preview is prose, so it leaves the mono face the markdown source uses. */
+      .article-preview {
+        font-family: var(--font-body);
+      }
+      .article-preview h1 {
+        font-size: var(--text-lg);
+        margin: 0 0 var(--space-md);
+      }
+      .article-preview h2 {
+        font-size: var(--text-md);
+        margin: var(--space-lg) 0 var(--space-2xs);
+      }
+      .article-preview h3 {
+        font-size: var(--text-md);
+        margin: var(--space-md) 0 var(--space-2xs);
+      }
+      .article-preview p {
+        margin: 0 0 var(--space-sm);
+      }
+      .article-preview ul,
+      .article-preview ol {
+        margin: 0 0 var(--space-sm);
+        padding-left: var(--space-lg);
+      }
+      .article-preview hr {
+        border: 0;
+        border-top: 1px solid var(--color-border);
+        margin: var(--space-md) 0;
+      }
 
-    .error { color: var(--color-danger); font-size: var(--text-sm); margin: var(--space-sm) 0 0; }
-  `]
+      .error {
+        color: var(--color-danger);
+        font-size: var(--text-sm);
+        margin: var(--space-sm) 0 0;
+      }
+    `,
+  ],
 })
 export class ArticleEditDialogComponent {
   private api = inject(MarketApiService);
@@ -172,7 +236,7 @@ export class ArticleEditDialogComponent {
 
   constructor(
     public ref: MatDialogRef<ArticleEditDialogComponent>,
-    @Inject(MAT_DIALOG_DATA) public data: MarketArticle
+    @Inject(MAT_DIALOG_DATA) public data: MarketArticle,
   ) {
     this.title.set(data.title);
     this.body.set(data.body);
@@ -184,10 +248,10 @@ export class ArticleEditDialogComponent {
     this.error.set(null);
     this.api.updateArticle(this.data.id, { title: this.title(), body: this.body() }).subscribe({
       next: () => this.ref.close(true),
-      error: error => {
+      error: (error) => {
         this.saving.set(false);
         this.error.set(error?.message ?? 'Save failed.');
-      }
+      },
     });
   }
 }

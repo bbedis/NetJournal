@@ -1,16 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
 import { DashboardComponent } from './dashboard.component';
 import {
   providerFixture,
   instrumentFixture,
   runFixture,
-  articleFixture
+  articleFixture,
 } from '../../core/market-fixtures';
 
 describe('DashboardComponent', () => {
@@ -23,7 +20,7 @@ describe('DashboardComponent', () => {
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
       // The template carries routerLink to the decision rows; the router must exist for it.
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])],
+      providers: [provideHttpClient(withXhr()), provideHttpClientTesting(), provideRouter([])],
     }).compileComponents();
 
     fixture = TestBed.createComponent(DashboardComponent);
@@ -36,7 +33,9 @@ describe('DashboardComponent', () => {
   it('counts providers, instruments and sums quotes written from runs', () => {
     fixture.detectChanges();
 
-    httpMock.expectOne(`${base}/api/market/providers`).flush([providerFixture(), providerFixture({ id: 'b' })]);
+    httpMock
+      .expectOne(`${base}/api/market/providers`)
+      .flush([providerFixture(), providerFixture({ id: 'b' })]);
     httpMock.expectOne(`${base}/api/market/instruments`).flush([instrumentFixture()]);
     httpMock
       .expectOne(`${base}/api/market/runs`)
@@ -60,10 +59,10 @@ describe('DashboardComponent', () => {
       .flush([
         articleFixture(),
         articleFixture({ id: 'b', status: 'published' }),
-        articleFixture({ id: 'c', status: 'rejected' })
+        articleFixture({ id: 'c', status: 'rejected' }),
       ]);
 
-    expect(component.drafts().map(a => a.id)).toEqual(['55555555-5555-5555-5555-555555555555']);
+    expect(component.drafts().map((a) => a.id)).toEqual(['55555555-5555-5555-5555-555555555555']);
   });
 
   it('reports the newest run first whatever order the API returned', () => {
@@ -75,7 +74,7 @@ describe('DashboardComponent', () => {
       .expectOne(`${base}/api/market/runs`)
       .flush([
         runFixture({ startedAt: '2026-12-16T06:00:00Z' }),
-        runFixture({ id: 'b', startedAt: '2026-12-18T06:00:00Z' })
+        runFixture({ id: 'b', startedAt: '2026-12-18T06:00:00Z' }),
       ]);
     httpMock.expectOne(`${base}/api/market/articles`).flush([]);
 

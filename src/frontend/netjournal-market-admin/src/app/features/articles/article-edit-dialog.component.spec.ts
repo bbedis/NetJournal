@@ -1,15 +1,13 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 import { vi, type Mock } from 'vitest';
 import { ArticleEditDialogComponent } from './article-edit-dialog.component';
 import { articleFixture } from '../../core/market-fixtures';
 
-const HTML_BODY = '<h1>NVIDIA clôt à 137,77 USD</h1>\n<h2>Ce qui a bougé</h2>\n<p>Le titre a progressé.</p>';
+const HTML_BODY =
+  '<h1>NVIDIA clôt à 137,77 USD</h1>\n<h2>Ce qui a bougé</h2>\n<p>Le titre a progressé.</p>';
 
 describe('ArticleEditDialogComponent', () => {
   let component: ArticleEditDialogComponent;
@@ -32,7 +30,7 @@ describe('ArticleEditDialogComponent', () => {
     await TestBed.configureTestingModule({
       imports: [ArticleEditDialogComponent],
       providers: [
-        provideHttpClient(),
+        provideHttpClient(withXhr()),
         provideHttpClientTesting(),
         { provide: MatDialogRef, useValue: { close } },
         { provide: MAT_DIALOG_DATA, useValue: data },

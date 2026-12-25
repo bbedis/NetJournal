@@ -1,9 +1,20 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  OnInit,
+  computed,
+  inject,
+  signal,
+  ChangeDetectionStrategy,
+} from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { MarketRealtimeService } from '../../core/market-realtime.service';
-import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../core/market-api.service';
+import {
+  MarketApiService,
+  MarketInstrument,
+  InstrumentRequest,
+} from '../../core/market-api.service';
 
 // The curated universe. Six filters stack here because the API lists instruments without any
 // filter parameters, and 27 rows is small enough to narrow in the browser.
@@ -47,40 +58,84 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
             <div class="form-grid">
               <label class="field">
                 <span class="field-label">Symbol</span>
-                <input type="text" aria-label="Symbol" [ngModel]="draft().symbol" (ngModelChange)="patch({ symbol: $event })" />
+                <input
+                  type="text"
+                  aria-label="Symbol"
+                  [ngModel]="draft().symbol"
+                  (ngModelChange)="patch({ symbol: $event })"
+                />
               </label>
               <label class="field">
                 <span class="field-label">Name</span>
-                <input type="text" aria-label="Name" [ngModel]="draft().name" (ngModelChange)="patch({ name: $event })" />
+                <input
+                  type="text"
+                  aria-label="Name"
+                  [ngModel]="draft().name"
+                  (ngModelChange)="patch({ name: $event })"
+                />
               </label>
               <label class="field">
                 <span class="field-label">Kind</span>
-                <select aria-label="Kind" [ngModel]="draft().kind" (ngModelChange)="patch({ kind: $event })">
-                  @for (k of kindChoices; track k) { <option [value]="k">{{ k }}</option> }
+                <select
+                  aria-label="Kind"
+                  [ngModel]="draft().kind"
+                  (ngModelChange)="patch({ kind: $event })"
+                >
+                  @for (k of kindChoices; track k) {
+                    <option [value]="k">{{ k }}</option>
+                  }
                 </select>
               </label>
               <label class="field">
                 <span class="field-label">Provider</span>
-                <select aria-label="Provider" [ngModel]="draft().providerId" (ngModelChange)="patch({ providerId: $event })">
-                  @for (p of providers(); track p.id) { <option [value]="p.id">{{ p.name }}</option> }
+                <select
+                  aria-label="Provider"
+                  [ngModel]="draft().providerId"
+                  (ngModelChange)="patch({ providerId: $event })"
+                >
+                  @for (p of providers(); track p.id) {
+                    <option [value]="p.id">{{ p.name }}</option>
+                  }
                 </select>
               </label>
               <label class="field">
                 <span class="field-label">Continent</span>
-                <input type="text" aria-label="Continent" [ngModel]="draft().continent" (ngModelChange)="patch({ continent: $event })" />
+                <input
+                  type="text"
+                  aria-label="Continent"
+                  [ngModel]="draft().continent"
+                  (ngModelChange)="patch({ continent: $event })"
+                />
               </label>
               <label class="field">
                 <span class="field-label">Country (2 letters)</span>
-                <input type="text" maxlength="2" aria-label="Country" [ngModel]="draft().country" (ngModelChange)="patch({ country: $event })" />
+                <input
+                  type="text"
+                  maxlength="2"
+                  aria-label="Country"
+                  [ngModel]="draft().country"
+                  (ngModelChange)="patch({ country: $event })"
+                />
               </label>
               <label class="field">
                 <span class="field-label">Currency</span>
-                <input type="text" aria-label="Currency" [ngModel]="draft().currency" (ngModelChange)="patch({ currency: $event })" />
+                <input
+                  type="text"
+                  aria-label="Currency"
+                  [ngModel]="draft().currency"
+                  (ngModelChange)="patch({ currency: $event })"
+                />
               </label>
               <label class="field">
                 <span class="field-label">Fetch frequency</span>
-                <select aria-label="Fetch frequency" [ngModel]="draft().fetchFrequency" (ngModelChange)="patch({ fetchFrequency: $event })">
-                  @for (f of frequencyChoices; track f) { <option [value]="f">{{ f }}</option> }
+                <select
+                  aria-label="Fetch frequency"
+                  [ngModel]="draft().fetchFrequency"
+                  (ngModelChange)="patch({ fetchFrequency: $event })"
+                >
+                  @for (f of frequencyChoices; track f) {
+                    <option [value]="f">{{ f }}</option>
+                  }
                 </select>
               </label>
             </div>
@@ -90,7 +145,12 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
             }
 
             <div class="form-actions">
-              <button type="button" class="btn btn-primary" (click)="create()" [disabled]="!canCreate() || creating()">
+              <button
+                type="button"
+                class="btn btn-primary"
+                (click)="create()"
+                [disabled]="!canCreate() || creating()"
+              >
                 {{ creating() ? 'Creating…' : 'Create instrument' }}
               </button>
             </div>
@@ -113,9 +173,15 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
 
           <label class="field">
             <span class="field-label">Kind</span>
-            <select aria-label="Kind" [ngModel]="kindFilter" (ngModelChange)="kindFilter = $event; applyFilters()">
+            <select
+              aria-label="Kind"
+              [ngModel]="kindFilter"
+              (ngModelChange)="kindFilter = $event; applyFilters()"
+            >
               <option value="">All</option>
-              @for (k of kinds(); track k) { <option [value]="k">{{ k }}</option> }
+              @for (k of kinds(); track k) {
+                <option [value]="k">{{ k }}</option>
+              }
             </select>
           </label>
 
@@ -127,7 +193,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
               (ngModelChange)="continentFilter = $event; applyFilters()"
             >
               <option value="">All</option>
-              @for (c of continents(); track c) { <option [value]="c">{{ c }}</option> }
+              @for (c of continents(); track c) {
+                <option [value]="c">{{ c }}</option>
+              }
             </select>
           </label>
 
@@ -139,7 +207,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
               (ngModelChange)="countryFilter = $event; applyFilters()"
             >
               <option value="">All</option>
-              @for (c of countries(); track c) { <option [value]="c">{{ c }}</option> }
+              @for (c of countries(); track c) {
+                <option [value]="c">{{ c }}</option>
+              }
             </select>
           </label>
 
@@ -151,7 +221,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
               (ngModelChange)="providerFilter.set($event); applyFilters()"
             >
               <option value="">All</option>
-              @for (p of providers(); track p.id) { <option [value]="p.id">{{ p.name }}</option> }
+              @for (p of providers(); track p.id) {
+                <option [value]="p.id">{{ p.name }}</option>
+              }
             </select>
           </label>
 
@@ -168,7 +240,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
           </div>
 
           <span class="toolbar-spacer"></span>
-          <span class="count"><b>{{ filtered().length }}</b> of {{ instruments().length }}</span>
+          <span class="count"
+            ><b>{{ filtered().length }}</b> of {{ instruments().length }}</span
+          >
         </div>
 
         @if (error(); as message) {
@@ -196,7 +270,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
                 <tr style="--i: {{ idx }}">
                   <td class="symbol">{{ i.symbol }}</td>
                   <td>{{ i.name }}</td>
-                  <td><span class="badge badge-neutral">{{ i.kind }}</span></td>
+                  <td>
+                    <span class="badge badge-neutral">{{ i.kind }}</span>
+                  </td>
                   <td class="muted">{{ i.continent }}{{ i.country ? ' · ' + i.country : '' }}</td>
                   <td class="mono muted">{{ i.currency ?? '—' }}</td>
                   <td class="mono muted">{{ providerName(i.providerId) }}</td>
@@ -246,7 +322,9 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
                           title="Confirm: delete {{ i.symbol }}"
                           (click)="remove(i)"
                         >
-                          <span class="material-symbols-outlined" aria-hidden="true">delete_forever</span>
+                          <span class="material-symbols-outlined" aria-hidden="true"
+                            >delete_forever</span
+                          >
                         </button>
                         <button
                           type="button"
@@ -284,23 +362,32 @@ import { MarketApiService, MarketInstrument, InstrumentRequest } from '../../cor
       </section>
     </div>
   `,
-  styles: [`
-    .form-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: var(--space-md);
-    }
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styles: [
+    `
+      .form-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: var(--space-md);
+      }
 
-    .form-actions { margin-top: var(--space-md); }
-    .error { color: var(--color-danger); font-size: var(--text-sm); margin: var(--space-sm) 0 0; }
+      .form-actions {
+        margin-top: var(--space-md);
+      }
+      .error {
+        color: var(--color-danger);
+        font-size: var(--text-sm);
+        margin: var(--space-sm) 0 0;
+      }
 
-    /* The delete refusal lands above the table, not inside a cell. */
-    .error.banner {
-      margin: 0;
-      padding: var(--space-sm) var(--space-md);
-      border-bottom: 1px solid var(--color-border);
-    }
-  `]
+      /* The delete refusal lands above the table, not inside a cell. */
+      .error.banner {
+        margin: 0;
+        padding: var(--space-sm) var(--space-md);
+        border-bottom: 1px solid var(--color-border);
+      }
+    `,
+  ],
 })
 export class InstrumentsComponent implements OnInit {
   private api = inject(MarketApiService);
@@ -339,13 +426,13 @@ export class InstrumentsComponent implements OnInit {
   });
 
   patch(fields: Partial<NewInstrument>) {
-    this.draft.update(d => ({ ...d, ...fields }));
+    this.draft.update((d) => ({ ...d, ...fields }));
   }
 
   /** One banner serves the form and the table, so opening or closing clears it. */
   toggleAdding() {
     this.error.set(null);
-    this.adding.update(value => !value);
+    this.adding.update((value) => !value);
   }
 
   remove(instrument: MarketInstrument) {
@@ -356,7 +443,7 @@ export class InstrumentsComponent implements OnInit {
         this.load();
       },
       // Collected history blocks the delete; the message says so and points at disabling.
-      error: error => this.error.set(error?.message ?? 'Could not delete the instrument.')
+      error: (error) => this.error.set(error?.message ?? 'Could not delete the instrument.'),
     });
   }
 
@@ -366,35 +453,37 @@ export class InstrumentsComponent implements OnInit {
     this.error.set(null);
 
     const d = this.draft();
-    this.api.createInstrument({
-      symbol: d.symbol.trim().toUpperCase(),
-      name: d.name.trim(),
-      kind: d.kind,
-      continent: d.continent.trim() || null,
-      country: d.country.trim().toUpperCase() || null,
-      currency: d.currency.trim() || null,
-      providerId: d.providerId,
-      fetchFrequency: d.fetchFrequency,
-      enabled: true
-    }).subscribe({
-      next: () => {
-        this.creating.set(false);
-        this.adding.set(false);
-        this.draft.set(emptyDraft());
-        this.load();
-      },
-      error: error => {
-        this.creating.set(false);
-        this.error.set(error?.message ?? 'Could not create the instrument.');
-      }
-    });
+    this.api
+      .createInstrument({
+        symbol: d.symbol.trim().toUpperCase(),
+        name: d.name.trim(),
+        kind: d.kind,
+        continent: d.continent.trim() || null,
+        country: d.country.trim().toUpperCase() || null,
+        currency: d.currency.trim() || null,
+        providerId: d.providerId,
+        fetchFrequency: d.fetchFrequency,
+        enabled: true,
+      })
+      .subscribe({
+        next: () => {
+          this.creating.set(false);
+          this.adding.set(false);
+          this.draft.set(emptyDraft());
+          this.load();
+        },
+        error: (error) => {
+          this.creating.set(false);
+          this.error.set(error?.message ?? 'Could not create the instrument.');
+        },
+      });
   }
 
   readonly stateOptions = [
     { value: '' as const, label: 'All' },
     { value: 'ready' as const, label: 'Ready' },
     { value: 'cooling' as const, label: 'Cooling' },
-    { value: 'disabled' as const, label: 'Disabled' }
+    { value: 'disabled' as const, label: 'Disabled' },
   ];
 
   // effect() needs an injection context; a constructor is one, ngOnInit is not.
@@ -410,36 +499,44 @@ export class InstrumentsComponent implements OnInit {
     // Names are only needed to render the Provider column; a failed lookup leaves it blank
     // rather than blocking the instrument list.
     this.api.getProviders().subscribe({
-      next: providers => this.providers.set(providers.map(p => ({ id: p.id, name: p.name }))),
-      error: error => console.error('Failed to load provider names:', error)
+      next: (providers) => this.providers.set(providers.map((p) => ({ id: p.id, name: p.name }))),
+      error: (error) => console.error('Failed to load provider names:', error),
     });
 
     this.api.getInstruments().subscribe({
-      next: instruments => {
+      next: (instruments) => {
         this.instruments.set(instruments);
         this.applyFilters();
       },
-      error: error => console.error('Failed to load instruments:', error)
+      error: (error) => console.error('Failed to load instruments:', error),
     });
   }
 
   providerName(id: string) {
-    return this.providers().find(p => p.id === id)?.name ?? '—';
+    return this.providers().find((p) => p.id === id)?.name ?? '—';
   }
 
   kinds(): string[] {
-    return [...new Set(this.instruments().map(i => i.kind))].sort();
+    return [...new Set(this.instruments().map((i) => i.kind))].sort();
   }
 
   continents(): string[] {
     return [
-      ...new Set(this.instruments().map(i => i.continent).filter((c): c is string => c !== null))
+      ...new Set(
+        this.instruments()
+          .map((i) => i.continent)
+          .filter((c): c is string => c !== null),
+      ),
     ].sort();
   }
 
   countries(): string[] {
     return [
-      ...new Set(this.instruments().map(i => i.country).filter((c): c is string => c !== null))
+      ...new Set(
+        this.instruments()
+          .map((i) => i.country)
+          .filter((c): c is string => c !== null),
+      ),
     ].sort();
   }
 
@@ -451,7 +548,11 @@ export class InstrumentsComponent implements OnInit {
 
   stateClass(instrument: MarketInstrument) {
     const state = this.stateOf(instrument);
-    return state === 'ready' ? 'badge-success' : state === 'cooling' ? 'badge-warning' : 'badge-neutral';
+    return state === 'ready'
+      ? 'badge-success'
+      : state === 'cooling'
+        ? 'badge-warning'
+        : 'badge-neutral';
   }
 
   applyFilters() {
@@ -460,14 +561,15 @@ export class InstrumentsComponent implements OnInit {
     const state = this.stateFilter();
 
     this.filtered.set(
-      this.instruments().filter(i =>
-        (!q || i.symbol.toLowerCase().includes(q) || i.name.toLowerCase().includes(q)) &&
-        (!this.kindFilter || i.kind === this.kindFilter) &&
-        (!this.continentFilter || i.continent === this.continentFilter) &&
-        (!this.countryFilter || i.country === this.countryFilter) &&
-        (!provider || i.providerId === provider) &&
-        (!state || this.stateOf(i) === state)
-      )
+      this.instruments().filter(
+        (i) =>
+          (!q || i.symbol.toLowerCase().includes(q) || i.name.toLowerCase().includes(q)) &&
+          (!this.kindFilter || i.kind === this.kindFilter) &&
+          (!this.continentFilter || i.continent === this.continentFilter) &&
+          (!this.countryFilter || i.country === this.countryFilter) &&
+          (!provider || i.providerId === provider) &&
+          (!state || this.stateOf(i) === state),
+      ),
     );
   }
 
@@ -481,26 +583,29 @@ export class InstrumentsComponent implements OnInit {
       currency: instrument.currency,
       providerId: instrument.providerId,
       fetchFrequency: instrument.fetchFrequency,
-      enabled
+      enabled,
     };
     this.api.updateInstrument(instrument.id, request).subscribe({
-      next: updated => {
-        this.instruments.update(list => list.map(i => (i.id === updated.id ? updated : i)));
+      next: (updated) => {
+        this.instruments.update((list) => list.map((i) => (i.id === updated.id ? updated : i)));
         this.applyFilters();
       },
-      error: error => console.error('Failed to update instrument:', error)
+      error: (error) => console.error('Failed to update instrument:', error),
     });
   }
 
   testFetch(instrument: MarketInstrument) {
     this.api.testInstrument(instrument.id).subscribe({
-      next: quote => {
-        this.testResults.update(r => ({ ...r, [instrument.id]: `${quote.close} (${quote.provider})` }));
+      next: (quote) => {
+        this.testResults.update((r) => ({
+          ...r,
+          [instrument.id]: `${quote.close} (${quote.provider})`,
+        }));
       },
-      error: error => {
-        this.testResults.update(r => ({ ...r, [instrument.id]: 'FAILED' }));
+      error: (error) => {
+        this.testResults.update((r) => ({ ...r, [instrument.id]: 'FAILED' }));
         console.error('Test fetch failed:', error);
-      }
+      },
     });
   }
 }
@@ -524,5 +629,5 @@ const emptyDraft = (): NewInstrument => ({
   country: '',
   currency: '',
   providerId: '',
-  fetchFrequency: 'daily'
+  fetchFrequency: 'daily',
 });

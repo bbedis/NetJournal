@@ -1,9 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideHttpClient, withInterceptors } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ProvidersComponent } from './providers.component';
 import { providerFixture } from '../../core/market-fixtures';
 import { errorInterceptor } from '../../core/interceptors/error.interceptor';
@@ -18,7 +15,7 @@ describe('ProvidersComponent', () => {
     await TestBed.configureTestingModule({
       imports: [ProvidersComponent],
       providers: [
-        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClient(withXhr(), withInterceptors([errorInterceptor])),
         provideHttpClientTesting(),
       ],
     }).compileComponents();
@@ -64,7 +61,9 @@ describe('ProvidersComponent', () => {
     // ngModel hands a number input a string; "" would fail the backend's int? binding.
     component.saveProvider(providerFixture({ ratePerDay: '' as unknown as number }));
 
-    const req = httpMock.expectOne(`${base}/api/market/providers/${'11111111-1111-1111-1111-111111111111'}`);
+    const req = httpMock.expectOne(
+      `${base}/api/market/providers/${'11111111-1111-1111-1111-111111111111'}`,
+    );
     expect(req.request.body.ratePerDay).toBeNull();
     req.flush(providerFixture());
     httpMock.expectOne(`${base}/api/market/providers`).flush([]);
@@ -89,7 +88,7 @@ describe('ProvidersComponent', () => {
       ratePerMin: null,
       ratePerDay: null,
       ratePerMonth: null,
-      enabled: true
+      enabled: true,
     });
     req.flush(providerFixture({ name: 'stooq' }));
 
@@ -124,8 +123,10 @@ describe('ProvidersComponent', () => {
     httpMock
       .expectOne(`${base}/api/market/providers/${provider.id}`)
       .flush(
-        { detail: `Provider ${provider.id} is still used by 3 instrument(s). Move or delete them first.` },
-        { status: 400, statusText: 'Bad Request' }
+        {
+          detail: `Provider ${provider.id} is still used by 3 instrument(s). Move or delete them first.`,
+        },
+        { status: 400, statusText: 'Bad Request' },
       );
 
     expect(component.error()).toContain('3 instrument(s)');
