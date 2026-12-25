@@ -332,6 +332,36 @@ services:
     networks:
       - e2e
 
+  # ── Market backfill: ONE pass of historical load, then the host stops (K8s CronJob contract). ──
+  # Behind a profile ON PURPOSE: this stack runs with --abort-on-container-exit, and the worker
+  # exits when the pass finishes — an exiting container would abort the whole run. Market:BackfillFrom
+  # is left unset — the worker defaults to five years back, the deepest window any free tier serves.
+  #   docker compose -f docker-compose.e2e.full.yml --profile backfill run --rm market-backfill
+  market-backfill:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    profiles: ["backfill"]
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=backfill
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
+      - EODHD_API_KEY=${EODHD_API_KEY:-}
+      - TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}
+      - ALPHAVANTAGE_API_KEY=${ALPHAVANTAGE_API_KEY:-}
+      - TIINGO_API_KEY=${TIINGO_API_KEY:-}
+      - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
+      - FMP_API_KEY=${FMP_API_KEY:-}
+      - POLYGON_API_KEY=${POLYGON_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - e2e
+
   # ── Market gate: deterministic CRUD + validation assertions against the seeded DB ──
   # Moved here from docker-compose.market.e2e.yml (deleted 2026-12-23) so the repo has one
   # e2e file. Behind a profile ON PURPOSE: this stack is normally run with

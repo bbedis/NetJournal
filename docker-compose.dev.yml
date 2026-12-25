@@ -421,6 +421,36 @@ services:
     networks:
       - netjournal
 
+  # ── Market backfill: ONE pass of historical load, then the host stops (K8s CronJob contract). ──
+  # Behind a profile ON PURPOSE: the worker exits when the pass finishes, and a stack run with
+  # --abort-on-container-exit would be torn down by that exit. Market:BackfillFrom is left unset —
+  # the worker defaults to five years back, the deepest window any free tier serves in one call.
+  #   docker compose -f docker-compose.dev.yml --profile backfill run --rm market-backfill
+  market-backfill:
+    image: ghcr.io/bbedis/netjournal-market:latest
+    pull_policy: if_not_present
+    profiles: ["backfill"]
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - MARKET__RUNMODE=backfill
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
+      - EODHD_API_KEY=${EODHD_API_KEY:-}
+      - TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}
+      - ALPHAVANTAGE_API_KEY=${ALPHAVANTAGE_API_KEY:-}
+      - TIINGO_API_KEY=${TIINGO_API_KEY:-}
+      - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
+      - FMP_API_KEY=${FMP_API_KEY:-}
+      - POLYGON_API_KEY=${POLYGON_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - netjournal
+
   # ── Market admin console: ng serve against the working tree, same runmode as frontend ──
   # node_modules is its own volume: the tree's copy is installed for macOS, and the Alpine
   # container needs the linux build of every native dep (rollup, esbuild) or vite dies at boot.
