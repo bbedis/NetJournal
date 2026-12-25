@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { ArticleDetailComponent } from './article-detail.component';
 import { ArticleService } from '../../core/article.service';
@@ -37,7 +37,7 @@ describe('ArticleDetailComponent', () => {
       imports: [ArticleDetailComponent],
       providers: [
         provideRouter([{ path: 'article/:id', component: ArticleDetailComponent }]),
-        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClient(withXhr(), withInterceptors([errorInterceptor])),
         provideHttpClientTesting(),
         ArticleService,
         SearchStateService,

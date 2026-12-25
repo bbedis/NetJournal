@@ -3,7 +3,7 @@ import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
-import { HttpRequest, HttpErrorResponse, HttpClient, provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpRequest, HttpErrorResponse, HttpClient, provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
 import { throwError } from 'rxjs';
 import { errorInterceptor, ProblemDetails } from './error.interceptor';
 
@@ -14,7 +14,7 @@ describe('errorInterceptor', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClient(withXhr(), withInterceptors([errorInterceptor])),
         provideHttpClientTesting(),
       ],
     });
