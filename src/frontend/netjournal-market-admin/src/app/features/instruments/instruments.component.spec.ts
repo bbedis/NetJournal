@@ -1,9 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideHttpClient, withInterceptors } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
 import { InstrumentsComponent } from './instruments.component';
 import { instrumentFixture, providerFixture, quoteFixture } from '../../core/market-fixtures';
@@ -20,7 +17,7 @@ describe('InstrumentsComponent', () => {
       imports: [InstrumentsComponent],
       providers: [
         // The app registers the interceptor globally; the create-error test needs it too.
-        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClient(withXhr(), withInterceptors([errorInterceptor])),
         provideHttpClientTesting(),
         provideRouter([]),
       ],
@@ -43,7 +40,13 @@ describe('InstrumentsComponent', () => {
   it('loads instruments and shows them all unfiltered', () => {
     const instruments = [
       instrumentFixture(),
-      instrumentFixture({ id: 'b', symbol: 'MC.PA', kind: 'stock', continent: 'Europe', country: 'FR' }),
+      instrumentFixture({
+        id: 'b',
+        symbol: 'MC.PA',
+        kind: 'stock',
+        continent: 'Europe',
+        country: 'FR',
+      }),
     ];
     loadInstruments(instruments);
     expect(component.filtered().length).toBe(2);
@@ -57,7 +60,7 @@ describe('InstrumentsComponent', () => {
 
     component.kindFilter = 'stock';
     component.applyFilters();
-    expect(component.filtered().map(i => i.symbol)).toEqual(['MC.PA']);
+    expect(component.filtered().map((i) => i.symbol)).toEqual(['MC.PA']);
   });
 
   it('toggleEnabled PUTs with the new enabled flag', () => {
@@ -147,7 +150,10 @@ describe('InstrumentsComponent', () => {
 
     httpMock
       .expectOne(`${base}/api/market/instruments`)
-      .flush({ title: 'One or more validation errors occurred.' }, { status: 400, statusText: 'Bad Request' });
+      .flush(
+        { title: 'One or more validation errors occurred.' },
+        { status: 400, statusText: 'Bad Request' },
+      );
 
     expect(component.adding()).toBe(true);
     expect(component.error()).toContain('validation errors');
@@ -180,8 +186,10 @@ describe('InstrumentsComponent', () => {
     httpMock
       .expectOne(`${base}/api/market/instruments/${instrument.id}`)
       .flush(
-        { detail: `Instrument ${instrument.id} has 42 collected quote(s). Disable it instead of deleting it.` },
-        { status: 400, statusText: 'Bad Request' }
+        {
+          detail: `Instrument ${instrument.id} has 42 collected quote(s). Disable it instead of deleting it.`,
+        },
+        { status: 400, statusText: 'Bad Request' },
       );
 
     expect(component.error()).toContain('42 collected quote(s)');

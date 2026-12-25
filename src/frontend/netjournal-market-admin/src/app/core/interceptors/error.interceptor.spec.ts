@@ -1,9 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
-import { HttpClient, provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { HttpClient, provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
 import { errorInterceptor, ProblemDetails } from './error.interceptor';
 
 describe('errorInterceptor', () => {
@@ -13,7 +10,7 @@ describe('errorInterceptor', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClient(withXhr(), withInterceptors([errorInterceptor])),
         provideHttpClientTesting(),
       ],
     });
@@ -28,9 +25,11 @@ describe('errorInterceptor', () => {
   it('should pass through successful responses', () => {
     let receivedData: any = null;
 
-    TestBed.inject(HttpClient).get<any>('/test').subscribe({
-      next: (data) => receivedData = data,
-    });
+    TestBed.inject(HttpClient)
+      .get<any>('/test')
+      .subscribe({
+        next: (data) => (receivedData = data),
+      });
 
     const req = httpMock.expectOne('/test');
     req.flush({ ok: true });
@@ -40,11 +39,13 @@ describe('errorInterceptor', () => {
   });
 
   it('should extract message from ProblemDetails error', () => {
-    TestBed.inject(HttpClient).get<any>('/api/market/runs').subscribe({
-      error: (error: Error) => {
-        expect(error.message).toBe('Resource not found');
-      },
-    });
+    TestBed.inject(HttpClient)
+      .get<any>('/api/market/runs')
+      .subscribe({
+        error: (error: Error) => {
+          expect(error.message).toBe('Resource not found');
+        },
+      });
 
     const errorBody: ProblemDetails = {
       status: 404,
@@ -59,13 +60,15 @@ describe('errorInterceptor', () => {
   });
 
   it('should append the per-field messages of a validation problem', () => {
-    TestBed.inject(HttpClient).post<any>('/api/market/instruments', {}).subscribe({
-      error: (error: Error) => {
-        expect(error.message).toBe(
-          'One or more validation errors occurred. Country must be at most 2 characters.'
-        );
-      },
-    });
+    TestBed.inject(HttpClient)
+      .post<any>('/api/market/instruments', {})
+      .subscribe({
+        error: (error: Error) => {
+          expect(error.message).toBe(
+            'One or more validation errors occurred. Country must be at most 2 characters.',
+          );
+        },
+      });
 
     const req = httpMock.expectOne('/api/market/instruments');
     req.flush(
@@ -75,7 +78,7 @@ describe('errorInterceptor', () => {
         instance: '/api/market/instruments',
         errors: { Country: ['Country must be at most 2 characters.'] },
       },
-      { status: 400, statusText: 'Bad Request' }
+      { status: 400, statusText: 'Bad Request' },
     );
   });
 });

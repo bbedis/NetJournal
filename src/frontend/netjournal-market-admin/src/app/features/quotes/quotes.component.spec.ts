@@ -1,9 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { QuotesComponent } from './quotes.component';
 import { instrumentFixture, quoteFixture } from '../../core/market-fixtures';
 
@@ -16,7 +13,7 @@ describe('QuotesComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [QuotesComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideHttpClient(withXhr()), provideHttpClientTesting()],
     }).compileComponents();
 
     fixture = TestBed.createComponent(QuotesComponent);
@@ -34,7 +31,7 @@ describe('QuotesComponent', () => {
     httpMock.expectOne(`${base}/api/market/instruments`).flush([instrument]);
     // init auto-loads quotes for the first instrument
     const req = httpMock.expectOne(
-      (r) => r.url === `${base}/api/market/instruments/${instrument.id}/quotes`
+      (r) => r.url === `${base}/api/market/instruments/${instrument.id}/quotes`,
     );
     expect(req.request.method).toBe('GET');
     req.flush(quotes);
@@ -53,9 +50,7 @@ describe('QuotesComponent', () => {
     component.to = '2026-12-17';
     component.load();
 
-    const req = httpMock.expectOne(
-      (r) => r.url === `${base}/api/market/instruments/inst-x/quotes`
-    );
+    const req = httpMock.expectOne((r) => r.url === `${base}/api/market/instruments/inst-x/quotes`);
     expect(req.request.params.get('from')).toBe('2026-12-01');
     expect(req.request.params.get('to')).toBe('2026-12-17');
     req.flush([]);

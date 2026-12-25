@@ -1,9 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
-import {
-  HttpTestingController,
-  provideHttpClientTesting,
-} from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { of } from 'rxjs';
 import { vi, type Mock } from 'vitest';
@@ -23,7 +20,7 @@ describe('ArticlesComponent', () => {
     await TestBed.configureTestingModule({
       imports: [ArticlesComponent],
       providers: [
-        provideHttpClient(),
+        provideHttpClient(withXhr()),
         provideHttpClientTesting(),
         { provide: MatDialog, useValue: { open: dialogOpen } },
       ],
@@ -48,7 +45,7 @@ describe('ArticlesComponent', () => {
       articleFixture({ id: 'c', status: 'rejected' }),
     ]);
 
-    expect(component.drafts().map(a => a.id)).toEqual(['55555555-5555-5555-5555-555555555555']);
+    expect(component.drafts().map((a) => a.id)).toEqual(['55555555-5555-5555-5555-555555555555']);
   });
 
   it('filters by status, language and search text', () => {
@@ -59,17 +56,17 @@ describe('ArticlesComponent', () => {
     ]);
 
     component.languageFilter.set('fr');
-    expect(component.filtered().map(a => a.id)).toEqual(['b']);
+    expect(component.filtered().map((a) => a.id)).toEqual(['b']);
 
     component.languageFilter.set('');
     component.statusFilter.set('published');
-    expect(component.filtered().map(a => a.id)).toEqual(['c']);
+    expect(component.filtered().map((a) => a.id)).toEqual(['c']);
 
     component.statusFilter.set('');
     component.search.set('oil');
     expect(component.filtered().length).toBe(3);
     component.search.set('xau');
-    expect(component.filtered().map(a => a.id)).toEqual(['c']);
+    expect(component.filtered().map((a) => a.id)).toEqual(['c']);
   });
 
   it('openEdit opens the review dialog and reloads after a save', () => {

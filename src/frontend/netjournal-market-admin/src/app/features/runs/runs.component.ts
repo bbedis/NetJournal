@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { MarketRealtimeService } from '../../core/market-realtime.service';
 import { MarketApiService, MarketRun } from '../../core/market-api.service';
@@ -15,7 +15,9 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
       <div class="page-head">
         <div>
           <h1 class="page-title">Collection runs</h1>
-          <p class="page-sub">Every collect cycle: what it attempted, what it wrote, and how much of it failed.</p>
+          <p class="page-sub">
+            Every collect cycle: what it attempted, what it wrote, and how much of it failed.
+          </p>
         </div>
       </div>
 
@@ -34,7 +36,9 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
           </div>
 
           <span class="toolbar-spacer"></span>
-          <span class="count"><b>{{ filtered().length }}</b> of {{ runs().length }}</span>
+          <span class="count"
+            ><b>{{ filtered().length }}</b> of {{ runs().length }}</span
+          >
         </div>
 
         @if (filtered().length) {
@@ -90,7 +94,8 @@ import { runDuration, runErrorCount, runStatusClass } from '../../core/market-fo
       </section>
     </div>
   `,
-  styles: []
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styles: [],
 })
 export class RunsComponent implements OnInit {
   private api = inject(MarketApiService);
@@ -103,7 +108,7 @@ export class RunsComponent implements OnInit {
     { value: '' as const, label: 'All' },
     { value: 'succeeded' as const, label: 'Succeeded' },
     { value: 'partial' as const, label: 'Partial' },
-    { value: 'failed' as const, label: 'Failed' }
+    { value: 'failed' as const, label: 'Failed' },
   ];
 
   // Shared with the dashboard's last-run panel.
@@ -122,8 +127,8 @@ export class RunsComponent implements OnInit {
 
   load() {
     this.api.getRuns().subscribe({
-      next: runs => this.runs.set(runs),
-      error: error => console.error('Failed to load runs:', error)
+      next: (runs) => this.runs.set(runs),
+      error: (error) => console.error('Failed to load runs:', error),
     });
   }
 
@@ -131,7 +136,7 @@ export class RunsComponent implements OnInit {
   filtered(): MarketRun[] {
     const status = this.statusFilter();
     return this.runs()
-      .filter(r => !status || r.status === status)
+      .filter((r) => !status || r.status === status)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 }
