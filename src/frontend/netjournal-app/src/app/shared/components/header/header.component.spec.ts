@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { HeaderComponent } from './header.component';
@@ -7,6 +7,7 @@ import { HeaderComponent } from './header.component';
 // drift back: the brand must navigate home, and page controls must land inside the toolbar.
 @Component({
   imports: [HeaderComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `<app-header><span class="probe">projected</span></app-header>`,
 })
 class HostComponent {}

@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal } from '@angular/core';
+import { Component, effect, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { SearchStateService } from '@core/search-state.service';
 
 export type FacetKey = 'companies' | 'persons' | 'countries' | 'cities' | 'events' | 'tags';
@@ -25,6 +25,7 @@ const CHIP_LIMIT = 12;
   selector: 'app-search-filters',
   imports: [],
   templateUrl: './search-filters.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     .facet {
       border-bottom: 1px solid var(--color-divider);

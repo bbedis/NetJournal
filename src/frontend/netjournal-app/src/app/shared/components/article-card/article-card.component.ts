@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { Article } from '../../models/article.model';
 import { RelativeDatePipe } from '../../pipes/relative-date.pipe';
 import { NgClass } from '@angular/common';
@@ -7,6 +7,7 @@ import { NgClass } from '@angular/common';
   selector: 'app-article-card',
   imports: [RelativeDatePipe, NgClass],
   templateUrl: './article-card.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     :host {
       display: block;
