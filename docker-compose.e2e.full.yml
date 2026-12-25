@@ -297,6 +297,7 @@ services:
       - TIINGO_API_KEY=${TIINGO_API_KEY:-}
       - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
       - FMP_API_KEY=${FMP_API_KEY:-}
+      - POLYGON_API_KEY=${POLYGON_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
