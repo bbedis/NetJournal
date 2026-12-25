@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Annotator.Retry.Worker;
 using NetJournal.Shared.Domain.Entities;
@@ -32,7 +33,8 @@ public class RetryAnnotateWorkerTests
 
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(), NullLogger<RetryAnnotateWorker>.Instance);
+            repo, publish, Substitute.For<IConfiguration>(),
+            Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
         var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
 
@@ -56,7 +58,8 @@ public class RetryAnnotateWorkerTests
             .Throws(new InvalidOperationException("broker blip"));
 
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(), NullLogger<RetryAnnotateWorker>.Instance);
+            repo, publish, Substitute.For<IConfiguration>(),
+            Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
         var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
 
@@ -72,7 +75,8 @@ public class RetryAnnotateWorkerTests
             .Returns(Array.Empty<Article>());
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(), NullLogger<RetryAnnotateWorker>.Instance);
+            repo, publish, Substitute.For<IConfiguration>(),
+            Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
         var window = TimeSpan.FromMinutes(15);
         var cutoff = DateTime.UtcNow - window;
@@ -95,7 +99,8 @@ public class RetryAnnotateWorkerTests
             .Returns(Array.Empty<Article>());
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(), NullLogger<RetryAnnotateWorker>.Instance);
+            repo, publish, Substitute.For<IConfiguration>(),
+            Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
         await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
 

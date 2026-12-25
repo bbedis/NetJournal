@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using NetJournal.Shared.Application;
@@ -55,7 +56,7 @@ public class SearchRepository : ISearchRepository
             Cities = SplitJsonArray(metadata, "Cities"),
             Events = SplitJsonArray(metadata, "Events"),
             Tags = SplitJsonArray(metadata, "Tags"),
-            EventDate = GetJsonProperty<string>(metadata, "EventDate")
+            EventDate = CompleteDate(GetJsonProperty<string>(metadata, "EventDate"))
         };
 
         var doc = new SearchDocument
@@ -97,6 +98,16 @@ public class SearchRepository : ISearchRepository
             return null;
 
         return MapToArticle(getResponse.Source);
+    }
+
+    public async Task<bool> IndexExistsAsync(CancellationToken ct = default)
+    {
+        // Throws when the cluster is unreachable — deliberately not swallowed, so a caller can
+        // distinguish a missing index from an unreachable one.
+        // No CancellationToken overload on this call in OpenSearch.Client 1.8.0: the second
+        // parameter is a descriptor selector, not a token.
+        var response = await _client.Indices.ExistsAsync(_indexName);
+        return response.Exists;
     }
 
     public async Task<SearchResult> SearchAsync(ArticleSearchQuery query, CancellationToken ct = default)
@@ -256,6 +267,24 @@ public class SearchRepository : ISearchRepository
             ? (T)(object)prop.Value.GetString()!
             : default;
     }
+
+    /// <summary>
+    /// Keeps an extracted event date only when it is a complete <c>yyyy-MM-dd</c> date.
+    ///
+    /// The extractor answers with partial dates sometimes ("2023-10-??", "2027-01", "2026-??-20").
+    /// OpenSearch maps this field as <c>date</c> and rejects anything that is not a complete date,
+    /// which fails the WHOLE document — so one garbled date used to make an article unindexable.
+    /// An incomplete value is therefore dropped rather than sent.
+    ///
+    /// Only the exact form the extractor is asked for counts. A value that merely parses is not
+    /// promoted: filling in a day the model never gave would be inventing data.
+    /// </summary>
+    internal static string? CompleteDate(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out _)
+            ? value
+            : null;
 
     private static string[] ExtractTermsKeys(ISearchResponse<SearchDocument> response, string key)
     {

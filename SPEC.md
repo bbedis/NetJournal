@@ -225,7 +225,8 @@ counted quotes and made a 100%-failed run look like a free day.
     throws while DI resolves the reader, which takes the whole collector down. Hence the `:-`
     defaults in `docker-compose.dev.yml`.
 - Annotator: `ConnectionStrings:*`, `Llm:Endpoint` (default `http://localhost:1234/v1`), `Llm:Model` (`gpt-oss-20b`), `Llm:ApiKey` (`none`), `Llm:MaxAttempts` (3), `Llm:RetryDelayMs` (1500). One scalar `(endpoint, model)` pair per process — the N-instance shape is a deployment manifest (one compose block per host), never an app-config array.
-- Annotator-Retry: `ConnectionStrings:Postgres|RabbitMQ`, `Retry:IntervalMinutes` (10), `Retry:StaleMinutes` (60), `Retry:BatchSize` (20). No `Llm:*` — it re-announces, it does not annotate.
+- Annotator-Retry: `ConnectionStrings:Postgres|RabbitMQ`, `Retry:IntervalMinutes` (10), `Retry:StaleMinutes` (60), `Retry:BatchSize` (20). No `Llm:*` — it re-announces, it does not annotate. `IntervalMinutes` 0 → one sweep then exit (K8s CronJob).
+- Index-Reconciler: `ConnectionStrings:Postgres|OpenSearch`, `OpenSearch:IndexName`, `Reconcile:IntervalMinutes` (30), `Reconcile:BatchSize` (500). No broker leg and no LLM. `IntervalMinutes` 0 → one pass then exit (K8s CronJob). Re-indexes `annotated`/`indexed` rows OpenSearch does not hold, straight from the metadata already on the row; re-indexes **nothing** when the cluster is unreachable, because a down cluster is not proof that documents are missing.
 - Search: `ConnectionStrings:Postgres|RabbitMQ|OpenSearch`, `OpenSearch:IndexName`, `Cors:AllowedOrigins`, `Authentication:ApiKey`.
 - Market: `Market:RunMode` (`api` | `collect` | `articles` — read before any other DI so the
   three workloads share one image), `Market:PollingIntervalMinutes` (**collect only** —
