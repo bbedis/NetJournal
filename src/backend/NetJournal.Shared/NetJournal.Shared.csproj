@@ -26,4 +26,12 @@
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- SearchRepository.CompleteDate is internal: the guard against a partial extracted date has
+         to be testable without standing up a cluster. Same pattern as Market and Collector. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>NetJournal.Search.Unit.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
 </Project>

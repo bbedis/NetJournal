@@ -23,10 +23,20 @@ namespace NetJournal.Annotator.Retry.Worker;
 /// shortcut: no max-retry cap / TTL — a genuinely un-extractable non-empty article loops every
 /// StaleMinutes. Add a retry_count/TTL column if that ever bites.
 /// </summary>
+/// <remarks>
+/// Two cadences, one code path (same contract as <c>Market:PollingIntervalMinutes</c>):
+///   Retry:IntervalMinutes unset/0 → ONE sweep, then stop the host so the process exits with a
+///     code — the K8s CronJob contract. Without <c>StopApplication()</c> the host outlives the
+///     pass and the CronJob pod never completes. This is the DEFAULT: a CronJob that forgets the
+///     env must not loop forever, so one-pass is what an unset value gives.
+///   Retry:IntervalMinutes &gt; 0   → repeat on that interval, for the dev compose where there
+///     is no CronJob (compose sets it explicitly, so it keeps looping).
+/// </remarks>
 public class RetryAnnotateWorker(
     IArticleRepository repo,
     IPublishEndpoint publish,
     IConfiguration config,
+    IHostApplicationLifetime lifetime,
     ILogger<RetryAnnotateWorker> logger)
     : BackgroundService
 {
@@ -35,16 +45,17 @@ public class RetryAnnotateWorker(
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        var intervalMinutes = config.GetValue<int>("Retry:IntervalMinutes", 10);
+        var intervalMinutes = config.GetValue<int>("Retry:IntervalMinutes", 0);
         var staleMinutes = config.GetValue<int>("Retry:StaleMinutes", 60);
         var batchSize = config.GetValue<int>("Retry:BatchSize", 20);
+        var looping = intervalMinutes > 0;
 
         logger.LogInformation(
-            "Retry-annotate worker started. Interval: {Interval} min, Stale window: {Stale} min, Batch: {Batch}",
-            intervalMinutes, staleMinutes, batchSize);
+            "Retry-annotate worker started. Interval: {Interval}, Stale window: {Stale} min, Batch: {Batch}",
+            looping ? $"{intervalMinutes} min" : "one pass", staleMinutes, batchSize);
 
         // Fail-open: a not-yet-connected broker fails a publish; the next tick simply retries.
-        while (!ct.IsCancellationRequested)
+        do
         {
             try
             {
@@ -56,14 +67,33 @@ public class RetryAnnotateWorker(
             }
             catch (Exception ex)
             {
-                // A transient broker / DB hiccup must never kill the worker — log and keep ticking.
-                logger.LogError(ex, "Retry-annotate sweep failed; will retry next tick");
+                // A transient broker / DB hiccup must never kill the looping worker — log and keep
+                // ticking. A one-pass (CronJob) run has no next tick, so it reports through the
+                // exit code instead of exiting 0 on a failed sweep.
+                logger.LogError(ex, "Retry-annotate sweep failed");
+                if (!looping)
+                {
+                    Environment.ExitCode = 1;
+                    break;
+                }
             }
 
-            await Task.Delay(TimeSpan.FromMinutes(intervalMinutes), ct);
+            if (!looping)
+                break;
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromMinutes(intervalMinutes), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
         }
+        while (!ct.IsCancellationRequested);
 
         logger.LogInformation("Retry-annotate worker stopping");
+        lifetime.StopApplication();
     }
 
     /// <summary>

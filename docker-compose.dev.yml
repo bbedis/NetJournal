@@ -139,7 +139,7 @@ services:
       - netjournal
 
   # ── Annotator: consumes ArticleCollected, enriches via the host LLM, publishes Done ──
-  annotator:
+  annotator-a:
     image: ghcr.io/bbedis/netjournal-annotator:latest
     build:
       context: .
@@ -216,10 +216,40 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
-      # The sweep repeats on this interval; there is no one-pass mode here (unlike market).
+      # 10 min here. 0 = one pass then exit, the K8s CronJob contract.
       - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
       - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
       - Retry__BatchSize=${RETRY_BATCH_SIZE:-100}
+    networks:
+      - netjournal
+
+  # ── Index reconciler: re-indexes rows Postgres calls indexed but OpenSearch does not hold ──
+  # The Indexer marks a row `indexed` after the write, but nothing checks the reverse: an index
+  # that lost documents leaves rows claiming `indexed` that search can never return. This finds
+  # them and writes the document back from the row's own metadata.
+  # No broker leg and no LLM — it reads Postgres, asks OpenSearch, writes the doc.
+  #
+  # An unreachable OpenSearch re-indexes NOTHING: a down cluster is not proof that documents are
+  # missing, and repairing on a hiccup would rewrite the whole corpus.
+  index-reconciler:
+    image: ghcr.io/bbedis/netjournal-index-reconciler:latest
+    build:
+      context: .
+      dockerfile: docker/IndexReconciler.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - OpenSearch__IndexName=netjournal-articles
+      # 30 min here. 0 = one pass then exit, the K8s CronJob contract.
+      - Reconcile__IntervalMinutes=${RECONCILE_INTERVAL_MINUTES:-30}
+      - Reconcile__BatchSize=${RECONCILE_BATCH_SIZE:-500}
     networks:
       - netjournal
 
