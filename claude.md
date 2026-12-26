@@ -142,6 +142,10 @@ Prohibited:
 
 # nuget package strategy
 ## we would work with latest packages
+## BUT the solution targets net10.0, so stay on the 10.* line. .NET 11 exists and its packages
+## are out of scope here: Microsoft.Extensions.* 11.x demands Options/Logging.Abstractions
+## >= 11.0.1 while this solution pins both at 10.0.0, and NU1605 (downgrade) is an error, so
+## the restore fails. Take the newest 10.* of each package — not the newest overall.
 ## dotnet add package <package name> example :
 dotnet add package Dapper
 never in .csproj file Version="*"

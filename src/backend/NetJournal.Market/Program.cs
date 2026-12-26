@@ -1,6 +1,7 @@
 using FluentValidation;
 using MassTransit;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Configuration;
@@ -15,6 +16,7 @@ using NetJournal.Market.Validators;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
 
@@ -61,6 +63,17 @@ try
     // APIs never register IApiExplorer, so AddControllers() is required for Swashbuckle).
     builder.Services.AddControllers();
     builder.Services.AddSwaggerGen();
+
+    // /health/ready probes Postgres, the one dependency this API cannot serve without.
+    //
+    // OpenSearch is deliberately absent: its only leg here is telemetry, which AddTelemetry is
+    // designed to degrade when the cluster is down, so gating readiness on it would report a
+    // healthy API as unready. RabbitMQ is absent too — MassTransit exposes no connectivity
+    // surface I could verify, and an unverified probe is worse than a named gap.
+    builder.Services.AddHealthChecks()
+        .AddCheck("postgres", new PostgresHealthCheck(
+            builder.Configuration.GetConnectionString("Postgres")
+            ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured")));
 
     var app = builder.Build();
 
@@ -110,6 +123,12 @@ try
             await next();
         });
     }
+
+    // /health/live probes nothing, so it stays green while a dependency is down; /health/ready
+    // carries the Postgres check. Neither starts with /api, so the API-key middleware above
+    // does not gate them — a probe that needs a key is not a probe.
+    app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+    app.MapHealthChecks("/health/ready");
 
     app.MapGet("/", () => "NetJournal Market API v1 - Running");
 

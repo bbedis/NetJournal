@@ -17,6 +17,9 @@ RUN dotnet publish -c Release -o /app
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=build /app .
+# curl is needed for Docker health checks in compose (same reason as Search.Dockerfile).
+# It has to be installed before USER app — apt-get will not run as the non-root user.
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 USER app
 # API only. The pipelines (collect | articles | backfill) live in MarketWorker.Dockerfile.
 ENTRYPOINT ["dotnet", "NetJournal.Market.dll"]
