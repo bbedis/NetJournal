@@ -3,6 +3,7 @@ import { provideRouter } from '@angular/router';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
 import { vi } from 'vitest';
+import { provideCharts, withDefaultRegisterables } from 'ng2-charts';
 import { MarketsComponent } from './markets.component';
 import { MarketService } from '@core/market.service';
 import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
@@ -57,7 +58,14 @@ describe('MarketsComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MarketsComponent],
-      providers: [provideRouter([]), provideHttpClientTesting(), MarketService],
+      // Mirrors app.config.ts: without the chart.js registration a selected row mounts a
+      // canvas whose scales were never registered.
+      providers: [
+        provideRouter([]),
+        provideHttpClientTesting(),
+        provideCharts(withDefaultRegisterables()),
+        MarketService,
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(MarketsComponent);
@@ -96,6 +104,12 @@ describe('MarketsComponent', () => {
     expect(rows[1].querySelector('.down')).toBeTruthy();
   });
 
+  it('rounds a float32-quantised price for display without touching the stored value', () => {
+    expect(component.formatPrice(78.88999938964844)).toBe('78.89');
+    expect(component.formatPrice(50539.15)).toBe('50,539.15');
+    expect(component.formatPrice(null)).toBe('—');
+  });
+
   it('formats the change and per-cent with a sign', () => {
     expect(component.formatChange(5)).toBe('+5.00');
     expect(component.formatChange(-5)).toBe('-5.00');
@@ -125,6 +139,27 @@ describe('MarketsComponent', () => {
     component.toggleSelect('i1');
     expect(component.selected().has('i1')).toBe(false);
     expect(component.chartData().datasets.length).toBe(0);
+  });
+
+  it('offers a clear button once something is selected, and empties the chart with it', () => {
+    const clearButton = (): HTMLButtonElement | null =>
+      fixture.nativeElement.querySelector('.panel-head button');
+
+    fixture.detectChanges();
+    expect(clearButton()).toBeNull();
+
+    component.toggleSelect('i1');
+    component.toggleSelect('i3');
+    fixture.detectChanges();
+    expect(clearButton()).toBeTruthy();
+    expect(component.chartData().datasets.length).toBe(2);
+
+    clearButton()?.click();
+    fixture.detectChanges();
+
+    expect(component.selected().size).toBe(0);
+    expect(component.chartData().datasets.length).toBe(0);
+    expect(clearButton()).toBeNull();
   });
 
   it('labels each comparison dataset with the instrument symbol', () => {

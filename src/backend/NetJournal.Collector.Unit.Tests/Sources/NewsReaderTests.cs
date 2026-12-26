@@ -188,4 +188,36 @@ public class NewsReaderTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*GUARDIAN_API_KEY*");
     }
+
+    // {"status":"ok","news":[{...}]} — currentsapi.services, confirmed live 2026-12-26 via a
+    // Bearer header. "published" is "YYYY-MM-DD HH:MM:SS +0000"; there is NO source field.
+    private const string CurrentsApiJson =
+        """{"status":"ok","page":1,"news":[{"title":"T","description":"D","url":"http://u/1","published":"2026-12-26 13:06:16 +0000"}]}""";
+
+    // A header provider must get its key in the HEADER and the URL must stay bare. Both halves are
+    // asserted: a header alone still leaks if the URL were keyed too, and a keyed URL alone would
+    // make this provider answer 401 — the failure that prompted the auth split.
+    [Fact]
+    public async Task BearerProvider_ShouldSendTheKeyAsAHeader_AndLeaveTheUrlBare()
+    {
+        var cache = Substitute.For<ISourceCacheRepository>();
+        var handler = new FakeHttpHandler(FakeHttpHandler.Ok(CurrentsApiJson));
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["CURRENTSAPI_API_KEY"] = "secret" })
+            .Build();
+
+        var builder = new NewsReaderBuilder(config, cache, NullLoggerFactory.Instance,
+            _ => new System.Net.Http.HttpClient(handler));
+        var reader = builder.Build(new SourceConfig("news", "https://x/latest-news?language=en", 10,
+            "Configured", Provider: "currentsapi"));
+
+        await reader.FetchAsync(10);
+
+        var request = handler.Requests.Single();
+        request.Headers.Authorization!.Scheme.Should().Be("Bearer");
+        request.Headers.Authorization!.Parameter.Should().Be("secret");
+        request.RequestUri!.Query.Should().NotContain("secret");
+        // The cache key stays the bare URL — the credential must never reach source_cache.
+        await cache.Received(1).GetAsync("https://x/latest-news?language=en", Arg.Any<CancellationToken>());
+    }
 }

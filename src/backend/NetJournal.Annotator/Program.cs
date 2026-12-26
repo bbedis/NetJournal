@@ -7,10 +7,12 @@ using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.ExceptionHandling;
 using NetJournal.Shared.Infrastructure.Repositories;
+using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
+    .WriteLogsToOpenSearch(Environment.GetEnvironmentVariable("ConnectionStrings__OpenSearch"))
     .ReadFrom.Configuration(new ConfigurationBuilder()
         .AddJsonFile("appsettings.json")
         .AddEnvironmentVariables()
@@ -75,6 +77,9 @@ try
 
     // CQRS
     builder.Services.AddCQRS(typeof(Program).Assembly);
+    // Per-command timing: this is what puts the LLM annotation duration on the dashboard. Optional —
+    // an absent OpenSearch URL leaves the annotator running exactly as it did before.
+    builder.Services.AddTelemetry(builder.Configuration.GetConnectionString("OpenSearch"));
 
     builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<CustomExeptionHandler>();

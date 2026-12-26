@@ -64,7 +64,12 @@ public sealed class ConditionalFetcher(
     // The SHARED usage counter. Present only when the source has a provider with a daily allowance;
     // null means no gate, which is every unscheduled RSS feed. It is the same counter Market
     // increments, so a key both services spend is spent from one allowance.
-    IMarketProviderUsageRepository? usage = null)
+    IMarketProviderUsageRepository? usage = null,
+    // A provider that takes its credential in a HEADER rather than the query string: currentsapi
+    // answers 401 Invalid token to ?apiKey= and only accepts "Authorization: Bearer <key>". Set by
+    // the builder from the provider's auth strategy. Null = no header, which is every other
+    // provider's behavior. Like requestUrl, it never touches config.Url (the cache key).
+    string? authHeaderValue = null)
 {
     // Shared by the 3 readers: a single oversize body used to guard only the RSS reader; now
     // every reader's body flows through this one guard. Exceeding it is a non-retryable
@@ -160,6 +165,10 @@ public sealed class ConditionalFetcher(
             if (entry?.LastModified is { } lm)
                 request.Headers.IfModifiedSince =
                     DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(lm).ToUnixTimeSeconds());
+            // Set on the request only — it is a credential, so it is deliberately NOT logged and
+            // NOT part of config.Url, which is the source_cache key persisted to Postgres.
+            if (authHeaderValue is not null)
+                request.Headers.TryAddWithoutValidation("Authorization", authHeaderValue);
 
             var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, t);
             switch (response.StatusCode)

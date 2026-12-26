@@ -83,6 +83,30 @@ services:
       retries: 20
     networks:
       - netjournal
+  # One-shot: installs the retention index templates + ISM policies before anything writes a
+  # telemetry or log document. It MUST run first: a policy can only be attached at index-creation
+  # time, so an index auto-created by the first write is created WITHOUT the policy if this has not
+  # run — and that index then never expires. Verified against the live cluster on 2026-12-26.
+  #
+  # Runs on the opensearch image rather than a curl-only one because the script is bash and this
+  # image is the one already proven to carry both bash and curl (its own healthcheck uses curl).
+  opensearch-retain:
+    image: opensearchproject/opensearch:2.17.0
+    environment:
+      - OPENSEARCH_URL=http://opensearch:9200
+    volumes:
+      - ./docker/opensearch-retain.sh:/opensearch-retain.sh:ro
+    entrypoint: ["/bin/bash", "/opensearch-retain.sh"]
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    networks:
+      - netjournal
+    # Deliberately NOT behind a compose profile. Gating it would mean a plain `up` on a fresh
+    # cluster installs no retention, and the failure is invisible until the disk fills — so it runs
+    # on every up. The script is idempotent and takes about two seconds; its attach step also
+    # converges indices that were created before it ever ran, so service start-up order does not
+    # matter and no other service needs a depends_on on it.
   opensearch-dashboards:
     image: opensearchproject/opensearch-dashboards:2.17.0
     environment:
@@ -93,6 +117,25 @@ services:
     depends_on:
       opensearch:
         condition: service_healthy
+    networks:
+      - netjournal
+
+  # Installs the pipeline-health dashboard into the Dashboards above. Same reasoning as
+  # opensearch-retain for running on every up rather than behind a profile: gating it would mean a
+  # plain `up` on a fresh volume leaves you with no way to see what the pipeline is doing.
+  #
+  # NOTE the depends_on is service_started, not service_healthy — this image ships no healthcheck, so
+  # the script polls /api/status itself instead of trusting start-up order.
+  opensearch-dashboards-setup:
+    image: opensearchproject/opensearch:2.17.0
+    environment:
+      - OPENSEARCH_DASHBOARDS_URL=http://opensearch-dashboards:5601
+    volumes:
+      - ./docker/opensearch-dashboards-setup.sh:/opensearch-dashboards-setup.sh:ro
+    entrypoint: ["/bin/bash", "/opensearch-dashboards-setup.sh"]
+    depends_on:
+      opensearch-dashboards:
+        condition: service_started
     networks:
       - netjournal
 
@@ -118,6 +161,7 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       # Per-source cap on articles taken from ONE feed per cycle. Not a quota: the quota gates
       # (rate_per_day + cadence) live in ConditionalFetcher and are per-provider. This only bounds
       # how many items a single reader keeps, so a huge feed can't flood the annotation queue.
@@ -157,6 +201,7 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
@@ -189,6 +234,7 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       - Llm__Endpoint=${LLM_B_ENDPOINT:-http://192.168.1.43:11434/v1}
       # The tag actually pulled on that PC (verified 2026-12-24 via /api/tags: gpt-oss:latest,
       # 20.9B MXFP4). Ollama spells the same logical model differently from LM Studio.
@@ -216,6 +262,7 @@ services:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       # 10 min here. 0 = one pass then exit, the K8s CronJob contract.
       - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
       - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
@@ -323,14 +370,15 @@ services:
     volumes:
       # src/frontend/..., not frontend/... — the latter path does not exist.
       - ./src/frontend/netjournal-app:/app
-    command: npx ng serve --host 0.0.0.0 --port 4200
+      - frontend-node-modules:/app/node_modules
+    command: sh -c "npm ci --no-audit --no-fund && npx ng serve --host 0.0.0.0 --port 4200"
     depends_on:
       search:
         condition: service_healthy
     networks:
       - netjournal
 
-  # ── Market: three runmodes of one image, on this Postgres and this broker ──
+  # ── Market: the API image and the worker image, on this Postgres and this broker ──
   # Provider keys are passed through by env var NAME — the same names market_provider.auth_header
   # stores. Nothing secret lives in this file or in the database; an empty value simply means that
   # provider cannot fetch, and the run row says so.
@@ -348,9 +396,9 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       - ASPNETCORE_ENVIRONMENT=Development # API key guard is off in Development
-      - MARKET__RUNMODE=api
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       - Market__MaxParallelFetches=1
       # Both must hold or the origin list is silently empty and the browser blocks every call:
       # no Market: prefix, and one key per origin (asserted by CorsConfigurationTests).
@@ -369,13 +417,19 @@ services:
       - netjournal
 
   market-collect:
-    image: ghcr.io/bbedis/netjournal-market:latest
+    image: ghcr.io/bbedis/netjournal-market-worker:latest
+    build:
+      context: .
+      dockerfile: docker/MarketWorker.Dockerfile
     pull_policy: if_not_present
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
+      # DOTNET_ENVIRONMENT, not ASPNETCORE_: the worker is a generic host, so that is the key
+      # IHostEnvironment reads. It drives the connection-string fallbacks only.
+      - DOTNET_ENVIRONMENT=Development
       - MARKET__RUNMODE=collect
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       # 0 = one pass then exit (the k8s CronJob contract). A positive value is the dev schedule.
       - Market__PollingIntervalMinutes=${MARKET_COLLECT_INTERVAL_MINUTES:-20}
       - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
@@ -386,6 +440,10 @@ services:
       - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
       - FMP_API_KEY=${FMP_API_KEY:-}
       - POLYGON_API_KEY=${POLYGON_API_KEY:-}
+      # Alpaca authenticates with a key+secret PAIR, so both are needed. An empty one makes
+      # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
+      - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
+      - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -395,15 +453,16 @@ services:
       - netjournal
 
   market-articles:
-    image: ghcr.io/bbedis/netjournal-market:latest
+    image: ghcr.io/bbedis/netjournal-market-worker:latest
     pull_policy: if_not_present
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
+      - DOTNET_ENVIRONMENT=Development
       - MARKET__RUNMODE=articles
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
       - Market__Articles__Languages=${MARKET_ARTICLES_LANGUAGES:-fr,en}
       # Backfill/spike hook: pin the pass to a quote date (empty = latest in history).
@@ -427,14 +486,15 @@ services:
   # the worker defaults to five years back, the deepest window any free tier serves in one call.
   #   docker compose -f docker-compose.dev.yml --profile backfill run --rm market-backfill
   market-backfill:
-    image: ghcr.io/bbedis/netjournal-market:latest
+    image: ghcr.io/bbedis/netjournal-market-worker:latest
     pull_policy: if_not_present
     profiles: ["backfill"]
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
+      - DOTNET_ENVIRONMENT=Development
       - MARKET__RUNMODE=backfill
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
       - Market__MaxParallelFetches=${MARKET_MAX_PARALLEL_FETCHES:-1}
       - EODHD_API_KEY=${EODHD_API_KEY:-}
       - TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}
@@ -443,6 +503,10 @@ services:
       - MARKETSTACK_API_KEY=${MARKETSTACK_API_KEY:-}
       - FMP_API_KEY=${FMP_API_KEY:-}
       - POLYGON_API_KEY=${POLYGON_API_KEY:-}
+      # Alpaca authenticates with a key+secret PAIR, so both are needed. An empty one makes
+      # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
+      - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
+      - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -454,6 +518,8 @@ services:
   # ── Market admin console: ng serve against the working tree, same runmode as frontend ──
   # node_modules is its own volume: the tree's copy is installed for macOS, and the Alpine
   # container needs the linux build of every native dep (rollup, esbuild) or vite dies at boot.
+  # npm ci runs on every start (~15s) rather than behind a marker file — a marker went stale
+  # across the Angular 21→22 bump and served a year-old install with no way to notice.
   market-admin:
     image: node:22-alpine
     working_dir: /app
@@ -462,10 +528,7 @@ services:
     volumes:
       - ./src/frontend/netjournal-market-admin:/app
       - market-admin-node-modules:/app/node_modules
-    command: >-
-      sh -c "[ -f /app/node_modules/.installed-linux ]
-      || { npm ci --no-audit --no-fund && touch /app/node_modules/.installed-linux; };
-      npx ng serve --host 0.0.0.0 --port 4201"
+    command: sh -c "npm ci --no-audit --no-fund && npx ng serve --host 0.0.0.0 --port 4201"
     depends_on:
       market-api:
         condition: service_started
@@ -479,3 +542,4 @@ volumes:
   pgdata:
   opensearch-data:
   market-admin-node-modules:
+  frontend-node-modules:

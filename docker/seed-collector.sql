@@ -29,11 +29,34 @@
 --   bnp-rss    No key, no quota. Groups the 32 BNP Paribas feeds the way market_provider
 --              already groups frankfurter and yahoo. These feeds are EMPTY because BNP moved
 --              their RSS links — a known upstream transient, not a defect in this config.
+--   newsapi / mediastack / thenewsapi  Added 2026-12-26 for FINANCE coverage. Shapes were
+--              verified against each LIVE API the same day (see NewsReaderBuilder). Their
+--              free-tier quotas are NOT verified against their own documentation, so
+--              rate_per_day stays NULL exactly as newsdata's does — the cadence is the
+--              throttle until the allowance is measured. currentsapi is deliberately absent:
+--              its key answers 401 Invalid token, so nothing could be observed.
 INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per_day, rate_per_month, enabled, cadence_minutes) VALUES
   ('marketaux', 'https://api.marketaux.com', 'MARKETAUX_API_KEY', NULL, 25, NULL, TRUE, 480),
   ('guardian', 'https://content.guardianapis.com', 'GUARDIAN_API_KEY', 60, 500, NULL, TRUE, 30),
   ('newsdata', 'https://newsdata.io', 'NEWDATA_API_KEY', NULL, NULL, NULL, TRUE, 60),
-  ('bnp-rss', 'https://economic-research.bnpparibas.com', NULL, NULL, NULL, NULL, TRUE, NULL)
+  ('bnp-rss', 'https://economic-research.bnpparibas.com', NULL, NULL, NULL, NULL, TRUE, NULL),
+  --   newsapi      100 requests/DAY (newsapi.org/pricing, read 2026-12-26). Caveat worth keeping:
+  --                that figure is the "Developer plan", whose own terms limit it to development
+  --                and testing — not a production allowance. Cadence 120 = 12 polls/day = 12%.
+  --   mediastack   100 requests per MONTH (mediastack.com, "100 Free Requests per month"). This is
+  --                why rate_per_day is NULL here: the allowance is monthly, and a DAILY figure of
+  --                100 would let the collector spend the month in ~3 days. rate_per_month is the
+  --                honest column. Cadence 480 = ~2 polls/day = ~60/month, inside the cap.
+  --   thenewsapi   25 requests/DAY and 3 articles/request (thenewsapi.com/pricing, read
+  --                2026-12-26). Cadence 240 = 6 polls/day = 24%, leaving headroom for retries.
+  ('newsapi', 'https://newsapi.org', 'NEWSAPI_API_KEY', NULL, 100, NULL, TRUE, 120),
+  ('mediastack', 'http://api.mediastack.com', 'MEDIASTACK_API_KEY', NULL, NULL, 100, TRUE, 480),
+  ('thenewsapi', 'https://api.thenewsapi.com', 'THENEWSAPI_API_KEY', NULL, 25, NULL, TRUE, 240),
+  -- currentsapi 250 requests/day, read off the USER'S OWN profile page (currentsapi.services/en/
+  -- profile) on 2026-12-26, not off a docs page. The one quota here that is not a docs figure.
+  -- Its credential is a Bearer HEADER, so auth_header names the env var like the others but the
+  -- builder sends it differently — see NewsAuth.Bearer.
+  ('currentsapi', 'https://api.currentsapi.services', 'CURRENTSAPI_API_KEY', NULL, 250, NULL, TRUE, 120)
 ON CONFLICT (name) DO NOTHING;
 
 -- finnhub starts life as a DISABLED placeholder with NULL limits in seed-market.sql. Its
@@ -116,5 +139,17 @@ INSERT INTO collector_source (type, url, name, rate_limit, provider_id) VALUES
   ('news', 'https://content.guardianapis.com/search?section=business&show-fields=body,trailText&page-size=20', 'The Guardian — Business', 2, (SELECT id FROM market_provider WHERE name = 'guardian')),
   ('news', 'https://content.guardianapis.com/search?section=technology&show-fields=body,trailText&page-size=20', 'The Guardian — Technology', 2, (SELECT id FROM market_provider WHERE name = 'guardian')),
   ('news', 'https://newsdata.io/api/1/latest?category=business&language=en', 'NewsData — Business (en)', 2, (SELECT id FROM market_provider WHERE name = 'newsdata')),
-  ('news', 'https://newsdata.io/api/1/latest?q=technology', 'NewsData — Technology', 2, (SELECT id FROM market_provider WHERE name = 'newsdata'))
+  ('news', 'https://newsdata.io/api/1/latest?q=technology', 'NewsData — Technology', 2, (SELECT id FROM market_provider WHERE name = 'newsdata')),
+  -- Finance/business coverage added 2026-12-26. Each URL is the one probed live that day; the
+  -- key is appended at request time and NEVER stored here (source_url is the source_cache key).
+  ('news', 'https://newsapi.org/v2/top-headlines?category=business&pageSize=20', 'NewsApi — Business', 2, (SELECT id FROM market_provider WHERE name = 'newsapi')),
+  ('news', 'http://api.mediastack.com/v1/news?categories=business&limit=20', 'Mediastack — Business', 2, (SELECT id FROM market_provider WHERE name = 'mediastack')),
+  ('news', 'https://api.thenewsapi.com/v1/news/all?categories=business&limit=20', 'TheNewsAPI — Business', 2, (SELECT id FROM market_provider WHERE name = 'thenewsapi')),
+  -- category=finance VERIFIED live 2026-12-26: /v1/latest-news?category=finance answered 200 with
+  -- 20 articles tagged ['business','finance'] (stock-downgrade coverage). currentsapi is the only
+  -- provider here with a dedicated "finance" category — the others top out at "business". Caveat:
+  -- the tagging is noisy (one article about a Yemen strike came back tagged 'finance'), so treat
+  -- the category as a strong prior, not a guarantee. "keywords"/"query" are search-only and 400 on
+  -- this endpoint, so the category is the only filter available here.
+  ('news', 'https://api.currentsapi.services/v1/latest-news?category=finance', 'CurrentsAPI — Finance', 2, (SELECT id FROM market_provider WHERE name = 'currentsapi'))
 ON CONFLICT (url) DO NOTHING;

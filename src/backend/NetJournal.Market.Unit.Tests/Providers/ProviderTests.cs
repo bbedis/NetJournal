@@ -627,6 +627,98 @@ public class ProviderTests
         await act.Should().ThrowAsync<NotSupportedException>();
     }
 
+    // ---------- Alpaca ----------
+
+    private const string AlpacaBars = """
+        {"bars":[
+          {"o":100.5,"h":104.0,"l":99.1,"c":103.25,"v":1250000,"n":8421,"t":"2026-12-23T05:00:00Z","vw":101.9},
+          {"o":103.3,"h":106.8,"l":102.0,"c":105.75,"v":980000,"n":6110,"t":"2026-12-24T05:00:00Z","vw":104.4}
+        ]}
+        """;
+
+    [Fact]
+    public async Task Alpaca_DailyQuote_TakesTheNewestBar_AndMapsShortKeys()
+    {
+        var handler = new FakeHttpHandler(Ok(AlpacaBars));
+        var provider = new AlpacaDataProvider(NewClient(handler), "https://example.test", "id", "secret");
+        var instrumentId = Guid.NewGuid();
+
+        var quote = await provider.GetDailyQuoteAsync(instrumentId, "AAPL");
+
+        quote.InstrumentId.Should().Be(instrumentId);
+        quote.Provider.Should().Be("alpaca");
+        // The bars arrive ascending, so the newest — the one a "daily quote" means — is the last.
+        quote.QuoteDate.Should().Be(new DateOnly(2026, 12, 24));
+        quote.Open.Should().Be(103.3m);
+        quote.High.Should().Be(106.8m);
+        quote.Low.Should().Be(102.0m);
+        quote.Close.Should().Be(105.75m);
+        quote.Volume.Should().Be(980000L);
+        // Alpaca bars carry no currency field; assuming USD would be an invention.
+        quote.Currency.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Alpaca_CredentialsGoOnHeaders_AndTheWindowGoesInTheUrl()
+    {
+        var handler = new FakeHttpHandler(Ok(AlpacaBars));
+        var provider = new AlpacaDataProvider(NewClient(handler), "https://example.test", "id", "secret");
+
+        await provider.GetDailyQuoteAsync(Guid.NewGuid(), "AAPL");
+
+        var request = handler.Requests.Single();
+        request.Headers.GetValues("APCA-API-KEY-ID").Single().Should().Be("id");
+        request.Headers.GetValues("APCA-API-SECRET-KEY").Single().Should().Be("secret");
+        // A secret in the query string would reach market_provider and every log line.
+        request.RequestUri!.Query.Should().NotContain("secret");
+        // Without start/end Alpaca answers {"bars":null}, so the window is load-bearing.
+        request.RequestUri.Query.Should().Contain("start=2026-").And.Contain("end=2026-");
+        // The free plan is IEX-only; the default SIP feed 403s on a recent window.
+        request.RequestUri.Query.Should().Contain("feed=iex");
+        request.RequestUri.AbsolutePath.Should().Be("/v2/stocks/AAPL/bars");
+    }
+
+    [Fact]
+    public async Task Alpaca_MissingSecret_ThrowsAtCallTime_NamingBoth()
+    {
+        // A mis-seeded row must fail loudly at the call, not silently as a 401 from Alpaca.
+        var provider = new AlpacaDataProvider(NewClient(new FakeHttpHandler()), "https://example.test", "id", "  ");
+
+        var ex = ActThrows(() => provider.GetDailyQuoteAsync(Guid.NewGuid(), "AAPL"));
+
+        ex.Message.Should().Contain("ALPACA_API_KEY_ID").And.Contain("ALPACA_API_SECRET");
+    }
+
+    [Fact]
+    public async Task Alpaca_NullBars_IsAnEmptyHistoryButAFailedDailyQuote()
+    {
+        // Observed live: the same symbol answers {"bars":null} for a window with no coverage.
+        // History treats that as "nothing to store"; a daily quote has nowhere to hide it.
+        var historyProvider = new AlpacaDataProvider(
+            NewClient(new FakeHttpHandler(Ok("""{"bars":null}"""))), "https://example.test", "id", "secret");
+        var dailyProvider = new AlpacaDataProvider(
+            NewClient(new FakeHttpHandler(Ok("""{"bars":null}"""))), "https://example.test", "id", "secret");
+
+        (await historyProvider.GetHistoryAsync(
+            Guid.NewGuid(), "ZZZ", new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 26)))
+            .Should().BeEmpty();
+
+        ActThrows(() => dailyProvider.GetDailyQuoteAsync(Guid.NewGuid(), "ZZZ"))
+            .Message.Should().Contain("no bars");
+    }
+
+    [Fact]
+    public async Task Alpaca_RateLimited_CarriesTheServerDelay()
+    {
+        var provider = new AlpacaDataProvider(
+            NewClient(new FakeHttpHandler(RateLimited("12"))), "https://example.test", "id", "secret");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "AAPL"));
+
+        ex.Message.Should().Contain("rate limited");
+        ex.RetryAfter.Should().Be(TimeSpan.FromSeconds(12));
+    }
+
     // ---------- MarketHttp ----------
 
     [Fact]

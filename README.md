@@ -91,14 +91,16 @@ graph TD
 
 ## 📈 Market Intelligence
 
-`NetJournal.Market` is a second pipeline that reuses the collected news corpus. One image,
-three runmodes selected by `MARKET__RUNMODE`:
+`NetJournal.Market` is a second pipeline that reuses the collected news corpus. It ships as two
+images: `NetJournal.Market` (the API) and `NetJournal.Market.Worker` (the pipelines, sharing
+`NetJournal.Market.Core`). The worker picks its pipeline with `MARKET__RUNMODE`:
 
-| Runmode | What it does | Schedule |
-|---|---|---|
-| `collect` | Pulls quotes for stocks, world indices and commodities from free providers | CronJob |
-| `articles` | Writes the daily FR/EN notes for instruments that moved | CronJob |
-| `api` | Serves the management API the admin console talks to | Deployment |
+| Runmode | Image | What it does | Schedule |
+|---|---|---|---|
+| `collect` | worker | Pulls quotes for stocks, world indices and commodities from free providers | CronJob |
+| `articles` | worker | Writes the daily FR/EN notes for instruments that moved | CronJob |
+| `backfill` | worker | Loads five years of history once, then stops | CronJob |
+| *(none)* | api | Serves the management API the admin console talks to | Deployment |
 
 **How an article is written.** A candidate is only considered when its quote moved at least
 `Market:Articles:MinChangePct`. Before anything is written, the handler looks for collected

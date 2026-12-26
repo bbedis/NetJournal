@@ -13,12 +13,36 @@ import { BaseChartDirective } from 'ng2-charts';
 import { MarketService } from '@core/market.service';
 import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
 import { HeaderComponent } from '@shared/components/header/header.component';
-import { groupByContinent, rebasePct, sparklinePoints, toRows } from './market-metrics';
-
-export type MarketRange = 'YTD' | '1Y' | '5Y';
+import {
+  fetchWindow,
+  groupByContinent,
+  performers,
+  rebasePct,
+  RANGES,
+  rangeWindow,
+  sortRows,
+  sparkAreaPoints,
+  sparklinePoints,
+  toRows,
+  withinRange,
+  MarketRange,
+  SortColumn,
+} from './market-metrics';
 
 const SPARK_WIDTH = 120;
 const SPARK_HEIGHT = 28;
+
+/** One colour per comparison, assigned in the order they were picked — as Bloomberg's chips are. */
+const SERIES_COLORS = [
+  '#2563eb',
+  '#f97316',
+  '#16a34a',
+  '#dc2626',
+  '#7c3aed',
+  '#0891b2',
+  '#ca8a04',
+  '#be185d',
+];
 
 @Component({
   selector: 'app-markets',
@@ -65,6 +89,100 @@ const SPARK_HEIGHT = 28;
       color: var(--color-accent);
     }
 
+    .performers {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--space-lg);
+    }
+
+    .performer-col h3 {
+      margin: 0 0 var(--space-sm);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--color-muted);
+    }
+
+    .performer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-md);
+      width: 100%;
+      padding: var(--space-sm) var(--space-md);
+      margin-bottom: var(--space-xs);
+      background: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-medium);
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .compare-search {
+      width: 100%;
+      padding: var(--space-sm) var(--space-md);
+      margin-bottom: var(--space-md);
+      background: var(--color-background);
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-medium);
+      color: inherit;
+      font: inherit;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-xs);
+      margin: 0 0 var(--space-md);
+      padding: 0;
+      list-style: none;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-xs);
+      padding: 2px 6px 2px 8px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-full);
+      font-size: 0.8125rem;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+    }
+
+    .chip-x {
+      background: none;
+      border: none;
+      color: var(--color-muted);
+      cursor: pointer;
+      font: inherit;
+      line-height: 1;
+      padding: 0 2px;
+    }
+
+    .sort-btn {
+      background: none;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+      font: inherit;
+      letter-spacing: inherit;
+      padding: 0;
+      text-transform: inherit;
+    }
+
+    .caret {
+      font-size: 0.625rem;
+      margin-left: 4px;
+    }
+
     .state {
       display: flex;
       align-items: center;
@@ -84,8 +202,16 @@ const SPARK_HEIGHT = 28;
       padding: var(--space-lg);
     }
 
-    .chart-panel h2 {
-      margin: 0 0 var(--space-md);
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-md);
+      margin-bottom: var(--space-md);
+    }
+
+    .panel-head h2 {
+      margin: 0;
       font-size: 1rem;
       font-weight: 600;
     }
@@ -171,10 +297,33 @@ const SPARK_HEIGHT = 28;
       display: block;
     }
 
+    .spark polygon {
+      stroke: none;
+      fill: var(--color-accent);
+      fill-opacity: 0.16;
+    }
+
     .spark polyline {
       fill: none;
       stroke: var(--color-accent);
       stroke-width: 1.5;
+    }
+
+    /* Bloomberg tints the trend by the session's direction, not by the series colour. */
+    .spark.up polygon {
+      fill: var(--color-success, #22c55e);
+    }
+
+    .spark.up polyline {
+      stroke: var(--color-success, #22c55e);
+    }
+
+    .spark.down polygon {
+      fill: var(--color-destructive);
+    }
+
+    .spark.down polyline {
+      stroke: var(--color-destructive);
     }
 
     @media (max-width: 768px) {
@@ -188,16 +337,50 @@ export class MarketsComponent implements OnInit, OnDestroy {
   private readonly market = inject(MarketService);
   private subscription: Subscription | null = null;
 
-  readonly ranges: readonly MarketRange[] = ['YTD', '1Y', '5Y'];
+  readonly ranges = RANGES;
+  /** Table headers in display order; the trend column is not sortable. */
+  readonly columns: readonly { key: SortColumn; label: string; numeric: boolean }[] = [
+    { key: 'symbol', label: 'Symbol', numeric: false },
+    { key: 'name', label: 'Name', numeric: false },
+    { key: 'last', label: 'Last', numeric: true },
+    { key: 'change', label: 'Change', numeric: true },
+    { key: 'changePct', label: '%', numeric: true },
+    { key: 'monthPct', label: '1 Month', numeric: true },
+    { key: 'yearPct', label: '1 Year', numeric: true },
+  ];
   readonly range = signal<MarketRange>('1Y');
   readonly instruments = signal<MarketInstrument[]>([]);
   readonly quotesByInstrument = signal<Record<string, MarketQuote[]>>({});
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   readonly selected = signal<ReadonlySet<string>>(new Set());
+  readonly search = signal('');
+  readonly sortColumn = signal<SortColumn>('symbol');
+  readonly sortDescending = signal(false);
 
   readonly rows = computed(() => toRows(this.instruments(), this.quotesByInstrument()));
-  readonly groups = computed(() => groupByContinent(this.rows()));
+  /** Sorted, then searched — the search box filters by symbol or name, as Bloomberg's does. */
+  readonly visibleRows = computed(() => {
+    const sorted = sortRows(this.rows(), this.sortColumn(), this.sortDescending());
+    const term = this.search().trim().toLowerCase();
+    if (!term) return sorted;
+    return sorted.filter(
+      row =>
+        row.instrument.symbol.toLowerCase().includes(term) ||
+        row.instrument.name.toLowerCase().includes(term),
+    );
+  });
+  readonly groups = computed(() => groupByContinent(this.visibleRows()));
+  readonly movers = computed(() => performers(this.rows(), 5));
+  /** Selected instruments as removable chips, in pick order, each with its series colour. */
+  readonly chips = computed(() => {
+    const symbols = new Map(this.instruments().map((i) => [i.id, i.symbol]));
+    return [...this.selected()].map((id, index) => ({
+      id,
+      symbol: symbols.get(id) ?? id,
+      color: SERIES_COLORS[index % SERIES_COLORS.length],
+    }));
+  });
   readonly chartData = computed<ChartData<'line'>>(() => this.buildChartData());
 
   readonly chartOptions: ChartOptions<'line'> = {
@@ -234,8 +417,23 @@ export class MarketsComponent implements OnInit, OnDestroy {
     this.selected.set(next);
   }
 
+  clearSelection(): void {
+    this.selected.set(new Set());
+  }
+
   sparkline(values: number[]): string {
     return sparklinePoints(values, SPARK_WIDTH, SPARK_HEIGHT);
+  }
+
+  sparkArea(values: number[]): string {
+    return sparkAreaPoints(values, SPARK_WIDTH, SPARK_HEIGHT);
+  }
+
+  // Yahoo's feed carries float32-quantised prices (78.88999938964844 for 78.89); Tiingo and
+  // EODHD do not. Round for display only — the stored value stays untouched.
+  formatPrice(value: number | null): string {
+    if (value === null) return '—';
+    return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   formatChange(change: number | null): string {
@@ -252,7 +450,7 @@ export class MarketsComponent implements OnInit, OnDestroy {
     this.subscription?.unsubscribe();
     this.loading.set(true);
     this.error.set(null);
-    const { from, to } = this.windowFor(this.range());
+    const { from, to } = fetchWindow(this.range(), new Date());
 
     this.subscription = this.market.getInstruments().pipe(
       switchMap((instruments) => {
@@ -284,13 +482,15 @@ export class MarketsComponent implements OnInit, OnDestroy {
     if (selected.size === 0) return { labels: [], datasets: [] };
 
     const quotes = this.quotesByInstrument();
+    const from = rangeWindow(this.range(), new Date()).from;
     const symbols = new Map(this.instruments().map((i) => [i.id, i.symbol]));
     const dates = new Set<string>();
     const pctById = new Map<string, Map<string, number>>();
 
     for (const id of selected) {
       const byDate = new Map<string, number>();
-      for (const point of rebasePct(quotes[id] ?? [])) {
+      // The fetch is a year or more wide; the chart only draws the selected range.
+      for (const point of rebasePct(withinRange(quotes[id] ?? [], from))) {
         dates.add(point.date);
         byDate.set(point.date, point.pct);
       }
@@ -298,31 +498,46 @@ export class MarketsComponent implements OnInit, OnDestroy {
     }
 
     const labels = [...dates].sort();
-    const datasets = [...selected].map((id) => {
+    const datasets = [...selected].map((id, index) => {
       const byDate = pctById.get(id)!;
+      const color = SERIES_COLORS[index % SERIES_COLORS.length];
       return {
         label: symbols.get(id) ?? id,
         data: labels.map((date) => (byDate.has(date) ? byDate.get(date)! : null)),
+        borderColor: color,
+        backgroundColor: color,
         spanGaps: true,
       };
     });
     return { labels, datasets };
   }
 
-  private windowFor(range: MarketRange): { from: string; to: string } {
-    const to = new Date();
-    const from = new Date();
-    if (range === 'YTD') {
-      from.setMonth(0, 1);
-    } else if (range === '1Y') {
-      from.setFullYear(from.getFullYear() - 1);
-    } else {
-      from.setFullYear(from.getFullYear() - 5);
-    }
-    return { from: toIsoDate(from), to: toIsoDate(to) };
+  onSearch(event: Event): void {
+    this.search.set((event.target as HTMLInputElement).value);
   }
-}
 
-function toIsoDate(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  ariaSort(column: SortColumn): string | null {
+    if (this.sortColumn() !== column) return null;
+    return this.sortDescending() ? 'descending' : 'ascending';
+  }
+
+  /** Caret for the sorted column; empty on every other column. */
+  caret(column: SortColumn): string {
+    return this.sortColumn() === column ? (this.sortDescending() ? '▼' : '▲') : '';
+  }
+
+  toggleSort(column: SortColumn): void {
+    if (this.sortColumn() === column) {
+      this.sortDescending.update((desc) => !desc);
+    } else {
+      this.sortColumn.set(column);
+      this.sortDescending.set(column === 'symbol' || column === 'name' ? false : true);
+    }
+  }
+
+  removeSelection(id: string): void {
+    const next = new Set(this.selected());
+    next.delete(id);
+    this.selected.set(next);
+  }
 }

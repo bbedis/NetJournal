@@ -69,6 +69,16 @@ public class MarketDataProviderFactory(IConfiguration config) : IMarketDataProvi
                     "https://api.polygon.io",
                     ResolveKey("POLYGON_API_KEY"));
 
+            // Alpaca Markets (Market Data API). Auth is a key+secret PAIR carried as HEADERS, not a
+            // query param — see AlpacaDataProvider. Both env vars must be present or the provider
+            // throws at call time naming them.
+            case "alpaca":
+                return new AlpacaDataProvider(
+                    MarketHttp.Create("https://data.alpaca.markets"),
+                    "https://data.alpaca.markets",
+                    ResolveKey("ALPACA_API_KEY_ID"),
+                    ResolveKey("ALPACA_API_SECRET"));
+
             default:
                 throw new ArgumentException($"Unknown market provider: {providerName}", nameof(providerName));
         }

@@ -18,8 +18,85 @@
   } @else if (error()) {
     <div class="state error">{{ error() }}</div>
   } @else {
+    <section class="performers">
+      <div class="performer-col">
+        <h3>Top performers</h3>
+        @for (row of movers().top; track row.instrument.id) {
+          <button
+            type="button"
+            class="performer"
+            (click)="toggleSelect(row.instrument.id)"
+            [attr.aria-label]="'Add ' + row.instrument.symbol + ' to the comparison'"
+          >
+            <span class="symbol">{{ row.instrument.symbol }}</span>
+            <span
+              class="num"
+              [class.up]="(row.changePct ?? 0) > 0"
+              [class.down]="(row.changePct ?? 0) < 0"
+            >{{ formatPct(row.changePct) }}</span>
+          </button>
+        } @empty {
+          <p class="hint">No session moves recorded yet.</p>
+        }
+      </div>
+      <div class="performer-col">
+        <h3>Under performers</h3>
+        @for (row of movers().bottom; track row.instrument.id) {
+          <button
+            type="button"
+            class="performer"
+            (click)="toggleSelect(row.instrument.id)"
+            [attr.aria-label]="'Add ' + row.instrument.symbol + ' to the comparison'"
+          >
+            <span class="symbol">{{ row.instrument.symbol }}</span>
+            <span
+              class="num"
+              [class.up]="(row.changePct ?? 0) > 0"
+              [class.down]="(row.changePct ?? 0) < 0"
+            >{{ formatPct(row.changePct) }}</span>
+          </button>
+        } @empty {
+          <p class="hint">No session moves recorded yet.</p>
+        }
+      </div>
+    </section>
+
     <section class="chart-panel">
-      <h2>Comparison · % change over {{ range() }}</h2>
+      <div class="panel-head">
+        <h2>Comparison · % change over {{ range() }}</h2>
+        @if (chips().length > 0) {
+          <button type="button" class="range-btn" (click)="clearSelection()">
+            Clear ({{ chips().length }})
+          </button>
+        }
+      </div>
+
+      <input
+        type="search"
+        class="compare-search"
+        placeholder="Add a comparison"
+        aria-label="Filter instruments"
+        [value]="search()"
+        (input)="onSearch($event)"
+      />
+
+      @if (chips().length > 0) {
+        <ul class="chips">
+          @for (chip of chips(); track chip.id) {
+            <li class="chip">
+              <span class="swatch" [style.background]="chip.color"></span>
+              <span class="symbol">{{ chip.symbol }}</span>
+              <button
+                type="button"
+                class="chip-x"
+                (click)="removeSelection(chip.id)"
+                [attr.aria-label]="'Remove ' + chip.symbol + ' from the comparison'"
+              >×</button>
+            </li>
+          }
+        </ul>
+      }
+
       @if (chartData().datasets.length > 0) {
         <div class="chart-wrap">
           <canvas
@@ -27,7 +104,7 @@
             [type]="'line'"
             [data]="chartData()"
             [options]="chartOptions"
-            [legend]="true"
+            [legend]="false"
           ></canvas>
         </div>
       } @else {
@@ -41,11 +118,13 @@
         <table class="table">
           <thead>
             <tr>
-              <th>Symbol</th>
-              <th>Name</th>
-              <th class="num">Last</th>
-              <th class="num">Change</th>
-              <th class="num">%</th>
+              @for (column of columns; track column.key) {
+                <th [class.num]="column.numeric" [attr.aria-sort]="ariaSort(column.key)">
+                  <button type="button" class="sort-btn" (click)="toggleSort(column.key)">
+                    {{ column.label }}<span class="caret">{{ caret(column.key) }}</span>
+                  </button>
+                </th>
+              }
               <th>Trend</th>
             </tr>
           </thead>
@@ -57,14 +136,24 @@
               >
                 <td class="symbol">{{ row.instrument.symbol }}</td>
                 <td>{{ row.instrument.name }}</td>
-                <td class="num">{{ row.last ? row.last.close : '—' }}</td>
+                <td class="num">{{ row.last ? formatPrice(row.last.close) : '—' }}</td>
                 <td class="num" [class.up]="(row.change ?? 0) > 0" [class.down]="(row.change ?? 0) < 0">
                   {{ formatChange(row.change) }}
                 </td>
                 <td class="num" [class.up]="(row.changePct ?? 0) > 0" [class.down]="(row.changePct ?? 0) < 0">
                   {{ formatPct(row.changePct) }}
                 </td>
-                <td class="spark">
+                <td class="num" [class.up]="(row.monthPct ?? 0) > 0" [class.down]="(row.monthPct ?? 0) < 0">
+                  {{ formatPct(row.monthPct) }}
+                </td>
+                <td class="num" [class.up]="(row.yearPct ?? 0) > 0" [class.down]="(row.yearPct ?? 0) < 0">
+                  {{ formatPct(row.yearPct) }}
+                </td>
+                <td
+                  class="spark"
+                  [class.up]="(row.changePct ?? 0) > 0"
+                  [class.down]="(row.changePct ?? 0) < 0"
+                >
                   <svg
                     role="img"
                     aria-label="Recent trend"
@@ -72,6 +161,7 @@
                     width="120"
                     height="28"
                   >
+                    <polygon [attr.points]="sparkArea(row.spark)" />
                     <polyline [attr.points]="sparkline(row.spark)" />
                   </svg>
                 </td>
