@@ -53,7 +53,13 @@ INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per
   ('marketstack',  'https://api.marketstack.com',           'MARKETSTACK_API_KEY',   NULL, NULL, 100,  TRUE),
   ('yahoo',        'https://query1.finance.yahoo.com',     NULL,                    NULL, NULL, NULL, TRUE),
   ('fmp',          'https://financialmodelingprep.com',    'FMP_API_KEY',            NULL, 250,  NULL, TRUE),
-  ('polygon',      'https://api.polygon.io',               'POLYGON_API_KEY',        5,    NULL, NULL, TRUE)
+  ('polygon',      'https://api.polygon.io',               'POLYGON_API_KEY',        5,    NULL, NULL, TRUE),
+  -- alpaca's limit was read off the LIVE response headers on 2026-12-26 (X-Ratelimit-Limit: 200),
+  -- so rate_per_min is measured, not guessed. rate_per_day stays NULL on purpose: Alpaca publishes
+  -- no daily cap I could verify, and inventing one would be a made-up quota — the per-minute pacer
+  -- is the only bound. auth_header names the KEY-ID env var; the SECRET rides as a second header
+  -- resolved separately by the factory (ALPACA_API_SECRET), so one name fits this column.
+  ('alpaca',       'https://data.alpaca.markets',          'ALPACA_API_KEY_ID',      200,  NULL, NULL, TRUE)
 ON CONFLICT (name) DO NOTHING;
 
 -- Existing volumes already hold the disabled placeholder row, and ON CONFLICT DO NOTHING
@@ -62,8 +68,13 @@ UPDATE market_provider
    SET enabled = TRUE, rate_per_min = 5, rate_per_day = NULL, rate_per_month = NULL
  WHERE name = 'polygon';
 
+-- Same trap for alpaca, which was seeded disabled on 2026-12-25 before its limit was measured.
+UPDATE market_provider
+   SET enabled = TRUE, rate_per_min = 200, rate_per_day = NULL, rate_per_month = NULL
+ WHERE name = 'alpaca';
+
 -- Placeholders: no wrapper code yet, disabled until their limits are verified (spec §1.2.5).
--- (polygon moved to the verified block above on 2026-12-25.)
+-- (polygon moved to the verified block above on 2026-12-25; alpaca on 2026-12-26.)
 INSERT INTO market_provider (name, base_url, auth_header, rate_per_min, rate_per_day, rate_per_month, enabled) VALUES
   ('finnhub', 'https://finnhub.io',        'FINNHUB_API_KEY',  NULL, NULL, NULL, FALSE),
   ('stooq',   'https://stooq.com',         NULL,               NULL, NULL, NULL, FALSE)

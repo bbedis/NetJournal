@@ -4,10 +4,12 @@ using NetJournal.Indexer.Infrastructure.Messaging;
 using NetJournal.Shared.Application;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
+using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
+    .WriteLogsToOpenSearch(Environment.GetEnvironmentVariable("ConnectionStrings__OpenSearch"))
     .ReadFrom.Configuration(new ConfigurationBuilder()
         .AddJsonFile("appsettings.json")
         .AddEnvironmentVariables()

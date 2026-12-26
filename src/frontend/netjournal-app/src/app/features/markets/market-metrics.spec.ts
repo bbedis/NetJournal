@@ -1,9 +1,16 @@
 import {
   dayChange,
+  fetchWindow,
   groupByContinent,
+  pctSince,
+  performers,
+  rangeWindow,
   rebasePct,
+  sortRows,
+  sparkAreaPoints,
   sparklinePoints,
   toRows,
+  withinRange,
 } from './market-metrics';
 import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
 
@@ -135,6 +142,144 @@ describe('market-metrics', () => {
     });
   });
 
+  describe('rangeWindow', () => {
+    const today = new Date('2026-12-25T00:00:00Z');
+
+    it('anchors every range on today, newest day included', () => {
+      expect(rangeWindow('1M', today)).toEqual({ from: '2026-11-25', to: '2026-12-25' });
+      expect(rangeWindow('6M', today)).toEqual({ from: '2026-06-25', to: '2026-12-25' });
+      expect(rangeWindow('YTD', today)).toEqual({ from: '2026-01-01', to: '2026-12-25' });
+      expect(rangeWindow('1Y', today)).toEqual({ from: '2025-12-25', to: '2026-12-25' });
+      expect(rangeWindow('5Y', today)).toEqual({ from: '2021-12-25', to: '2026-12-25' });
+    });
+  });
+
+  describe('fetchWindow', () => {
+    const today = new Date('2026-12-25T00:00:00Z');
+
+    it('widens a short range to a year so the 1 Month and 1 Year columns keep a base', () => {
+      expect(fetchWindow('1M', today)).toEqual({ from: '2025-12-25', to: '2026-12-25' });
+      expect(fetchWindow('6M', today)).toEqual({ from: '2025-12-25', to: '2026-12-25' });
+      expect(fetchWindow('YTD', today)).toEqual({ from: '2025-12-25', to: '2026-12-25' });
+    });
+
+    it('leaves a range wider than a year alone', () => {
+      expect(fetchWindow('5Y', today)).toEqual({ from: '2021-12-25', to: '2026-12-25' });
+    });
+  });
+
+  describe('withinRange', () => {
+    it('drops quotes older than the chart range start', () => {
+      const quotes = [
+        quote('i', '2025-01-01', 10),
+        quote('i', '2026-12-01', 20),
+        quote('i', '2026-12-20', 30),
+      ];
+      expect(withinRange(quotes, '2026-11-25').map((q) => q.quoteDate)).toEqual([
+        '2026-12-01',
+        '2026-12-20',
+      ]);
+    });
+  });
+
+  describe('pctSince', () => {
+    const quotes = [
+      quote('i', '2026-06-01', 100),
+      quote('i', '2026-06-02', 110),
+    ];
+
+    it('measures from the first close on or after the cutoff to the newest close', () => {
+      expect(pctSince(quotes, '2026-06-01')).toBeCloseTo(10, 6);
+    });
+
+    it('is null when the stored history does not reach the cutoff', () => {
+      // Only ten days of quotes are stored today, so a year-back cutoff finds no base.
+      expect(pctSince(quotes, '2025-06-01')).toBeNull();
+    });
+
+    it('is null when the cutoff lands on the newest quote, leaving nothing to compare', () => {
+      expect(pctSince(quotes, '2026-06-02')).toBeNull();
+    });
+
+    it('is null with a single quote and on a zero base', () => {
+      expect(pctSince([quote('i', '2026-06-01', 10)], '2026-01-01')).toBeNull();
+      expect(
+        pctSince([quote('i', '2026-06-01', 0), quote('i', '2026-06-02', 7)], '2026-01-01'),
+      ).toBeNull();
+    });
+  });
+
+  describe('sortRows', () => {
+    const rows = toRows(
+      [
+        instrument('a', 'AAA', 'Europe'),
+        instrument('b', 'BBB', 'Europe'),
+        instrument('c', 'CCC', 'Europe'),
+      ],
+      {
+        a: [quote('a', '2026-06-01', 10), quote('a', '2026-06-02', 12)],
+        b: [quote('b', '2026-06-01', 30), quote('b', '2026-06-02', 27)],
+        // c has no quotes at all: it must sort last in both directions.
+      },
+    );
+
+    it('sorts numbers descending and puts rows with no value last', () => {
+      const sorted = sortRows(rows, 'change', true);
+      expect(sorted.map((r) => r.instrument.symbol)).toEqual(['AAA', 'BBB', 'CCC']);
+    });
+
+    it('sorts numbers ascending, still putting rows with no value last', () => {
+      const sorted = sortRows(rows, 'change', false);
+      expect(sorted.map((r) => r.instrument.symbol)).toEqual(['BBB', 'AAA', 'CCC']);
+    });
+
+    it('sorts symbols alphabetically', () => {
+      expect(sortRows(rows, 'symbol', false).map((r) => r.instrument.symbol)).toEqual([
+        'AAA',
+        'BBB',
+        'CCC',
+      ]);
+    });
+  });
+
+  describe('performers', () => {
+    const rows = toRows(
+      [
+        instrument('a', 'AAA', 'Europe'),
+        instrument('b', 'BBB', 'Europe'),
+        instrument('c', 'CCC', 'Europe'),
+        instrument('d', 'DDD', 'Europe'),
+      ],
+      {
+        a: [quote('a', '2026-06-01', 100), quote('a', '2026-06-02', 110)],
+        b: [quote('b', '2026-06-01', 100), quote('b', '2026-06-02', 95)],
+        c: [quote('c', '2026-06-01', 100), quote('c', '2026-06-02', 101)],
+        d: [quote('d', '2026-06-01', 100), quote('d', '2026-06-02', 90)],
+      },
+    );
+
+    it('lists the biggest and smallest movers, biggest first', () => {
+      const { top, bottom } = performers(rows, 2);
+      expect(top.map((r) => r.instrument.symbol)).toEqual(['AAA', 'CCC']);
+      // Worst first: DDD (-10%) ahead of BBB (-5%).
+      expect(bottom.map((r) => r.instrument.symbol)).toEqual(['DDD', 'BBB']);
+    });
+
+    it('never repeats an instrument across both lists', () => {
+      const { top, bottom } = performers(rows, 3);
+      const overlap = top
+        .map((r) => r.instrument.id)
+        .filter((id) => bottom.some((r) => r.instrument.id === id));
+      expect(overlap).toEqual([]);
+    });
+
+    it('is empty when nothing has a day move', () => {
+      const { top, bottom } = performers(toRows([instrument('a', 'AAA', 'Europe')], {}), 5);
+      expect(top).toEqual([]);
+      expect(bottom).toEqual([]);
+    });
+  });
+
   describe('sparklinePoints', () => {
     it('returns an empty string with fewer than two points', () => {
       expect(sparklinePoints([], 100, 20)).toBe('');
@@ -147,6 +292,17 @@ describe('market-metrics', () => {
 
     it('draws a flat line when every value is equal', () => {
       expect(sparklinePoints([5, 5, 5], 100, 20)).toBe('0.0,20.0 50.0,20.0 100.0,20.0');
+    });
+  });
+
+  describe('sparkAreaPoints', () => {
+    it('closes the line down to the baseline so it can be filled', () => {
+      expect(sparkAreaPoints([0, 10], 100, 20)).toBe('0.0,20.0 100.0,0.0 100,20 0,20');
+    });
+
+    it('is empty when the line itself is', () => {
+      expect(sparkAreaPoints([], 100, 20)).toBe('');
+      expect(sparkAreaPoints([5], 100, 20)).toBe('');
     });
   });
 });

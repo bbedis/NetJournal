@@ -22,7 +22,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\NetJournal.Market\NetJournal.Market.csproj" />
+    <ProjectReference Include="..\NetJournal.Market.Core\NetJournal.Market.Core.csproj" />
+    <ProjectReference Include="..\NetJournal.Market.Worker\NetJournal.Market.Worker.csproj" />
     <ProjectReference Include="..\NetJournal.Shared\NetJournal.Shared.csproj" />
   </ItemGroup>
 

@@ -6,9 +6,11 @@ using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Collector.Worker;
 using NetJournal.Shared;
 using NetJournal.Shared.Infrastructure.Repositories;
+using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
+    .WriteLogsToOpenSearch(Environment.GetEnvironmentVariable("ConnectionStrings__OpenSearch"))
     .ReadFrom.Configuration(new ConfigurationBuilder()
         .AddJsonFile("appsettings.json")
         .Build())
@@ -70,6 +72,11 @@ try
         _ => new PostgresMarketProviderUsageRepository(postgresConnStr));
 
     builder.Services.AddCQRS(typeof(Program).Assembly);
+    // Pipeline + per-source timing into OpenSearch. Collector never needed an OpenSearch endpoint
+    // before — it writes articles to Postgres and publishes. The URL is optional here: absent means
+    // timing is off and the cycle runs exactly as it did, which is why this does not throw the way
+    // the Postgres and RabbitMQ strings above do.
+    builder.Services.AddTelemetry(builder.Configuration.GetConnectionString("OpenSearch"));
     builder.Services.AddHostedService<CollectWorker>();
 
     var host = builder.Build();
