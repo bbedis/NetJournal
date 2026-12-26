@@ -49,10 +49,10 @@ Rules that are invariant across all specs (from CLAUDE.md, enforced here as spec
 
 ## 2. System overview
 
-Five .NET 10 projects + one Angular 21 app. Data flow:
+Ten .NET 10 projects + two Angular 22 apps. Data flow:
 
 ```
-RSS feeds (48, type=rss)  +  free-tier news APIs (7, type=news)
+RSS feeds (48, type=rss)  +  free-tier news APIs (11, type=news)
       │        ↑ source list + per-provider cadence/quota: collector_source / market_provider
       │  Collector (BackgroundService loop, parallel per source)
       ▼
@@ -60,23 +60,28 @@ PostgreSQL  articles (+ source_cache)  ──publish──▶  RabbitMQ
       │                                                │
       │                                   queue "annotator" (limit 1)
       ▼                                                ▼
-Search API ◀──index── OpenSearch ◀──AnnotatorDoneMessage── Annotator (LLM enrich)
+Search API ◀──query── OpenSearch ◀──index── Indexer ◀──AnnotatorDoneMessage── Annotator (LLM enrich)
       ▲
       │  HTTP (Angular app: POST /api/articles/search, GET /api/articles/{id})
-Angular 21 SPA (search page + article detail)
+Angular 22 SPA (search page + article detail)
 ```
 
-Kubernetes orchestration (`k8s/`): **all four original workloads are Deployments** — collector
+Kubernetes orchestration (`k8s/`): **all five workloads are Deployments** (annotator, search,
+collector, frontend, indexer) — collector
 included: `22-collector.yaml` runs `CollectWorker`'s in-code infinite loop ("Deployment
 unique, pas de CronJob", comment in that file). No K8s CronJob exists today. Dev via
 `docker-compose.*.yml`; schema from `docker/init-db.sql` (mirrored in `k8s/10-postgres.yaml`).
-No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(4 GHCR images)→Deploy(secret
+No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(5 GHCR images: collector, annotator,
+indexer, search, frontend)→Deploy(secret
 gate + sed tag pin + kubectl apply).
 
-**NetJournal.Market (added 2026-12-16)** is a fifth .NET project. It has **no k8s manifest and
+**NetJournal.Market (added 2026-12-16)** is now three .NET projects: `NetJournal.Market` (the
+management API), `NetJournal.Market.Core` (domain and pipelines) and `NetJournal.Market.Worker`
+(the pipelines). It has **no k8s manifest and
 no pipeline job** — `azure-pipelines.yml` contains no `market` reference, so nothing in CI builds
 or deploys it. It **does** have an admin app as of 2026-12-17
-(`src/frontend/netjournal-market-admin`, Angular 21). It is one image with three run modes
+(`src/frontend/netjournal-market-admin`, Angular 22). It ships as two images — the API and the
+worker — with the worker picking one of three run modes
 selected by `Market:RunMode`:
 
 ```
@@ -88,7 +93,7 @@ PostgreSQL  market_provider / market_instrument / market_instrument_source /
       │
       ├── MarketApiService  — run mode `api` (Web SDK, :5001 in dev)
       │        ▲ HTTP CRUD + runs + articles review
-      │        └── market-admin (Angular 21) — src/frontend/netjournal-market-admin
+      │        └── market-admin (Angular 22) — src/frontend/netjournal-market-admin
       │
       └── MarketArticlesWorker — run mode `articles`: picks instruments that moved,
            builds a context from market_quote + NetJournal article headlines, asks the
@@ -356,7 +361,7 @@ counted quotes and made a 100%-failed run look like a free day.
 - `ISearchRepository` / `SearchRepository` live in `NetJournal.Shared` so both this worker and
   the Search API depend on the abstraction, never on `OpenSearch.Client`.
 
-### 4.4 Frontend — netjournal-app (Angular 21)
+### 4.4 Frontend — netjournal-app (Angular 22)
 
 - Routes (all eager): `''` → redirect `search`; `search` → `SearchComponent`;
   `article/:id` → `ArticleDetailComponent`; `**` → redirect `search`.

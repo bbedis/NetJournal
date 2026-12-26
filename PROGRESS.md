@@ -2,7 +2,8 @@
 
 **Last Updated:** 2026-12-22  
 **Status:** **335 backend tests / 0 failures** (9 suites), **120 frontend unit tests / 0 failures**.
-Work in progress on `feat/market-admin-console`. The source registry, per-provider cadence and the
+Work is on `main` — `feat/market-admin-console` is merged and its remote branch was deleted after
+the merge. The source registry, per-provider cadence and the
 quota gate are implemented and seeded — see the 2026-12-22 section below.
 
 ---

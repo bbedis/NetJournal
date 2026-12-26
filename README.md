@@ -15,7 +15,7 @@ Each collected article is automatically enriched using an external OpenAI-compat
 * **Market Intelligence** (`NetJournal.Market`): collects market quotes for stocks, world indices and commodities (gold, oil) from free providers, then has the local LLM write daily bilingual (FR/EN) notes explaining each significant move — grounded in the quotes *and* in the news articles NetJournal already collects. A candidate is written **only** when at least one collected article can explain the move; with no source, generation is skipped (or a regeneration is cancelled and the console told), never filled in from market data alone.
 * **Market Admin Console** (`market-admin`): a separate Angular app to manage providers, instruments, quotes and the AI-written articles, with live push over SignalR.
 * **Faceted Search**: Fast and precise search powered by OpenSearch with dynamic category counts (companies, locations, dates, tags).
-* **Modern UI**: A responsive, premium frontend designed with Angular 21 and Material Design 3.
+* **Modern UI**: A responsive, premium frontend designed with Angular 22 and Material Design 3.
 * **Microservice Architecture**: Asynchronous, event-driven microservices designed with Clean Architecture in .NET 10.
 * **Local Kubernetes Deployment**: Orchestrated via K8s (kubeadm) with automated scaling (HPA) and CI/CD pipelines.
 
@@ -29,7 +29,7 @@ Each collected article is automatically enriched using an external OpenAI-compat
 * **Libraries**: Dapper (PostgreSQL data access), Polly (Rate limiting, retries)
 
 ### Frontend
-* **Framework**: Angular 21
+* **Framework**: Angular 22
 * **Design System**: Material Design 3 (M3)
 * **Testing**: Vitest (Unit Tests), Cypress & Playwright (E2E Tests)
 * **E2E full production simulation**: `docker-compose.e2e.full.yml` runs the real pipeline end-to-end with **no seed / no mocks**, reusing the prod `ghcr.io/bbedis/netjournal-*` images (Collector → RabbitMQ → Annotator w/ real LLM → OpenSearch → Search API → UI). One-shot: `scripts/run-e2e-full.sh`
@@ -63,7 +63,7 @@ graph TD
     Indexer -->|9. Get Annotated Content by ID| Postgres
     Indexer -->|10. Index Document| OpenSearch[(OpenSearch)]
     
-    Angular[NetJournal Frontend <br> Angular 21] <-->|11. Search & Filter| SearchAPI[NetJournal.Search API <br> .NET 10]
+    Angular[NetJournal Frontend <br> Angular 22] <-->|11. Search & Filter| SearchAPI[NetJournal.Search API <br> .NET 10]
     SearchAPI <-->|12. Query| OpenSearch
 ```
 
@@ -130,18 +130,26 @@ NetJournal/
 ├── src/
 │   ├── backend/
 │   │   ├── NetJournal.sln                     # Main .NET Solution
-│   │   ├── NetJournal.Shared/                 # Shared domain contracts & custom dispatcher
+│   │   ├── NetJournal.Shared/                 # Domain, dispatcher, repositories, OpenSearch wrapper
 │   │   ├── NetJournal.Collector/              # Article harvester service
 │   │   ├── NetJournal.Annotator/              # Metadata extractor (LLM via Llm:Endpoint)
-│   │   ├── NetJournal.Search/                 # ASP.NET Search API
-│   │   ├── NetJournal.Market/                 # Market quotes + AI-written market notes
-│   │   └── *.Tests/                           # Unit and Integration test suites
+│   │   ├── NetJournal.Annotator.Retry/        # One-pass sweep of rows that failed annotation
+│   │   ├── NetJournal.Indexer/                # annotator.done -> OpenSearch
+│   │   ├── NetJournal.IndexReconciler/        # Re-indexes rows OpenSearch never got
+│   │   ├── NetJournal.Search/                 # ASP.NET Search API (query only)
+│   │   ├── NetJournal.Market/                 # Market management API
+│   │   ├── NetJournal.Market.Core/            # Market domain + pipelines, shared by the worker
+│   │   ├── NetJournal.Market.Worker/          # collect / articles / backfill runmodes
+│   │   └── *.Unit.Tests / *.Integration.Tests # 12 xUnit test projects
 │   └── frontend/
-│       ├── netjournal-app/                    # Angular 21 web application
-│       └── netjournal-market-admin/           # Angular 21 market admin console
+│       ├── netjournal-app/                    # Angular 22 web application
+│       └── netjournal-market-admin/           # Angular 22 market admin console
 ├── k8s/                                       # Kubernetes deployment manifests
-├── docker/                                    # Dockerfiles and Nginx configurations
-└── docker-compose.dev.yml                     # Local development Docker compose stack
+├── docker/                                    # Dockerfiles, init-db.sql and seed scripts
+├── docker-compose.dev.yml                     # Local development stack
+├── docker-compose.e2e.full.yml                # End-to-end production simulation
+├── docker-compose.collector.real.yml          # Collector against real feeds
+└── docker-compose.test.yml                    # Test stack
 ```
 
 ---
