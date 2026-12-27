@@ -47,46 +47,62 @@ Each collected article is automatically enriched using an external OpenAI-compat
 
 ## 🏗️ Architecture & Message Flow
 
-Communication between services is entirely asynchronous, decoupled by **RabbitMQ**.
+Communication between services is entirely asynchronous, decoupled by **RabbitMQ** (MassTransit).
+Typed message records live in `NetJournal.Shared`; no service touches the RabbitMQ client directly.
 
 ```mermaid
 graph TD
-    Collector[NetJournal.Collector <br> K8s CronJob] -->|1. Store Raw| Postgres[(PostgreSQL)]
-    Collector -->|2. Publish ID 'collector.ready'| RabbitMQ[RabbitMQ Event Bus]
-    
-    RabbitMQ -->|3. Consume ID| Annotator[NetJournal.Annotator <br> Replicas: 2]
-    Annotator -->|4. Get Raw Content by ID| Postgres
-    Annotator -->|5. Enrich Content| Ollama[External LLM <br> Ollama/LM Studio/GPT]
-    Annotator -->|6. Update Metadata JSONB| Postgres
-    Annotator -->|7. Publish Metadata 'annotator.done'| RabbitMQ
-    
-    RabbitMQ -->|8. Consume Metadata| Indexer[NetJournal.Indexer]
-    Indexer -->|9. Get Annotated Content by ID| Postgres
-    Indexer -->|10. Index Document| OpenSearch[(OpenSearch)]
-    
-    Angular[NetJournal Frontend <br> Angular 22] <-->|11. Search & Filter| SearchAPI[NetJournal.Search API <br> .NET 10]
-    SearchAPI <-->|12. Query| OpenSearch
+    Collector[NetJournal.Collector <br> K8s CronJob] -->|1. Insert new articles| Postgres[(PostgreSQL)]
+    Collector -->|2. ArticleCollected, articleId only| RabbitMQ[RabbitMQ]
+
+    RabbitMQ -->|3. consume, queue 'annotator'| Annotator[NetJournal.Annotator <br> 1 in-flight per host]
+    Annotator -->|4. reload raw row by id| Postgres
+    Annotator -->|5. extract entities| LLM[External LLM <br> LM Studio/Ollama/GPT]
+    Annotator -->|6. status + metadata JSONB| Postgres
+    Annotator -->|7. AnnotatorDoneMessage <br> published on success only| RabbitMQ
+
+    RabbitMQ -->|8. consume| Indexer[NetJournal.Indexer]
+    Indexer -->|9. reload annotated row| Postgres
+    Indexer -->|10. index + mark 'indexed'| OpenSearch[(OpenSearch)]
+
+    Retry[NetJournal.Annotator.Retry <br> single instance] -->|sweep| Postgres
+    Retry -->|re-announce stuck rows| RabbitMQ
+    Reconciler[NetJournal.IndexReconciler] -->|find rows claiming indexed| Postgres
+    Reconciler -->|rewrite from row metadata, no LLM| OpenSearch
+
+    MarketWorker[NetJournal.Market.Worker <br> collect / articles / backfill] -->|MarketChangedMessage| RabbitMQ
+    MarketWorker --> Postgres
+    RabbitMQ -->|consume| MarketAPI[NetJournal.Market API]
+    MarketAPI -->|SignalR push /hubs/market| Admin[market-admin console]
+
+    Angular[netjournal-app <br> Angular 22] <-->|11. search & facets| SearchAPI[NetJournal.Search API <br> query-only]
+    SearchAPI <-->|12. query| OpenSearch
 ```
 
 ### Complete Step-by-Step Workflow
 
 1. **Collection & De-duplication (NetJournal.Collector)**:
-   - The Collector runs as a **Kubernetes CronJob** (`*/30 * * * *`) and crawls all configured RSS feeds, APIs, and scraped sources. Per-source cadence lives in `collector_source.cadence_minutes`.
-   - It normalizes incoming articles and queries PostgreSQL to discard duplicate URLs (via a SHA256 URL hash index check).
-   - All **new** articles are inserted into PostgreSQL in bulk with status `pending_annotation`.
-   - For each newly inserted article, the Collector publishes a `collector.ready` event containing **only the `articleId`** to RabbitMQ.
+   - The Collector runs as a **Kubernetes CronJob** (`*/30 * * * *`) and crawls all configured RSS feeds, APIs, and scraped sources. Per-source cadence lives in `collector_source.cadence_minutes`; the worker wakes on `Collector:PollingIntervalMinutes` (one pass, then exit, when unset — the CronJob contract).
+   - It dispatches `CollectArticlesCommand` through the in-house `IDispatcher` (no MediatR), normalizes incoming articles and discards duplicate URLs (SHA256 URL hash index check).
+   - All **new** articles are inserted into PostgreSQL with status `pending_annotation`.
+   - For each newly inserted article, the Collector publishes an `ArticleCollected` message containing **only the `articleId`**.
 
 2. **AI Enrichment (NetJournal.Annotator)**:
-   - The Annotator consumes `collector.ready` messages.
-   - It fetches the corresponding article raw content **from PostgreSQL** by its ID.
-   - It prompts an external OpenAI-compatible LLM (Ollama/LM Studio by default, or a hosted model via `Llm:Endpoint`) to extract structured entities (companies, persons, countries, cities, events, dates, tags) as JSON.
-   - It updates the article record in PostgreSQL: changes status to `annotated` and writes the entities into the `metadata` JSONB column.
-   - Finally, it publishes an `annotator.done` event containing the article ID and the extracted metadata to RabbitMQ.
+   - The Annotator consumes `ArticleCollected` from the queue `annotator`, with `ConcurrentMessageLimit = 1` per host (a local model can only handle one prompt at a time; throughput scales by adding annotator replicas, not concurrency on one host).
+   - It fetches the raw article **from PostgreSQL** by id.
+   - It prompts an external OpenAI-compatible LLM (LM Studio by default, or a hosted model via `Llm:Endpoint`) to extract structured entities (companies, persons, countries, cities, events, dates, tags) as JSON.
+   - It updates the record in PostgreSQL: status `annotated` + entities in the `metadata` JSONB column — **or status `failed`** if the LLM threw after all retries.
+   - It publishes `AnnotatorDoneMessage` (article id + extracted metadata) **only on success**: a `failed` article never reaches the index until a retry succeeds.
 
 3. **Search Indexing (NetJournal.Indexer / NetJournal.Search)**:
-   - The Indexer consumes `annotator.done` messages.
-   - It retrieves the fully enriched article from PostgreSQL and indexes it into OpenSearch.
-   - Users search and filter articles on the frontend, which queries the Search API. The Search API communicates with OpenSearch to serve fast full-text queries and dynamic category counts (facets).
+   - The Indexer consumes `AnnotatorDoneMessage`, retrieves the enriched article from PostgreSQL, indexes it into OpenSearch and marks the row `indexed`.
+   - Users search and filter articles on `netjournal-app`, which queries the **query-only** Search API; the Search API serves fast full-text queries and dynamic category counts (facets) from OpenSearch. Indexing lives in the Indexer, not the Search API.
+
+4. **Safety nets**:
+   - **Annotator.Retry** — a publish-only sweep (never scaled past one instance) that re-announces rows stuck in `pending_annotation` (a lost message, or a consumer that was down) as fresh `ArticleCollected` events, so the existing annotate path picks them up. The `failed` status is currently excluded from the sweep in code.
+   - **IndexReconciler** — closes the gap between Postgres and OpenSearch: rows claiming `annotated`/`indexed` that the index never received are rewritten **from the metadata already on the row** (no LLM re-run, no meaning change). Batch-capped per pass (`Reconcile:BatchSize`).
+
+5. **Market pipeline** (`NetJournal.Market*`): the Market.Worker runs `collect` / `articles` / `backfill` runmodes and publishes a `MarketChangedMessage` whenever market data changes; the Market API consumes it and pushes the update to the admin console over SignalR (`/hubs/market`). See [Market Intelligence](#-market-intelligence).
 
 ---
 
