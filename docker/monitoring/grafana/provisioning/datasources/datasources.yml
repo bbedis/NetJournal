@@ -1,0 +1,15 @@
+# Grafana datasources, provisioned at start so the console is usable without clicking through
+# Setup → Data sources first. Both point at containers on the netjournal compose network.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+
+  - name: Jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686

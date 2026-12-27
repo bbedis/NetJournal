@@ -1,4 +1,6 @@
 using MassTransit;
+using Microsoft.AspNetCore.Builder;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
@@ -14,7 +16,10 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var builder = Host.CreateApplicationBuilder(args);
+    // WebApplication rather than Host: the sweep is unchanged, but the process now also serves
+    // /health so the compose healthcheck can reach it. Telemetry leaves over OTLP, which needs no
+    // listening port — there is no /metrics to scrape any more.
+    var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
 
     // Postgres via Shared repository wrapper
@@ -43,8 +48,16 @@ try
     // Postgres and re-publishes, so a second copy would announce every stale row twice.
     builder.Services.AddHostedService<NetJournal.Annotator.Retry.Worker.RetryAnnotateWorker>();
 
-    var host = builder.Build();
-    await host.RunAsync();
+    // Postgres only. This service has no OpenSearch leg — it re-announces stale rows, it does not
+    // index — so probing a cluster it never talks to would mark it unready for nothing.
+    builder.Services.AddNetJournalHealthChecks(postgresConnStr);
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
+
+    var app = builder.Build();
+    app.MapNetJournalObservability();
+    app.Run();
 }
 catch (Exception ex)
 {

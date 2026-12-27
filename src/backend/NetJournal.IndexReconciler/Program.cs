@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Options;
 using NetJournal.Shared.Application;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared.Infrastructure.Logging;
@@ -16,7 +18,10 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var builder = Host.CreateApplicationBuilder(args);
+    // WebApplication rather than Host: the reconcile pass is unchanged, but the process now also
+    // serves /health so the compose healthcheck can reach it. Telemetry leaves over OTLP, which
+    // needs no listening port — there is no /metrics to scrape any more.
+    var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
 
     var postgresConnStr = builder.Configuration.GetConnectionString("Postgres");
@@ -43,8 +48,15 @@ try
     // OpenSearch, and writes the missing document back from the row's own metadata.
     builder.Services.AddHostedService<NetJournal.IndexReconciler.Worker.ReconcileWorker>();
 
-    var host = builder.Build();
-    await host.RunAsync();
+    // Both of its dependencies, and nothing else — this worker has no broker leg at all.
+    builder.Services.AddNetJournalHealthChecks(postgresConnStr, osUrl);
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
+
+    var app = builder.Build();
+    app.MapNetJournalObservability();
+    app.Run();
 }
 catch (Exception ex)
 {

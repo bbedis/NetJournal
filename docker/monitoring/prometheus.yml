@@ -1,0 +1,35 @@
+# Prometheus — the metrics backend for the local stack.
+#
+# It scrapes three things and is scraped by nothing:
+#   1. the OTel Collector's prometheus exporter  → .NET service metrics and traces-adjacent counters
+#   2. postgres_exporter                         → connections, cache hit ratio, locks
+#   3. RabbitMQ's prometheus plugin               → queue depth, the metric that matters most here
+#
+# The .NET services are NOT scrape targets. They push OTLP to the collector, which republishes it
+# here. There is no /metrics endpoint on the services any more — prometheus-net was removed when
+# the OTel shape was adopted, so a scrape config pointing at them would 404.
+#
+# WHY --web.enable-otlp-receiver IS NOT SET: the services do not send OTLP to Prometheus directly,
+# they send it to the collector. Had they sent it here instead, this receiver would need enabling
+# — and note that the Docker Hub "latest" tag is an older build that rejects the flag outright
+# (prometheus/prometheus issues #16869, #16315), which is why the image is pinned to v3.17.0.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8889"]
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  # VERIFIED 2026-12-27 by running rabbitmq:3.13-management: the rabbitmq_prometheus plugin is
+  # enabled and running by default in that image (`rabbitmq-plugins list` marks it [E*]) and it
+  # serves 153 rabbitmq* metrics on :15692 with no config change. So this target is expected UP,
+  # not down — an earlier note here claimed the opposite and was wrong.
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rabbitmq:15692"]

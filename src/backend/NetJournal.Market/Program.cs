@@ -1,7 +1,6 @@
 using FluentValidation;
 using MassTransit;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Configuration;
@@ -70,10 +69,12 @@ try
     // designed to degrade when the cluster is down, so gating readiness on it would report a
     // healthy API as unready. RabbitMQ is absent too — MassTransit exposes no connectivity
     // surface I could verify, and an unverified probe is worse than a named gap.
-    builder.Services.AddHealthChecks()
-        .AddCheck("postgres", new PostgresHealthCheck(
-            builder.Configuration.GetConnectionString("Postgres")
-            ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured")));
+    builder.Services.AddNetJournalHealthChecks(
+        builder.Configuration.GetConnectionString("Postgres")
+        ?? throw new InvalidOperationException("ConnectionStrings:Postgres is not configured"));
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
 
     var app = builder.Build();
 
@@ -124,11 +125,9 @@ try
         });
     }
 
-    // /health/live probes nothing, so it stays green while a dependency is down; /health/ready
-    // carries the Postgres check. Neither starts with /api, so the API-key middleware above
+    // /health/live and /health/ready. Neither starts with /api, so the API-key middleware above
     // does not gate them — a probe that needs a key is not a probe.
-    app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
-    app.MapHealthChecks("/health/ready");
+    app.MapNetJournalObservability();
 
     app.MapGet("/", () => "NetJournal Market API v1 - Running");
 

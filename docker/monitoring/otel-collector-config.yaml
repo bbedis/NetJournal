@@ -1,0 +1,53 @@
+# OpenTelemetry Collector — the single place the .NET services send telemetry to.
+#
+# WHY THIS EXISTS: every service emits OTLP and nothing else. Where the data lands is decided
+# here, so changing backend later is an edit to this file and not to eight Program.cs files.
+# That indirection is the whole point of the OTel shape; without it the services are welded to
+# whichever backend you picked on the day you instrumented them.
+#
+# IMAGE: the *contrib* distribution, not otel/opentelemetry-collector. The prometheus exporter
+# this file uses is registered as "contrib-prometheusexporter", i.e. it lives in contrib. The
+# base image's own docker-compose example does not contain it and would fail to start with an
+# "unknown exporter" error.
+#
+# PIPELINES
+#   metrics  otlp → prometheus exporter, scraped by Prometheus on :8889
+#   traces   otlp → Jaeger over OTLP on :4317
+#
+# Logs are deliberately NOT a pipeline here. This project's log sink is OpenSearch (Serilog) and
+# duplicating logs into the telemetry backend would mean two places to look during an incident.
+#
+# NOT VERIFIED AT RUNTIME: no container has been started against this file yet. Docker is
+# available on this machine (as of 2026-12-27) and this image's tag is confirmed to exist
+# upstream, but the component names below come from the OpenTelemetry component registry rather
+# than from a running collector. Expect to correct something on first `up`.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # There is deliberately NO target_info block here. The target_info series that carries
+    # service.name/namespace/instance.id so you can tell which process emitted a metric is now
+    # produced BY DEFAULT, and the old `target_info.enabled` key was removed — leaving it in makes
+    # the collector refuse to start ("has invalid keys: target_info"). Found on the first real `up`
+    # on 2026-12-27 against this exact image.
+
+  otlp/traces:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [prometheus]
+    traces:
+      receivers: [otlp]
+      exporters: [otlp/traces]

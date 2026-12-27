@@ -179,6 +179,17 @@ services:
       - FINNHUB_API_KEY=${FINNHUB_API_KEY:-}
       - GUARDIAN_API_KEY=${GUARDIAN_API_KEY:-}
       - NEWDATA_API_KEY=${NEWDATA_API_KEY:-}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    # Nothing in this file gates on a worker's health, so these probes exist for `compose ps`
+    # to say unhealthy rather than to order start-up.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -205,6 +216,15 @@ services:
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -240,6 +260,15 @@ services:
       # 20.9B MXFP4). Ollama spells the same logical model differently from LM Studio.
       - Llm__Model=${LLM_B_MODEL:-gpt-oss:latest}
       - Llm__ApiKey=${LLM_B_API_KEY:-ollama} # Ollama ignores it, but the client requires a value
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -267,6 +296,15 @@ services:
       - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
       - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
       - Retry__BatchSize=${RETRY_BATCH_SIZE:-100}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -297,6 +335,15 @@ services:
       # 30 min here. 0 = one pass then exit, the K8s CronJob contract.
       - Reconcile__IntervalMinutes=${RECONCILE_INTERVAL_MINUTES:-30}
       - Reconcile__BatchSize=${RECONCILE_BATCH_SIZE:-500}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -322,6 +369,15 @@ services:
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - ConnectionStrings__OpenSearch=http://opensearch:9200
       - OpenSearch__IndexName=netjournal-articles
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -353,6 +409,9 @@ services:
       - OpenSearch__IndexName=netjournal-articles
       # One key per origin: a bare Cors__AllowedOrigins=<url> binds to an EMPTY string[].
       - Cors__AllowedOrigins__0=http://localhost:4200
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     healthcheck:
       # /health/ready, not /: the root endpoint proves the process is up, which Docker already
       # knows. This one proves Postgres and OpenSearch answered — the two it cannot work without.
@@ -410,6 +469,9 @@ services:
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     depends_on:
       postgres:
         condition: service_healthy
@@ -454,11 +516,20 @@ services:
       # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
       - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
       - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -482,11 +553,20 @@ services:
       - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - netjournal
 
@@ -517,6 +597,9 @@ services:
       # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
       - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
       - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     depends_on:
       postgres:
         condition: service_healthy
@@ -545,6 +628,68 @@ services:
     networks:
       - netjournal
 
+
+  # ── Monitoring: OTel Collector in front of Prometheus (metrics) and Jaeger (traces) ──
+  # The .NET services emit OTLP to otel-collector and nothing scrapes them directly, so this stack
+  # is deliberately NOT a start-up dependency: no pipeline service has a depends_on here, and a
+  # collector that is down costs observability only — the exporter drops and logs.
+  #
+  # Verified against the live images on 2026-12-27 (see the notes in each config file).
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    volumes:
+      - ./docker/monitoring/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317" # OTLP gRPC, what the services point at
+      - "4318:4318" # OTLP HTTP
+    command: ["--config", "/etc/otelcol-contrib/config.yaml"]
+    depends_on:
+      jaeger:
+        condition: service_started
+    networks:
+      - netjournal
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./docker/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - netjournal
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    environment:
+      - DATA_SOURCE_NAME=postgresql://netjournal:netjournal@postgres:5432/netjournal?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - netjournal
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686" # query UI; its OTLP receivers are on the internal network
+    networks:
+      - netjournal
+
+  grafana:
+    image: grafana/grafana:12.4.18
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./docker/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_started
+      jaeger:
+        condition: service_started
+    networks:
+      - netjournal
+
 networks:
   netjournal:
     driver: bridge
@@ -552,4 +697,5 @@ volumes:
   pgdata:
   opensearch-data:
   market-admin-node-modules:
+  grafana-data:
   frontend-node-modules:

@@ -1,8 +1,10 @@
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NetJournal.Market.Core;
 using NetJournal.Market.Worker;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
 
@@ -25,7 +27,10 @@ try
         ?? new ConfigurationBuilder().AddJsonFile("appsettings.json", optional: true).AddEnvironmentVariables().Build()["Market:RunMode"]
         ?? "collect").Trim().ToLowerInvariant();
 
-    var builder = Host.CreateApplicationBuilder(args);
+    // WebApplication rather than Host: the pipeline is unchanged, but the process now also serves
+    // /health. A one-shot runmode still exits — the worker calls StopApplication and app.Run
+    // returns with it — so the endpoints are only up while a pass is running.
+    var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
     builder.Services.AddMarketCore(builder.Configuration, builder.Environment);
 
@@ -38,8 +43,18 @@ try
     else
         builder.Services.AddHostedService<MarketCollectWorker>();
 
-    var host = builder.Build();
-    await host.RunAsync();
+    // AddMarketCore reads these itself; the health probes read them again here rather than have
+    // Core expose them, so the probe list stays visible in the process that owns it.
+    builder.Services.AddNetJournalHealthChecks(
+        builder.Configuration.GetConnectionString("Postgres"),
+        builder.Configuration.GetConnectionString("OpenSearch"));
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
+
+    var app = builder.Build();
+    app.MapNetJournalObservability();
+    app.Run();
 }
 catch (Exception ex)
 {

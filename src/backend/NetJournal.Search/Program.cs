@@ -1,5 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Options;
 using NetJournal.Search.Application;
@@ -96,9 +95,10 @@ try
 
     // /health/ready probes the two dependencies this API actually talks to. Search has no
     // RabbitMQ leg — it is query-only — so the broker is deliberately not in the list.
-    builder.Services.AddHealthChecks()
-        .AddCheck("postgres", new PostgresHealthCheck(postgresConnStr))
-        .AddCheck("opensearch", new OpenSearchHealthCheck(osUrl));
+    builder.Services.AddNetJournalHealthChecks(postgresConnStr, osUrl);
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
 
     var app = builder.Build();
 
@@ -141,11 +141,9 @@ try
             await next();
         });
     }
-    // /health/live answers "is this process up" and probes nothing, so it stays green while a
-    // dependency is down — that is what /health/ready is for. Neither path starts with /api, so
-    // the API-key middleware above does not gate them.
-    app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
-    app.MapHealthChecks("/health/ready");
+    // /health/live, /health/ready and /metrics. None starts with /api, so the API-key middleware
+    // above does not gate them — a probe that needs a key is not a probe.
+    app.MapNetJournalObservability();
 
     // Domain endpoint
     app.MapGet("/", () => "NetJournal Search API v1 - Running");

@@ -20,6 +20,11 @@ COPY --from=build /app .
 # curl is needed for Docker health checks in compose (same reason as Search.Dockerfile).
 # It has to be installed before USER app — apt-get will not run as the non-root user.
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+# Kestrel binds its default :5000 unless ASPNETCORE_URLS is set, but compose publishes "5001:8080"
+# (what netjournal-market-admin/src/environments/environment.ts points at) and the healthcheck
+# curls :8080. Without this the mapping and the probe both target a port nothing listens on.
+ENV ASPNETCORE_URLS=http://0.0.0.0:8080
+EXPOSE 8080
 USER app
 # API only. The pipelines (collect | articles | backfill) live in MarketWorker.Dockerfile.
 ENTRYPOINT ["dotnet", "NetJournal.Market.dll"]

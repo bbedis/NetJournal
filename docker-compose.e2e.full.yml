@@ -136,6 +136,15 @@ services:
       - "Collector__MaxArticlesPerCycle=3"
       - "Collector__MaxParallelSources=2"
       - "Collector__PollingIntervalMinutes=10"
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 
@@ -162,6 +171,15 @@ services:
       - Llm__Endpoint=http://host.docker.internal:1234/v1
       - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
       - Llm__ApiKey=${LLM_API_KEY:-none}
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 
@@ -187,6 +205,15 @@ services:
       - Retry__IntervalMinutes=${RETRY_INTERVAL_MINUTES:-10}
       - Retry__StaleMinutes=${RETRY_STALE_MINUTES:-60}
       - Retry__BatchSize=${RETRY_BATCH_SIZE:-20}
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 
@@ -210,6 +237,15 @@ services:
       - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - ConnectionStrings__OpenSearch=http://opensearch:9200
       - OpenSearch__IndexName=netjournal-articles
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 
@@ -338,6 +374,15 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 
@@ -366,6 +411,15 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      # /health/ready probes the dependencies this process cannot work without. The broker leg is
+      # MassTransit's own "masstransit-bus" check, registered by AddMassTransit — not by us.
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # A worker waits for the RabbitMQ round-trip before its first cycle, so give it room.
+      start_period: 30s
     networks:
       - e2e
 

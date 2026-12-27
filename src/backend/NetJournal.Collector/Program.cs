@@ -1,10 +1,12 @@
 using MassTransit;
+using Microsoft.AspNetCore.Builder;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Handlers;
 using NetJournal.Collector.Infrastructure;
 using NetJournal.Collector.Infrastructure.Sources;
 using NetJournal.Collector.Worker;
 using NetJournal.Shared;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared.Infrastructure.Logging;
 using Serilog;
@@ -18,7 +20,10 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var builder = Host.CreateApplicationBuilder(args);
+    // WebApplication rather than Host: the cycle loop is unchanged, but the process now also
+    // serves /health so the compose healthcheck can reach it. Telemetry leaves over OTLP, which
+    // needs no listening port — there is no /metrics to scrape any more.
+    var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
     var postgresConnStr = builder.Configuration.GetConnectionString("Postgres");
     if (string.IsNullOrWhiteSpace(postgresConnStr))
@@ -79,8 +84,18 @@ try
     builder.Services.AddTelemetry(builder.Configuration.GetConnectionString("OpenSearch"));
     builder.Services.AddHostedService<CollectWorker>();
 
-    var host = builder.Build();
-    await host.RunAsync();
+    // Postgres and OpenSearch are the two the cycle genuinely needs. RabbitMQ is not probed:
+    // MassTransit exposes no connectivity surface I could verify, and a probe I cannot confirm
+    // is worse than a gap that is named.
+    builder.Services.AddNetJournalHealthChecks(
+        postgresConnStr, builder.Configuration.GetConnectionString("OpenSearch"));
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
+
+    var app = builder.Build();
+    app.MapNetJournalObservability();
+    app.Run();
 }
 catch (Exception ex)
 {

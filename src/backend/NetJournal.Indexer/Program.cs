@@ -1,7 +1,9 @@
 using MassTransit;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Options;
 using NetJournal.Indexer.Infrastructure.Messaging;
 using NetJournal.Shared.Application;
+using NetJournal.Shared.Infrastructure.Health;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NetJournal.Shared.Infrastructure.Logging;
@@ -18,7 +20,10 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var builder = Host.CreateApplicationBuilder(args);
+    // WebApplication rather than Host: the worker keeps its BackgroundService/MassTransit shape,
+    // but now also serves /health and /metrics so Prometheus and the compose healthcheck can
+    // reach it. The aspnet:10.0 base image already carries the ASP.NET Core runtime.
+    var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
 
     // Postgres via the Shared repository wrapper — the consumer reloads the annotated row by id.
@@ -61,8 +66,17 @@ try
         });
     });
 
-    var host = builder.Build();
-    await host.RunAsync();
+    // The two dependencies this worker actually has: Postgres (the consumer reloads the row by
+    // id) and OpenSearch (where it writes). RabbitMQ is not probed — MassTransit exposes no
+    // connectivity surface I could verify, and an unverified probe is worse than a named gap.
+    builder.Services.AddNetJournalHealthChecks(postgresConnStr, osUrl);
+
+    // OTLP: this process emits; the collector decides where telemetry lands.
+    builder.AddNetJournalTelemetry();
+
+    var app = builder.Build();
+    app.MapNetJournalObservability();
+    app.Run();
 }
 catch (Exception ex)
 {
