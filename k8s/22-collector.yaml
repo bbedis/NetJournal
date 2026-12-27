@@ -1,35 +1,53 @@
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: batch/v1
+kind: CronJob
 metadata:
   name: collector
   namespace: netjournal
   labels:
     app: collector
 spec:
-  # CollectWorker = boucle infinite (interval 6h géré dans le code via
-  # COLLECTOR__POLLINGINTERVALHOURS) → Deployment unique, pas de CronJob.
-  replicas: 1
-  selector:
-    matchLabels:
-      app: collector
-  template:
-    metadata:
-      labels:
-        app: collector
+  # CollectWorker runs ONE collection cycle per invocation and exits (Collector:PollingIntervalMinutes
+  # unset = the CronJob contract; the dev compose sets it explicitly to keep its in-process loop).
+  #
+  # 30 min is the floor set by the tightest source cadence in the database — guardian is seeded at
+  # cadence_minutes = 30 in docker/seed-collector.sql, and nothing can be fetched more often than the
+  # schedule allows. A looser schedule would starve it, which is the bug this shape removes.
+  schedule: "*/30 * * * *"
+  # A cycle pulls up to Collector:MaxArticlesPerCycle (2000) articles across 59 sources. If one
+  # overruns 30 minutes, Forbid skips the next run instead of starting a second collector that would
+  # re-announce the same rows into the annotation queue.
+  concurrencyPolicy: Forbid
+  # Two missed schedules (a node drain, an image pull failure) are enough; a third would only pile
+  # work onto a cluster that is already behind.
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
     spec:
-      imagePullSecrets:
-        - name: ghcr-secret
-      containers:
-        - name: collector
-          image: ghcr.io/bbedis/netjournal-collector:latest
-          envFrom:
-            - configMapRef:
-                name: netjournal-config
-            - secretRef:
-                name: netjournal-secrets
-          resources:
-            requests:
-              memory: 256Mi
-              cpu: "100m"
-            limits:
-              memory: 1Gi
+      # The cycle itself is bounded by how long 59 sources take, not by a deadline here. This is the
+      # backstop for a hung source, not a tuning knob: without it a stuck connection would leave the
+      # Job running forever and Forbid would block every later schedule.
+      activeDeadlineSeconds: 2700
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: collector
+        spec:
+          # A CronJob pod must not restart in place: a failed cycle has to surface as a failed Job.
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: ghcr-secret
+          containers:
+            - name: collector
+              image: ghcr.io/bbedis/netjournal-collector:latest
+              envFrom:
+                - configMapRef:
+                    name: netjournal-config
+                - secretRef:
+                    name: netjournal-secrets
+              resources:
+                requests:
+                  memory: 256Mi
+                  cpu: "100m"
+                limits:
+                  memory: 1Gi

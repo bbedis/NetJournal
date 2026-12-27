@@ -3,6 +3,7 @@ using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Collector.Application.Commands;
 using NetJournal.Collector.Application.Messaging;
@@ -13,97 +14,162 @@ using Xunit;
 
 namespace NetJournal.Collector.Unit.Tests.Worker;
 
-// TDD for the 10-minute E2E scheduling (task 0): the collector must be able to run on a
-// sub-hour cadence via Collector:PollingIntervalMinutes, which takes precedence over the
-// legacy Collector:PollingIntervalHours. A fractional hour cannot be expressed through the
-// int-valued hours key (GetValue<int> rounds "0.16" to 0 -> no-delay hot spin), so the
-// minutes key is the only safe way to request 10 minutes.
+// TDD for the two cadences CollectWorker supports. The DEFAULT is the K8s CronJob contract:
+// Collector:PollingIntervalMinutes unset means ONE cycle then StopApplication(), so the CronJob pod
+// completes and a failed cycle is visible as a non-zero exit code. An explicit value (>0) keeps the
+// in-process loop that the dev compose and e2e.full rely on — a fractional hour cannot be expressed
+// through the int-valued PollingIntervalHours key (GetValue<int> rounds "0.16" to 0), which is why
+// minutes is the only safe way to request a sub-hour cadence.
 public class CollectWorkerTests
 {
-    [Fact]
-    public void ResolveInterval_PollingIntervalMinutes_Wins_Over_Hours()
-    {
-        // 10 minutes must win even when a 6h default is present.
-        var interval = CollectWorker.ResolveInterval(pollingIntervalMinutes: 10, pollingIntervalHours: 6);
+    // The dev/e2e compose cadence. Kept as a literal because it is the value those files set.
+    private const string LoopingMinutes = "10";
 
-        interval.Should().Be(TimeSpan.FromMinutes(10));
-    }
+    private sealed record Harness(
+        CollectWorker Worker,
+        Func<int> Cycles,
+        IHostApplicationLifetime Lifetime,
+        TaskCompletionSource FirstCycle,
+        TaskCompletionSource Stopped);
 
-    [Fact]
-    public void ResolveInterval_Zero_Minutes_Falls_Back_To_Hours()
-    {
-        // Minutes unset (0) preserves production behaviour: the 6h hours default is used.
-        var interval = CollectWorker.ResolveInterval(pollingIntervalMinutes: 0, pollingIntervalHours: 6);
-
-        interval.Should().Be(TimeSpan.FromHours(6));
-    }
-
-    [Fact]
-    public void ResolveInterval_E2E_Ten_Minutes_Cadence_Is_Ten_Minutes()
-    {
-        // The exact value the E2E compose sets (COLLECTOR__POLLINGINTERVALMINUTES=10).
-        var interval = CollectWorker.ResolveInterval(pollingIntervalMinutes: 10, pollingIntervalHours: 0);
-
-        interval.Should().Be(TimeSpan.FromMinutes(10));
-        interval.Should().BeLessThan(TimeSpan.FromHours(1));
-    }
-
-    [Fact]
-    public void ResolveInterval_Zero_Both_Returns_Hours_Default()
-    {
-        // No override at all -> the hours value is honored (here 6h default).
-        var interval = CollectWorker.ResolveInterval(pollingIntervalMinutes: 0, pollingIntervalHours: 6);
-
-        interval.Should().Be(TimeSpan.FromHours(6));
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_ShouldPassMaxParallelSources_FromConfig_ToCommand()
-    {
-        // The worker reads Collector:MaxParallelSources (default 2) and threads it into every
-        // CollectArticlesCommand, so the parallel fan-out degree is config-driven and the handler
-        // stays unit-testable without an IConfiguration. Capture the first cycle's command, then
-        // stop the worker cleanly on cancellation.
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Collector:MaxArticlesPerCycle"] = "3000",
-                ["Collector:MaxParallelSources"] = "2",
-                ["Collector:PollingIntervalHours"] = "6",
-                ["Collector:PollingIntervalMinutes"] = "0",
-            })
+    private static IConfiguration Config(params (string Key, string Value)[] entries)
+        => new ConfigurationBuilder()
+            .AddInMemoryCollection(entries.ToDictionary(e => e.Key, e => (string?)e.Value))
             .Build();
 
-        // IDispatcher, because that is what the worker now takes: the handlers are scoped and the
-        // worker is a singleton, so a direct handler injection is a captive dependency.
+    private static Harness Build(IConfiguration config, bool fail = false)
+    {
+        // IDispatcher, because that is what the worker takes: the handlers are scoped and the worker
+        // is a singleton, so a direct handler injection is a captive dependency.
         var dispatcher = Substitute.For<IDispatcher>();
-        CollectArticlesCommand? captured = null;
+        var cycles = 0;
         var firstCycle = new TaskCompletionSource();
+
+        void Tick()
+        {
+            Interlocked.Increment(ref cycles);
+            firstCycle.TrySetResult();
+        }
+
+        if (fail)
+            dispatcher.SendAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    Tick();
+                    return Task.FromException<CollectResult>(new InvalidOperationException("broker blip"));
+                });
+        else
+            dispatcher.SendAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    Tick();
+                    return new CollectResult(0, 0);
+                });
+
+        var gate = Substitute.For<IBusReadyGate>();
+        gate.IsReady.Returns(true);
+
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        var stopped = new TaskCompletionSource();
+        // StopApplication is the signal that ExecuteAsync returned, so awaiting it is how a test
+        // knows the one-pass run finished instead of racing the background task.
+        lifetime.When(x => x.StopApplication()).Do(_ => stopped.TrySetResult());
+
+        var worker = new CollectWorker(
+            dispatcher, Substitute.For<IServiceScopeFactory>(), gate, config, lifetime,
+            NullLogger<CollectWorker>.Instance);
+
+        return new Harness(worker, () => Volatile.Read(ref cycles), lifetime, firstCycle, stopped);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_IntervalUnset_Runs_OneCycle_And_Stops_TheHost()
+    {
+        // The CronJob contract. PollingIntervalMinutes is deliberately absent: an unset value must
+        // give one pass, because a CronJob that forgets the env must not loop forever.
+        var h = Build(Config(("Collector:MaxArticlesPerCycle", "3000")));
+
+        await h.Worker.StartAsync(CancellationToken.None);
+        await h.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await h.Worker.StopAsync(CancellationToken.None);
+
+        h.Cycles().Should().Be(1);
+        h.Lifetime.Received(1).StopApplication();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_FailedCycle_SetsExitCodeOne_When_OnePass()
+    {
+        // A one-pass run has no next tick, so a failed cycle must not exit 0 — the CronJob's Job
+        // object is the only place a scheduled run can report failure.
+        var previous = Environment.ExitCode;
+        try
+        {
+            var h = Build(Config(), fail: true);
+
+            await h.Worker.StartAsync(CancellationToken.None);
+            await h.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await h.Worker.StopAsync(CancellationToken.None);
+
+            Environment.ExitCode.Should().Be(1);
+        }
+        finally
+        {
+            // Never leak a non-zero code into the rest of the test process.
+            Environment.ExitCode = previous;
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_IntervalSet_KeepsLooping_UntilCancellation()
+    {
+        // The dev/e2e shape: an explicit interval must NOT stop the host, or the compose container
+        // would exit after its first cycle.
+        var h = Build(Config(("Collector:PollingIntervalMinutes", LoopingMinutes)));
+
+        var cts = new CancellationTokenSource();
+        await h.Worker.StartAsync(cts.Token);
+        await h.FirstCycle.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        cts.Cancel();
+        await h.Worker.StopAsync(CancellationToken.None);
+
+        h.Lifetime.DidNotReceive().StopApplication();
+        cts.Dispose();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ShouldPassMaxArticles_And_MaxParallelSources_ToCommand()
+    {
+        // The worker reads Collector:MaxArticlesPerCycle / MaxParallelSources and threads them into
+        // every CollectArticlesCommand, so the fan-out degree is config-driven and the handler stays
+        // unit-testable without an IConfiguration.
+        var tcs = new TaskCompletionSource<CollectArticlesCommand>();
+        var dispatcher = Substitute.For<IDispatcher>();
         dispatcher.SendAsync(Arg.Any<CollectArticlesCommand>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
             {
-                captured = ci.Arg<CollectArticlesCommand>();
-                firstCycle.TrySetResult();
+                tcs.TrySetResult(ci.Arg<CollectArticlesCommand>());
                 return new CollectResult(0, 0);
             });
 
         var gate = Substitute.For<IBusReadyGate>();
         gate.IsReady.Returns(true);
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        var stopped = new TaskCompletionSource();
+        lifetime.When(x => x.StopApplication()).Do(_ => stopped.TrySetResult());
 
-        var cts = new CancellationTokenSource();
-        // The scope factory is never touched here: the gate reports ready, so WaitForBusReady
-        // returns before the first probe and IPublishEndpoint is never resolved.
-        var worker = new CollectWorker(dispatcher, Substitute.For<IServiceScopeFactory>(), gate,
-            config, NullLogger<CollectWorker>.Instance);
+        var worker = new CollectWorker(
+            dispatcher, Substitute.For<IServiceScopeFactory>(), gate,
+            Config(("Collector:MaxArticlesPerCycle", "3000"), ("Collector:MaxParallelSources", "2")),
+            lifetime, NullLogger<CollectWorker>.Instance);
 
-        await worker.StartAsync(cts.Token);
-        await firstCycle.Task.WaitAsync(TimeSpan.FromSeconds(5)); // the first cycle issued a command
-        cts.Cancel();
-        await worker.StopAsync(CancellationToken.None);           // loop exits on cancellation
+        await worker.StartAsync(CancellationToken.None);
+        var command = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await worker.StopAsync(CancellationToken.None);
 
-        captured.Should().NotBeNull();
-        captured!.MaxArticles.Should().Be(3000);
-        captured.MaxParallelSources.Should().Be(2);
-        cts.Dispose();
+        command.MaxArticles.Should().Be(3000);
+        command.MaxParallelSources.Should().Be(2);
     }
 }

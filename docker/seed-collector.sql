@@ -79,10 +79,9 @@ ON CONFLICT (name) DO UPDATE
        updated_at      = now();
 
 -- ── Sources ───────────────────────────────────────────────────────────────────────
--- The 55 sources from appsettings.Development.json. cadence_minutes is left NULL so
--- each source inherits its provider's cadence; NULL on a provider means unscheduled,
--- i.e. polled every cycle, which is what every RSS feed wants.
--- url is the source_cache key, so it must match the config exactly.
+-- 59 sources: 48 rss + 11 news. The news rows leave cadence_minutes NULL so each inherits its
+-- provider's cadence; the rss rows are pinned to 60 by the UPDATE below, because an RSS feed has no
+-- provider row to inherit from. url is the source_cache key, so it must match the config exactly.
 
 INSERT INTO collector_source (type, url, name, rate_limit, provider_id) VALUES
   ('rss', 'http://feeds.bbci.co.uk/news/world/rss.xml', NULL, 10, NULL),
@@ -153,3 +152,14 @@ INSERT INTO collector_source (type, url, name, rate_limit, provider_id) VALUES
   -- this endpoint, so the category is the only filter available here.
   ('news', 'https://api.currentsapi.services/v1/latest-news?category=finance', 'CurrentsAPI — Finance', 2, (SELECT id FROM market_provider WHERE name = 'currentsapi'))
 ON CONFLICT (url) DO NOTHING;
+
+-- ── RSS cadence ───────────────────────────────────────────────────────────────────
+-- An RSS feed carries no provider_id of its own (the BNP feeds are the exception, and the bnp-rss
+-- provider's cadence is NULL), so leaving these NULL would mean "unscheduled" = "polled on whatever
+-- interval the collector process happens to use". That is the coupling this removes: the schedule
+-- belongs in the row, not in a loop constant. 60 min = 24 fetches/day/feed, 48 feeds = ~1150/day.
+--
+-- Tightening the collector CronJob schedule does NOT spend more of any provider's quota: the gate in
+-- ConditionalFetcher skips a source whose source_cache.next_attempt_at is still in the future BEFORE
+-- it opens a connection, so an earlier wake-up finds these feeds gated and sends nothing.
+UPDATE collector_source SET cadence_minutes = 60 WHERE type = 'rss';
