@@ -40,6 +40,7 @@ Each collected article is automatically enriched using an external OpenAI-compat
 * **Search Engine**: OpenSearch (aggregations & full-text index)
 * **LLM (external, per-env)**: any OpenAI-compatible server — local Ollama/LM Studio or a hosted model (GPT) via `Llm:Endpoint`; no inference runtime deployed in the cluster
 * **Containerization**: Docker & Kubernetes (Kubeadm, Calico CNI, Metrics Server, HPA)
+* **Observability**: OpenTelemetry (OTLP) → Collector → Prometheus (metrics) + Jaeger (traces), read in Grafana. Logs stay in OpenSearch.
 * **CI/CD**: Azure Pipelines (pushing to GitHub Container Registry - GHCR)
 
 ---
@@ -70,7 +71,7 @@ graph TD
 ### Complete Step-by-Step Workflow
 
 1. **Collection & De-duplication (NetJournal.Collector)**:
-   - The Collector runs on a schedule (e.g., every 6 hours) and crawls all configured RSS feeds, APIs, and scraped sources.
+   - The Collector runs as a **Kubernetes CronJob** (`*/30 * * * *`) and crawls all configured RSS feeds, APIs, and scraped sources. Per-source cadence lives in `collector_source.cadence_minutes`.
    - It normalizes incoming articles and queries PostgreSQL to discard duplicate URLs (via a SHA256 URL hash index check).
    - All **new** articles are inserted into PostgreSQL in bulk with status `pending_annotation`.
    - For each newly inserted article, the Collector publishes a `collector.ready` event containing **only the `articleId`** to RabbitMQ.
@@ -146,6 +147,7 @@ NetJournal/
 │       └── netjournal-market-admin/           # Angular 22 market admin console
 ├── k8s/                                       # Kubernetes deployment manifests
 ├── docker/                                    # Dockerfiles, init-db.sql and seed scripts
+├── docker/monitoring/                         # OTel Collector, Prometheus, Grafana provisioning
 ├── docker-compose.dev.yml                     # Local development stack
 ├── docker-compose.e2e.full.yml                # End-to-end production simulation
 ├── docker-compose.collector.real.yml          # Collector against real feeds
@@ -193,6 +195,32 @@ Deployments are orchestrated via Azure Pipelines to a local `kubeadm` cluster:
 2. The setup uses local persistent volumes (PV/PVC) for PostgreSQL only — the LLM runs externally, so no model-storage volume is needed.
 3. Auto-scaling (HPA) triggers extra replicas for `search` and `annotator` services based on real-time resource usage.
 4. Before first deploy or credential rotation, run `scripts/provision-k8s-secrets.sh`; never commit the generated credentials. See [k8s/SECRETS.md](k8s/SECRETS.md).
+
+---
+
+## 📊 Observability
+
+Every service exposes two probes and emits telemetry over OTLP; **nothing scrapes the app**.
+
+| What | Where |
+|---|---|
+| Grafana (dashboards) | http://localhost:3000 — `admin`/`admin`, then it forces a password change |
+| Prometheus (metrics) | http://localhost:9090 — open `/targets` |
+| Jaeger (traces) | http://localhost:16686 |
+
+* `GET /health/live` — the process is up; probes nothing, so it stays green while a dependency is down.
+* `GET /health/ready` — the dependencies this service actually has (Postgres and/or OpenSearch).
+* Prometheus scrapes three targets: the OTel Collector's exporter (`:8889`), `postgres-exporter`,
+  and RabbitMQ's `rabbitmq_prometheus` plugin — which is **enabled by default** in
+  `rabbitmq:3.13-management`, verified live on 2026-12-27.
+* **Logs are deliberately not in the telemetry stack** — they stay in OpenSearch via Serilog, so
+  there is one place to look.
+* **Known gap:** MassTransit's OTel instrumentation is not referenced, so trace context does not
+  survive a publish/consume boundary. Collector → queue → Annotator appears as two unrelated traces.
+
+Config lives in `docker/monitoring/`; the five monitoring containers are defined in
+`docker-compose.dev.yml`. No pipeline service depends on them, so a broken collector costs
+observability only.
 
 ---
 

@@ -66,10 +66,11 @@ Search API ◀──query── OpenSearch ◀──index── Indexer ◀─�
 Angular 22 SPA (search page + article detail)
 ```
 
-Kubernetes orchestration (`k8s/`): **all five workloads are Deployments** (annotator, search,
-collector, frontend, indexer) — collector
-included: `22-collector.yaml` runs `CollectWorker`'s in-code infinite loop ("Deployment
-unique, pas de CronJob", comment in that file). No K8s CronJob exists today. Dev via
+Kubernetes orchestration (`k8s/`): **four Deployments** (annotator, search, frontend, indexer) plus
+**one CronJob** — `22-collector.yaml` runs `CollectWorker` for a single collection cycle every
+30 minutes (`*/30 * * * *`, `concurrencyPolicy: Forbid`); the per-source schedule lives in
+`collector_source.cadence_minutes`, and 30 min is the floor set by the tightest seeded cadence
+(guardian). Dev via
 `docker-compose.*.yml`; schema from `docker/init-db.sql` (mirrored in `k8s/10-postgres.yaml`).
 No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(5 GHCR images: collector, annotator,
 indexer, search, frontend)→Deploy(secret
@@ -223,8 +224,10 @@ counted quotes and made a 100%-failed run look like a free day.
     its provider (§4.1). **`Url` is the `source_cache` key and is logged**, so it must never carry
     a credential.
   - Dev sets `Collector__MaxArticlesPerCycle=3` and
-    `Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-0}` → 0 minutes →
-    `ResolveInterval` falls back to `PollingIntervalHours` → **6 h**. Prod sets
+    `Collector__PollingIntervalMinutes=${COLLECTOR_POLL_INTERVAL_MINUTES:-10}` → a 10-minute
+    in-process loop. **0 minutes (the unset default) means one cycle then exit**, which is the
+    CronJob contract. `PollingIntervalHours` no longer reaches the worker: it survives only as the
+    429 `Retry-After` cap inside the four reader builders. Prod sets
     `COLLECTOR__POLLINGINTERVALHOURS: "6"` and no caps (code defaults 2000 / 2).
   - **A missing news provider key is a startup failure, not a skipped source**: `NewsReaderBuilder`
     throws while DI resolves the reader, which takes the whole collector down. Hence the `:-`
@@ -258,12 +261,76 @@ counted quotes and made a 100%-failed run look like a free day.
 
 ---
 
+### 3.5 Observability & health (added 2026-12-27)
+
+All **eight** .NET services are `WebApplication` (Web SDK) and bind Kestrel on `:8080`
+(`ASPNETCORE_URLS` is set in every Dockerfile, because Kestrel otherwise defaults to `:5000`).
+Each serves exactly two probe routes, mapped by
+`NetJournal.Shared.Infrastructure.Health.NetJournalObservability`:
+
+| Route | Probes | Meaning |
+|---|---|---|
+| `/health/live` | nothing | the process is up — green even while a dependency is down |
+| `/health/ready` | the dependencies this service has | the ones it cannot work without |
+
+- `AddNetJournalHealthChecks(postgres?, openSearch?)` registers a check **only for a connection
+  string that is present**, so a worker with no OpenSearch leg is never marked unready by a
+  cluster it never talks to.
+- **The broker is deliberately not probed here.** MassTransit registers its own check named
+  `masstransit-bus`; adding one would report the same RabbitMQ twice and make `/health/ready`
+  ambiguous about which probe failed. LIMIT of that check: a bus with no receive endpoint (the
+  publish-only shape Collector and Annotator.Retry use) reports Healthy once the bus has Started
+  **without probing the connection**. Do not read a healthy `masstransit-bus` on a publisher as
+  proof the broker accepts connections.
+- Neither route starts with `/api`, so the Market API-key middleware does not gate them — a probe
+  that needs a key is not a probe.
+
+**Telemetry leaves over OTLP, not the Prometheus text format.** `AddNetJournalTelemetry()` calls
+`builder.AddOpenTelemetry()` with ASP.NET Core + HttpClient instrumentation and
+`AddRuntimeInstrumentation()` for metrics, plus an OTLP exporter on both signals. `service.name`
+is seeded from `IHostEnvironment.ApplicationName`, so services are distinguishable in the backend
+without a per-service config key. There is **no `/metrics` endpoint**:
+`prometheus-net.AspNetCore` was removed when this shape was adopted, so a scrape config pointed at
+a service would 404.
+
+```
+.NET services ─OTLP :4317─▶ otel-collector ─prometheus exporter :8889─scraped by─▶ Prometheus
+                                              └─otlp/traces──────────────────────▶ Jaeger
+                                     both read in Grafana (:3000)
+```
+
+- **Logs are deliberately NOT wired into telemetry.** The log sink stays OpenSearch (Serilog);
+  duplicating logs into the telemetry backend would mean two places to look during an incident.
+- **KNOWN GAP — the broker hop is not traced.** MassTransit's OpenTelemetry instrumentation is not
+  referenced, so trace context does not survive a publish/consume boundary: a trace spanning
+  Collector → queue → Annotator appears as **two unrelated traces**. Do not read traces as
+  evidence about end-to-end latency until that is fixed.
+- Monitoring is **not** a start-up dependency: no pipeline service has a `depends_on` on the
+  collector, so a collector that is down costs observability only — the exporter drops and logs.
+- Config lives in `docker/monitoring/` (collector, Prometheus, Grafana provisioning) and the five
+  services are wired in `docker-compose.dev.yml`. Image tags are pinned and were confirmed to exist
+  upstream; the stack was started and verified live on 2026-12-27 (all three Prometheus targets up).
+
+**DI invariant — bites twice in this codebase.** MassTransit registers `IPublishEndpoint`
+**scoped**, and handlers are registered scoped. A `BackgroundService` is a singleton
+`IHostedService`, so injecting either directly is a captive dependency that **DI validation
+rejects outright**: the host fails to build with *"Cannot consume scoped service
+'MassTransit.IPublishEndpoint' from singleton"*. Validation is ON in Development, so such a
+service is unbuildable there. Both publish-capable workers therefore take `IServiceScopeFactory`
+and resolve the publisher from a scope per cycle/tick (`CollectWorker`, `RetryAnnotateWorker`).
+Note that switching a service from `Host.CreateApplicationBuilder` to
+`WebApplication.CreateBuilder` — done to all eight here, for the probes above — **turns that
+validation on**, so it surfaces any such violation at start-up rather than in review.
+
 ## 4. Per-service behavior spec
 
-### 4.1 Collector (Worker SDK, no HTTP)
+### 4.1 Collector (Web SDK — serves `/health`; K8s CronJob)
 
-- `CollectWorker` waits for a RabbitMQ round-trip (250 ms poll, 60 s fail-open), then loops:
-  `CollectArticlesCommand` → sleep `PollingIntervalMinutes` (>0) else `PollingIntervalHours` (default 6 h). **Not** a K8s cron in code — the loop is in-process.
+- `CollectWorker` waits for a RabbitMQ round-trip (250 ms poll, 60 s fail-open), then runs one
+  `CollectArticlesCommand` cycle. `Collector:PollingIntervalMinutes` unset/0 → **stop the host and
+  exit** (a failed cycle sets `Environment.ExitCode = 1`, so the K8s Job reports it); `>0` → repeat
+  on that interval, which is the shape the dev compose uses. **It is a K8s CronJob**
+  (`k8s/22-collector.yaml`, `*/30 * * * *`, `concurrencyPolicy: Forbid`).
 - Each cycle: `Parallel.ForEachAsync` over all `ISourceReader`s, degree `MaxParallelSources`.
   Per source: conditional fetch (`If-None-Match`/`If-Modified-Since`, 304 → skip) →
   `InsertUniqueAsync` (`ON CONFLICT (url_hash) DO NOTHING`) → publish `ArticleCollected`
@@ -323,12 +390,15 @@ counted quotes and made a 100%-failed run look like a free day.
     exists.
   - `source_cache.updated_at` is **last write, not last success** — a 304, a 429 and a 200 all bump
     it. Read `next_attempt_at`, not `updated_at`, to decide whether a source is being harvested.
-- **Every source type still shares one global polling interval** (`Collector:PollingIntervalMinutes`,
-  else `Collector:PollingIntervalHours`, default 6 h). Cadence is a *floor under* that interval, not a
-  replacement for it. Design:
+- **Cadence is the schedule; the CronJob interval is only its floor.** Nothing can be fetched more
+  often than `*/30 * * * *` allows, so 30 min was chosen as the tightest seeded cadence (guardian).
+  RSS rows are pinned to `cadence_minutes = 60` by `docker/seed-collector.sql` rather than left
+  NULL — NULL means "unscheduled", i.e. polled on whatever interval the CronJob happens to use.
+  Tightening the schedule spends no extra provider quota: `ConditionalFetcher` skips a source whose
+  `next_attempt_at` is still ahead **before** opening a connection. Design:
   [`docs/superpowers/specs/2026-12-22-news-source-cadence-design.md`](./docs/superpowers/specs/2026-12-22-news-source-cadence-design.md).
 
-### 4.2 Annotator (Worker SDK, no HTTP)
+### 4.2 Annotator (Web SDK — serves `/health`)
 
 - `AnnotateConsumer` (`IConsumer<ArticleCollected>`, queue "annotator", concurrency 1) →
   dispatcher `AnnotateCommand(id)`.
@@ -347,12 +417,12 @@ counted quotes and made a 100%-failed run look like a free day.
   60 / 10 / 20). `failed` is deliberately **not** swept. **No retry cap** (documented
   `shortcut:` in code).
 
-### 4.3 Search (Web SDK — the only HTTP service)
+### 4.3 Search (Web SDK — the query API)
 
 - Query-only since the Indexer split: handlers call `ISearchRepository.SearchAsync` and the
   by-id route reads Postgres. No consumer lives here any more.
 
-### 4.3b Indexer (Worker SDK — added 2026-12-23)
+### 4.3b Indexer (Web SDK — serves `/health`; added 2026-12-23)
 
 - See §3.1. `IndexerConsumer` on `AnnotatorDoneMessage`: reload article from Postgres →
   `searchRepository.IndexAsync`. Facet casing: DB/LLM side PascalCase vs lowercase reader was
@@ -702,3 +772,19 @@ reasoning is not lost and a later pass does not "fix" them by accident.
   this session. Rendered and checked on six palette surfaces: search in ink / paper / lagoon,
   admin in ledger / terminal / graphite. Observed index volume that day: **430–436 articles**,
   far below the "~2000 per cycle" figure stated in `CLAUDE.md` (gap 29).
+- **Observability, runtime-verified 2026-12-27** (the first part of this project's telemetry to be
+  observed rather than read):
+  - The monitoring stack was **started for real** — five containers, all pinned tags confirmed to
+    exist upstream by `docker manifest inspect`. Prometheus reports **all three scrape targets up**
+    (`otel-collector:8889`, `postgres-exporter:9187`, `rabbitmq:15692`) with ~590 metric names
+    loaded, including 192 RabbitMQ/Erlang and 347 Postgres ones.
+  - **`rabbitmq:3.13-management` enables `rabbitmq_prometheus` by default** — verified by running
+    that image and fetching `:15692/metrics` (153 `rabbitmq*` series), not read off a pricing page
+    or a blog post. An earlier note in `prometheus.yml` claimed the opposite and was wrong.
+  - Grafana provisioned **both** datasources without any manual setup, confirmed over its API
+    (`Prometheus` default + `Jaeger`).
+  - The `/health/ready` probes answer **200** on a running service, and `annotator-retry` was
+    observed to exit(1) on the DI captive dependency and to come up healthy after the fix.
+  - **Not verified:** no trace has been observed end-to-end — the MassTransit instrumentation gap
+    means the broker hop is untraced, and no service had been emitting OTLP when the stack was
+    first started. The frontend suites were not re-run for this change.

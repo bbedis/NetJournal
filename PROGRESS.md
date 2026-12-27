@@ -1,10 +1,58 @@
 # NetJournal Progress Report
 
-**Last Updated:** 2026-12-22  
-**Status:** **335 backend tests / 0 failures** (9 suites), **120 frontend unit tests / 0 failures**.
-Work is on `main` — `feat/market-admin-console` is merged and its remote branch was deleted after
-the merge. The source registry, per-provider cadence and the
-quota gate are implemented and seeded — see the 2026-12-22 section below.
+**Last Updated:** 2026-12-27  
+**Status:** **397 backend tests / 0 failures** (12 suites). Frontend unit tests were **not**
+re-run this session — the 120/0 figure in the 2026-12-22 section still stands unverified.
+Observability shipped: OTel → Collector → Prometheus + Jaeger, read in Grafana, with `/health`
+probes on all eight services. See the 2026-12-27 section below.
+
+---
+
+## 2026-12-27 — Observability: OTel, and health probes on all eight services
+
+Two things shipped together, because the second one is what made the first testable.
+
+**1. Health probes.** Every service — the six workers and the two APIs — is now a
+`WebApplication` rather than a generic `Host`, so each serves `GET /health/live` (probes nothing)
+and `GET /health/ready` (probes only the dependencies that service actually has). The wiring is
+written once in `NetJournal.Shared/Infrastructure/Health/NetJournalObservability.cs` instead of
+being copied into eight `Program.cs` files. Every Dockerfile installs `curl` and binds
+`ASPNETCORE_URLS=:8080`, because Kestrel otherwise defaults to `:5000` and the probe would target
+a port nothing listens on. The dev compose carries 13 healthchecks; **no pipeline service gates on
+another's health**, so these exist to make `compose ps` say *unhealthy*, not to order start-up.
+
+**2. Telemetry over OTLP.** `prometheus-net.AspNetCore` was **removed**; metrics now leave over
+OTLP to an OTel Collector, which republishes them for Prometheus to scrape and forwards traces to
+Jaeger. Grafana reads both. The point of the collector is the indirection: swapping the backend
+later is one config file, not eight `Program.cs` edits.
+
+- **Logs are deliberately not wired in.** The log sink stays OpenSearch (Serilog) — two sinks would
+  mean two places to look during an incident.
+- **Known gap, documented in code and SPEC §3.5:** MassTransit's OTel instrumentation is not
+  referenced, so trace context does not survive a publish/consume boundary. Collector → queue →
+  Annotator will appear as **two unrelated traces**. Not fixed.
+
+**A real bug this surfaced, and it was mine.** Switching a service from
+`Host.CreateApplicationBuilder` to `WebApplication.CreateBuilder` turns **DI scope validation on** in
+Development. `RetryAnnotateWorker` had always injected the scoped `MassTransit.IPublishEndpoint`
+into a singleton `BackgroundService` — a captive dependency `Host` never checked and
+`WebApplication` rejects at start-up, so `annotator-retry` exited(1) with *"Cannot consume scoped
+service"*. `CollectWorker` already documented this exact trap and took `IServiceScopeFactory`; the
+retry worker never got the same treatment. Fixed by resolving the publisher from a scope per sweep
+and passing it into `SweepAsync` as a parameter, which keeps the sweep unit-testable with a
+substituted publisher. **The blast radius was exactly one service** — the other `IPublishEndpoint`
+users are handlers, resolved scoped through the dispatcher, which is correct.
+
+**Two image choices corrected during this, both after checking rather than assuming:**
+`google/cadvisor` is an **abandoned** mirror (newest Docker Hub tag is from 2016) and was dropped
+from the plan; `jaegertracing/all-in-one` is **stale** (newest tag 1.76.0, 2025-12-03) — the
+maintained image is `jaegertracing/jaeger:2.23.0`.
+
+**One config bug found by actually starting it.** The collector refused to boot with
+*"'prometheusexporter.Config' has invalid keys: target_info"* — in 0.167.0 the `target_info` series
+is emitted **by default** and the config key was removed. Deleting the block fixed it. This is the
+kind of error that only a real `up` produces; the component names had been taken from the registry
+README until then.
 
 ---
 

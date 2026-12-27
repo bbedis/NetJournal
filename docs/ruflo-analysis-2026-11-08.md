@@ -2,7 +2,7 @@
 
 > Mission `msn_a8a2b159ec66827491ddc62f`. Fait uniquement sur preuves exécutées
 > cette session (build + `dotnet test`). Les items non vérifiés sont marqués
-> **[à vérifier]** — jamais affirmés comme faits (règle d'intégrité de `claude.md`).
+> **[à vérifier]** — jamais affirmés comme faits (règle d'intégrité de `CLAUDE.md`).
 
 ## ⚠️ CORRECTION (exécuté réellement, session 2026-11-08)
 
@@ -115,7 +115,7 @@ demande un Postgres levé.
   sur le consumer `annotator` (`Program.cs`) — sérialise les appels LLM (un 20B
   local ne supporte pas le parallèle). Annoter ~2000 articles = lent. Décision
   documentée ; à évaluer en perf (batching/backpressure).
-- **[à vérifier] — Règle In-Memory** : `claude.md` interdit l'In-Memory hors
+- **[à vérifier] — Règle In-Memory** : `CLAUDE.md` interdit l'In-Memory hors
   tests. Non vérifié cette session (à scanner : `InMemory`/`:memory:` en prod).
 
 ## 3. Tests qui échouent

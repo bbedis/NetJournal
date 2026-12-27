@@ -1,12 +1,12 @@
 # 📖 NetJournal — AI Context & Development Guidelines
-NetJournal is a news and financial monitoring application that collects roughly 2000 articles per cycle from free sources (RSS feeds, public APIs, simple scraping). Each article is enriched automatically by a local LLM (LM Studio, OpenAI-compatible; endpoint configurable via `Llm:Endpoint`) which extracts structured metadata: companies, people, countries, cities, events, dates and tags. That data is stored in PostgreSQL, then indexed in OpenSearch to allow advanced faceted search. The .NET 10 backend follows a microservices architecture and Clean Architecture, without MediatR (replaced by an in-house Dispatcher). The Angular 22 frontend offers a modern, fluid interface. Everything is orchestrated on Kubernetes (Deployments for collection, RabbitMQ workers for annotation and indexing). The goal is a fast, filtered news search engine, entirely autonomous and free.
+NetJournal is a news and financial monitoring application that collects roughly 2000 articles per cycle from free sources (RSS feeds, public APIs, simple scraping). Each article is enriched automatically by a local LLM (LM Studio, OpenAI-compatible; endpoint configurable via `Llm:Endpoint`) which extracts structured metadata: companies, people, countries, cities, events, dates and tags. That data is stored in PostgreSQL, then indexed in OpenSearch to allow advanced faceted search. The .NET 10 backend follows a microservices architecture and Clean Architecture, without MediatR (replaced by an in-house Dispatcher). The Angular 22 frontend offers a modern, fluid interface. Everything is orchestrated on Kubernetes (a CronJob for collection, RabbitMQ workers for annotation and indexing). Observability is OpenTelemetry: every service exposes `/health/live` and `/health/ready` and emits traces and metrics over OTLP to a Collector, which feeds Prometheus and Jaeger (read in Grafana); logs stay in OpenSearch. The goal is a fast, filtered news search engine, entirely autonomous and free.
 
 ## Project structure
 src/
 ├─ backend/
 │  ├─ NetJournal.sln
 │  ├─ NetJournal.Shared/          # domain + app + infra: Dispatcher, repos, abstractions
-│  ├─ NetJournal.Collector/       # K8s Deployment: harvester (in-code loop, no CronJob)
+│  ├─ NetJournal.Collector/       # K8s CronJob: one harvest cycle per invocation, then exits
 │  ├─ NetJournal.Annotator/       # MassTransit consumer: LLM enrichment
 │  ├─ NetJournal.Indexer/         # MassTransit worker: IndexerConsumer -> OpenSearch
 │  ├─ NetJournal.Search/          # Search HTTP API (query-only; indexing lives in Indexer)
