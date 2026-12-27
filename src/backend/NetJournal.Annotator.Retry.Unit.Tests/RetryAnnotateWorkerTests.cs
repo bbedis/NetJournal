@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Annotator.Retry.Worker;
@@ -33,10 +34,10 @@ public class RetryAnnotateWorkerTests
 
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(),
+            repo, Substitute.For<IServiceScopeFactory>(), Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
-        var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
+        var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, publish, CancellationToken.None);
 
         swept.Should().Be(1);
         await publish.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == pending.Id), Arg.Any<CancellationToken>());
@@ -58,10 +59,10 @@ public class RetryAnnotateWorkerTests
             .Throws(new InvalidOperationException("broker blip"));
 
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(),
+            repo, Substitute.For<IServiceScopeFactory>(), Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
-        var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
+        var swept = await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, publish, CancellationToken.None);
 
         swept.Should().Be(1);
         await publish.Received(1).Publish(Arg.Is<ArticleCollected>(m => m.ArticleId == ok.Id), Arg.Any<CancellationToken>());
@@ -75,13 +76,13 @@ public class RetryAnnotateWorkerTests
             .Returns(Array.Empty<Article>());
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(),
+            repo, Substitute.For<IServiceScopeFactory>(), Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
         var window = TimeSpan.FromMinutes(15);
         var cutoff = DateTime.UtcNow - window;
 
-        await worker.SweepAsync(window, 42, CancellationToken.None);
+        await worker.SweepAsync(window, 42, publish, CancellationToken.None);
 
         // The swept status is drained with the age cutoff and the batch size.
         await repo.Received(1).GetByStatusAsync("pending_annotation", 42, Arg.Is<DateTime?>(d => d.HasValue && Math.Abs((d.Value - cutoff).TotalSeconds) < 5), Arg.Any<CancellationToken>());
@@ -99,10 +100,10 @@ public class RetryAnnotateWorkerTests
             .Returns(Array.Empty<Article>());
         var publish = Substitute.For<IPublishEndpoint>();
         var worker = new RetryAnnotateWorker(
-            repo, publish, Substitute.For<IConfiguration>(),
+            repo, Substitute.For<IServiceScopeFactory>(), Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<RetryAnnotateWorker>.Instance);
 
-        await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, CancellationToken.None);
+        await worker.SweepAsync(TimeSpan.FromMinutes(15), 50, publish, CancellationToken.None);
 
         await repo.DidNotReceive().GetByStatusAsync("failed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
         await repo.DidNotReceive().GetByStatusAsync("skipped", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());

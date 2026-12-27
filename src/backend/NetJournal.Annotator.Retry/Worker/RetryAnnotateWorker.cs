@@ -31,10 +31,16 @@ namespace NetJournal.Annotator.Retry.Worker;
 ///     env must not loop forever, so one-pass is what an unset value gives.
 ///   Retry:IntervalMinutes &gt; 0   → repeat on that interval, for the dev compose where there
 ///     is no CronJob (compose sets it explicitly, so it keeps looping).
+///
+/// <see cref="IPublishEndpoint"/> is deliberately NOT injected: MassTransit registers it SCOPED
+/// while a BackgroundService is a singleton IHostedService, and DI validation rejects that
+/// combination outright — the host fails to build with "Cannot consume scoped service
+/// 'MassTransit.IPublishEndpoint' from singleton". It is resolved from a scope per sweep instead,
+/// the same shape <c>CollectWorker</c> uses.
 /// </remarks>
 public class RetryAnnotateWorker(
     IArticleRepository repo,
-    IPublishEndpoint publish,
+    IServiceScopeFactory scopes,
     IConfiguration config,
     IHostApplicationLifetime lifetime,
     ILogger<RetryAnnotateWorker> logger)
@@ -59,7 +65,11 @@ public class RetryAnnotateWorker(
         {
             try
             {
-                await SweepAsync(TimeSpan.FromMinutes(staleMinutes), batchSize, ct);
+                // One scope per sweep: the publisher is scoped, this worker is not.
+                using var scope = scopes.CreateScope();
+                await SweepAsync(
+                    TimeSpan.FromMinutes(staleMinutes), batchSize,
+                    scope.ServiceProvider.GetRequiredService<IPublishEndpoint>(), ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -101,8 +111,13 @@ public class RetryAnnotateWorker(
     /// re-announce each as an <see cref="ArticleCollected"/>. Extracted from the loop so the sweep
     /// logic is unit-testable without a running host. Per-row publish is isolated so one bad row
     /// (e.g. a transient publish failure) does not drop the rest of the batch.
+    ///
+    /// The publisher is a PARAMETER, not a dependency: the caller resolves it from a DI scope
+    /// because a singleton cannot hold a scoped service. Passing it in keeps the sweep testable
+    /// with a substituted publisher and no scope plumbing.
     /// </summary>
-    public async Task<int> SweepAsync(TimeSpan staleWindow, int batchSize, CancellationToken ct = default)
+    public async Task<int> SweepAsync(
+        TimeSpan staleWindow, int batchSize, IPublishEndpoint publish, CancellationToken ct = default)
     {
         var cutoff = DateTime.UtcNow - staleWindow;
         var swept = 0;

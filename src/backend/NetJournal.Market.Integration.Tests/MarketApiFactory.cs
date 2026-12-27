@@ -29,6 +29,12 @@ public sealed class MarketApiFactory : WebApplicationFactory<Program>
         // which is the developer's real broker when the main stack is up, and a test run
         // would then publish into it. The cost is MassTransit retrying in the background.
         Environment.SetEnvironmentVariable("ConnectionStrings__RabbitMQ", "amqp://guest:guest@127.0.0.1:1/");
+        // Port 1 is never listening, for the same reason as the broker above. Program.cs throws when
+        // ConnectionStrings:Postgres is absent, so without this the host never builds and every test
+        // in this suite fails before it asserts anything. Nothing here probes /health/ready, so the
+        // dead port is never dialled — the check is registered, not run.
+        Environment.SetEnvironmentVariable("ConnectionStrings__Postgres",
+            "Host=127.0.0.1;Port=1;Database=netjournal;Username=netjournal;Password=netjournal");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
