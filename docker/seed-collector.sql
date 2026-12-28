@@ -133,17 +133,20 @@ INSERT INTO collector_source (type, url, name, rate_limit, provider_id) VALUES
   ('rss', 'https://www.ft.com/rss/home/international', 'FT Home', 5, NULL),
   ('rss', 'https://fr.investing.com/rss/news.rss', 'Investing.com FR', 5, NULL),
   ('news', 'https://api.marketaux.com/v1/news/all?symbols=AAPL,MSFT,NVDA,GOOGL,AMZN,META,TSLA&limit=3', 'Marketaux — tickers', 2, (SELECT id FROM market_provider WHERE name = 'marketaux')),
-  ('news', 'https://api.marketaux.com/v1/news/all?limit=3', 'Marketaux — tous sujets', 2, (SELECT id FROM market_provider WHERE name = 'marketaux')),
+  -- 2026-12-28 EN/FR: marketaux FR kept — the only FR feed verified to return finance-adjacent items (newsdata FR = general noise, thenewsapi FR = job ads).
+  ('news', 'https://api.marketaux.com/v1/news/all?limit=3&language=en', 'Marketaux — tous sujets', 2, (SELECT id FROM market_provider WHERE name = 'marketaux')),
+  ('news', 'https://api.marketaux.com/v1/news/all?language=fr&limit=3', 'Marketaux — FR', 2, (SELECT id FROM market_provider WHERE name = 'marketaux')),
   ('news', 'https://finnhub.io/api/v1/news?category=general', 'Finnhub — actualité générale', 2, (SELECT id FROM market_provider WHERE name = 'finnhub')),
   ('news', 'https://content.guardianapis.com/search?section=business&show-fields=body,trailText&page-size=20', 'The Guardian — Business', 2, (SELECT id FROM market_provider WHERE name = 'guardian')),
   ('news', 'https://content.guardianapis.com/search?section=technology&show-fields=body,trailText&page-size=20', 'The Guardian — Technology', 2, (SELECT id FROM market_provider WHERE name = 'guardian')),
   ('news', 'https://newsdata.io/api/1/latest?category=business&language=en', 'NewsData — Business (en)', 2, (SELECT id FROM market_provider WHERE name = 'newsdata')),
-  ('news', 'https://newsdata.io/api/1/latest?q=technology', 'NewsData — Technology', 2, (SELECT id FROM market_provider WHERE name = 'newsdata')),
+  ('news', 'https://newsdata.io/api/1/latest?q=technology&language=en', 'NewsData — Technology', 2, (SELECT id FROM market_provider WHERE name = 'newsdata')),
   -- Finance/business coverage added 2026-12-26. Each URL is the one probed live that day; the
   -- key is appended at request time and NEVER stored here (source_url is the source_cache key).
-  ('news', 'https://newsapi.org/v2/top-headlines?category=business&pageSize=20', 'NewsApi — Business', 2, (SELECT id FROM market_provider WHERE name = 'newsapi')),
-  ('news', 'http://api.mediastack.com/v1/news?categories=business&limit=20', 'Mediastack — Business', 2, (SELECT id FROM market_provider WHERE name = 'mediastack')),
-  ('news', 'https://api.thenewsapi.com/v1/news/all?categories=business&limit=20', 'TheNewsAPI — Business', 2, (SELECT id FROM market_provider WHERE name = 'thenewsapi')),
+  -- 2026-12-28: top-headlines?category=business returned car reviews; /v2/everything?q= verified financial. category= errors on /v2/everything, so q= is the filter.
+  ('news', 'https://newsapi.org/v2/everything?q=stock%20market&language=en&pageSize=20', 'NewsApi — Business', 2, (SELECT id FROM market_provider WHERE name = 'newsapi')),
+  ('news', 'http://api.mediastack.com/v1/news?categories=business&languages=en&limit=20', 'Mediastack — Business', 2, (SELECT id FROM market_provider WHERE name = 'mediastack')),
+  ('news', 'https://api.thenewsapi.com/v1/news/all?categories=business&language=en&limit=20', 'TheNewsAPI — Business', 2, (SELECT id FROM market_provider WHERE name = 'thenewsapi')),
   -- category=finance VERIFIED live 2026-12-26: /v1/latest-news?category=finance answered 200 with
   -- 20 articles tagged ['business','finance'] (stock-downgrade coverage). currentsapi is the only
   -- provider here with a dedicated "finance" category — the others top out at "business". Caveat:
