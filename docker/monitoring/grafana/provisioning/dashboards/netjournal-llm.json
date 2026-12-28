@@ -1,0 +1,83 @@
+{
+  "uid": "netjournal-llm",
+  "title": "NetJournal — LLM (client-side)",
+  "tags": ["netjournal", "llm"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-6h", "to": "now" },
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 0 },
+      "options": {
+        "mode": "markdown",
+        "content": "### Scope: client-side only\nEvery panel here reads the **http_client_\\*** metrics our own services emit over OTLP — call rate, latency and errors *as seen from NetJournal*. The LLM server itself (LM Studio / Ollama) exposes **no metrics endpoint** — verified 2026-12-27: `GET /metrics` on LM Studio returns HTTP 200 with an error-JSON body, not Prometheus text — so GPU load, queue depth and token throughput of the model server are **not** observable from this stack. LLM calls are identified by `server_address` (`host.docker.internal` = LM Studio :1234, `192.168.1.43` = Ollama :11434 on this stack); change the regex in each query if `Llm:Endpoint` moves."
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "LLM calls (last 1h)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(increase(http_client_request_duration_seconds_count{server_address=~\"host.docker.internal|192.168.1.43\"}[1h]))" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "429 + 5xx (last 1h)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(increase(http_client_request_duration_seconds_count{server_address=~\"host.docker.internal|192.168.1.43\",http_response_status_code=~\"429|5..\"}[1h]))" } ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Call rate by service & status",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum by (exported_job, http_response_status_code) (rate(http_client_request_duration_seconds_count{server_address=~\"host.docker.internal|192.168.1.43\"}[5m]))", "legendFormat": "{{exported_job}} {{http_response_status_code}}" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "p95 call latency",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_client_request_duration_seconds_bucket{server_address=~\"host.docker.internal|192.168.1.43\"}[5m])))", "legendFormat": "p95" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Error responses (429 / 5xx) by status",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 17 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum by (http_response_status_code) (rate(http_client_request_duration_seconds_count{server_address=~\"host.docker.internal|192.168.1.43\",http_response_status_code=~\"429|5..\"}[5m]))", "legendFormat": "{{http_response_status_code}}" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "In-flight calls by service",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 17 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "http_client_active_requests{server_address=~\"host.docker.internal|192.168.1.43\"}", "legendFormat": "{{exported_job}}" } ]
+    }
+  ]
+}
