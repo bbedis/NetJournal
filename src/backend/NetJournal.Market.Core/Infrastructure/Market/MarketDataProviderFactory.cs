@@ -79,6 +79,14 @@ public class MarketDataProviderFactory(IConfiguration config) : IMarketDataProvi
                     ResolveKey("ALPACA_API_KEY_ID"),
                     ResolveKey("ALPACA_API_SECRET"));
 
+            // Sparcero MiFID II (EU/UK delayed prices, 50k/day free). Symbol format MIC:ISIN —
+            // see SparceroDataProvider. Key = SPARCERO_API_KEY; attribution required on display.
+            case "sparcero":
+                return new SparceroDataProvider(
+                    MarketHttp.Create("https://mifid.sparcero.com/api/1.0"),
+                    "https://mifid.sparcero.com/api/1.0",
+                    ResolveKey("SPARCERO_API_KEY"));
+
             default:
                 throw new ArgumentException($"Unknown market provider: {providerName}", nameof(providerName));
         }

@@ -521,6 +521,8 @@ services:
       # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
       - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
       - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
+      # Sparcero MiFID II: EU/UK delayed (~15 min) prices, 50k/day free. Symbol format MIC:ISIN.
+      - SPARCERO_API_KEY=${SPARCERO_API_KEY:-}
       # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
@@ -602,6 +604,8 @@ services:
       # AlpacaDataProvider throw at call time naming them, rather than failing as a silent 401.
       - ALPACA_API_KEY_ID=${ALPACA_API_KEY_ID:-}
       - ALPACA_API_SECRET=${ALPACA_API_SECRET:-}
+      # Sparcero MiFID II: EU/UK delayed (~15 min) prices, 50k/day free. Symbol format MIC:ISIN.
+      - SPARCERO_API_KEY=${SPARCERO_API_KEY:-}
       # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc

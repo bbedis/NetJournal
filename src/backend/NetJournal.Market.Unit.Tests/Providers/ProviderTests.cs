@@ -367,7 +367,8 @@ public class ProviderTests
                 ["ALPHAVANTAGE_API_KEY"] = "k",
                 ["TIINGO_API_KEY"] = "k",
                 ["MARKETSTACK_API_KEY"] = "k",
-                ["FMP_API_KEY"] = "k"
+                ["FMP_API_KEY"] = "k",
+                ["SPARCERO_API_KEY"] = "k"
             })
             .Build();
         var factory = new MarketDataProviderFactory(config);
@@ -380,6 +381,7 @@ public class ProviderTests
         factory.Create("marketstack").ProviderName.Should().Be("marketstack");
         factory.Create("yahoo").ProviderName.Should().Be("yahoo");
         factory.Create("fmp").ProviderName.Should().Be("fmp");
+        factory.Create("sparcero").ProviderName.Should().Be("sparcero");
 
         var act = () => factory.Create("finnhub");
         act.Should().Throw<ArgumentException>();
@@ -717,6 +719,120 @@ public class ProviderTests
 
         ex.Message.Should().Contain("rate limited");
         ex.RetryAfter.Should().Be(TimeSpan.FromSeconds(12));
+    }
+
+    // ---------- MarketHttp ----------
+
+    // ---------- Sparcero (MiFID II, MIC:ISIN symbols) ----------
+
+    [Fact]
+    public async Task Sparcero_SkipsIncompleteBar_AndStoresLastCompletedClose()
+    {
+        // The 15-min delay keeps today's bar "incomplete" for a while after the session gate
+        // opens; storing it would persist an intraday print as the close. The walk must land
+        // on the previous completed bar instead.
+        var json = """
+            {"EUR":{"2026-12-28":{"o":79.05,"h":79.74,"l":79.04,"c":79.71,"v":558071,"incomplete":true},
+                   "2026-12-24":{"o":78.5,"h":79.08,"l":78.5,"c":78.89,"v":543944}}}
+            """;
+        var handler = new FakeHttpHandler(Ok(json));
+        var provider = new SparceroDataProvider(NewClient(handler), "https://example.test", "k1");
+        var instrumentId = Guid.NewGuid();
+
+        var quote = await provider.GetDailyQuoteAsync(instrumentId, "XPAR:FR0000120271");
+
+        quote.Provider.Should().Be("sparcero");
+        quote.QuoteDate.Should().Be(new DateOnly(2026, 12, 24));
+        quote.Close.Should().Be(78.89m);
+        quote.Open.Should().Be(78.5m);
+        quote.Volume.Should().Be(543944L);
+        // The eod bar carries no currency field; the root key does, and the wrapper does not
+        // dig it out — Currency stays null by design.
+        quote.Currency.Should().BeNull();
+        // MIC:ISIN must be split into isin + operatingVenue query params.
+        handler.Requests.Single().RequestUri!.Query.Should().Contain("isin=FR0000120271").And.Contain("operatingVenue=XPAR");
+    }
+
+    [Fact]
+    public async Task Sparcero_OnlyIncompleteBars_Throws()
+    {
+        var json = """{"EUR":{"2026-12-28":{"o":1,"h":1,"l":1,"c":1,"v":1,"incomplete":true}}}""";
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XPAR:FR0000120271"));
+
+        ex.Message.Should().Contain("no completed bar");
+    }
+
+    [Fact]
+    public async Task Sparcero_EmptyRoot_Throws()
+    {
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok("{}"))), "https://example.test", "k1");
+
+        var act = async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XPAR:FR0000120271");
+
+        await act.Should().ThrowAsync<MarketProviderException>();
+    }
+
+    [Fact]
+    public async Task Sparcero_MissingKey_ThrowsNamingTheEnvVar()
+    {
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok("{}"))), "https://example.test", "");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XPAR:FR0000120271"));
+
+        ex.Message.Should().Contain("SPARCERO_API_KEY");
+    }
+
+    [Fact]
+    public async Task Sparcero_BadSymbol_Throws()
+    {
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok("{}"))), "https://example.test", "k1");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "BNP.PA"));
+
+        ex.Message.Should().Contain("MIC:ISIN");
+    }
+
+    [Fact]
+    public async Task Sparcero_RateLimited_ThrowsWithRetryAfter()
+    {
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(RateLimited("30"))), "https://example.test", "k1");
+
+        var ex = ActThrows(async () => await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XPAR:FR0000120271"));
+
+        ex.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
+        ex.Message.Should().Contain("sparcero");
+    }
+
+    [Fact]
+    public async Task Sparcero_History_ReturnsCompletedBarsAscending()
+    {
+        var json = """
+            {"EUR":{"2026-12-24":{"o":78.5,"h":79.08,"l":78.5,"c":78.89,"v":543944},
+                   "2026-12-23":{"o":78.77,"h":79.14,"l":78.1,"c":79.03,"v":2243049}}}
+            """;
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quotes = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "XPAR:FR0000120271", new DateOnly(2026, 12, 20), new DateOnly(2026, 12, 28))).ToList();
+
+        quotes.Should().HaveCount(2);
+        quotes.Select(q => q.QuoteDate).Should().ContainInOrder(new DateOnly(2026, 12, 23), new DateOnly(2026, 12, 24));
+    }
+
+    [Fact]
+    public async Task Sparcero_History_KeepsIncompleteBars()
+    {
+        // Backfill wants the raw range; the incomplete-skip is a collect-time guard only.
+        var json = """{"EUR":{"2026-12-28":{"o":1,"h":1,"l":1,"c":2,"v":1,"incomplete":true}}}""";
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quotes = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "XPAR:FR0000120271", new DateOnly(2026, 12, 28), new DateOnly(2026, 12, 28))).ToList();
+
+        quotes.Should().HaveCount(1);
+        quotes[0].Close.Should().Be(2m);
     }
 
     // ---------- MarketHttp ----------

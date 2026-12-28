@@ -1,10 +1,79 @@
 # NetJournal Progress Report
 
-**Last Updated:** 2026-12-27  
-**Status:** **397 backend tests / 0 failures** (12 suites). Frontend unit tests were **not**
+**Last Updated:** 2026-12-28  
+**Status:** **400 backend tests / 0 failures** (12 suites). Frontend unit tests were **not**
 re-run this session — the 120/0 figure in the 2026-12-22 section still stands unverified.
 Observability shipped: OTel → Collector → Prometheus + Jaeger, read in Grafana, with `/health`
 probes on all eight services. See the 2026-12-27 section below.
+
+---
+
+## 2026-12-28 — Sparcero integrated: the European primary is live
+
+`SparceroDataProvider` (new wrapper, `Infrastructure/Market/Providers/`) + factory case +
+seed rows, applied to the running dev volume. Sparcero's MiFID II API answers with
+**~15-minute delayed EU/UK prices, 50,000 requests/day free** (read off the live
+`x-ratelimit` headers and the dashboard — 8 of 50,000 used at integration time, not the
+docs). It identifies instruments by **ISIN + operating MIC**, so `provider_symbol` is
+`MIC:ISIN` (e.g. `XPAR:FR0000131104` for BNP Paribas) — every ISIN was resolved live the
+same day via `mapper.sparcero.com` (ticker+MIC → ISIN, unambiguous), never from memory.
+
+**Sparcero is the PRIMARY source (position 0) for the 23 EU/UK equities it covers; Yahoo
+is the fallback (position 1); EODHD stays third (position 2) for the five that carry it**
+(MC.PA, TTE.PA, SAP.DE, HSBA.L, RR.L — ASML.AS never had an EODHD row). The promotion also
+flipped `market_instrument.provider_id` (the documented position-0 entry) from yahoo to
+sparcero for those 23, so the admin console shows the right primary. A position-swap UPDATE
+collided mid-statement (yahoo 0→1 while sparcero was still at 1), so the seed re-orders by
+**delete-then-reinsert** scoped to the promoted instruments — `DELETE 51` / `INSERT 0 51`,
+verified `position-0 ≠ sparcero` count = 0. **Not covered:** indices (sparcero is equities
+only) and Switzerland (UBSG.SW/NESN.SW/NOVN.SW stay yahoo-only — no CH venues).
+Rolls-Royce's XLON listing is `RR/` (2025 rebrand) — the ticker lookup 404s on the slash,
+so its ISIN came via `/isin/GB00B63H8491` and the listing was confirmed on XLON; Sanofi vs
+Santander (`SAN` on two exchanges) disambiguated by MIC.
+
+**The incomplete-bar guard:** Sparcero's 15-min delay means today's bar carries
+`"incomplete": true` for a while *after* the session gate opens — storing it would persist
+an intraday print as the close, the exact bug the gate exists to prevent. The quote path
+walks newest-first and skips incomplete bars (7-day lookback); history keeps every bar as
+returned. Verified live: Yahoo and Sparcero agree to the cent on BNP.PA for every completed
+day (12-22 93.99, 12-23 95.30, 12-24 95.51) and on TTE.PA (12-24 78.89).
+
+**Attribution (license condition, free plan):** "Market data by Sparcero" must be visible
+wherever this data is displayed. **The market-admin frontend does not show it yet** — that
+is an open follow-up, not shipped here.
+
+Seed applied to the live volume (provider row + 51 promoted chain rows + provider_id flip,
+all confirmed by query); market-collect image rebuilt and recreated earlier this session
+(healthy; the chain promotion is a DB-only change the worker re-reads each run, so no
+second rebuild). 8 new unit tests (skip-incomplete, only-incomplete throws, empty root,
+missing key, bad symbol, 429 retry-after, history ascending, history keeps incomplete) —
+full suite 400/0.
+
+---
+
+## 2026-12-28 — European expansion: universe 27 → 52 (banks, indices, blue chips)
+
+Data-only change to `docker/seed-market.sql`; no code moved. Two batches, 25 instruments.
+Batch 1 (9): BNP Paribas (`BNP.PA`), Société Générale (`GLE.PA`), Deutsche Bank (`DBK.DE`),
+Banco Santander (`SAN.MC`), UBS Group (`UBSG.SW`), EURO STOXX 50 (`^STOXX50E`), FTSE MIB
+(`FTSEMIB.MI`), IBEX 35 (`^IBEX`), AEX (`^AEX`). Batch 2 (16): Barclays (`BARC.L`),
+Crédit Agricole (`ACA.PA`), Intesa Sanpaolo (`ISP.MI`), UniCredit (`UCG.MI`), BBVA
+(`BBVA.MC`), Siemens (`SIE.DE`), Airbus (`AIR.PA`), AstraZeneca (`AZN.L`), Novo Nordisk
+(`NOVO-B.CO`), Shell (`SHEL.L`), Schneider Electric (`SU.PA`), Sanofi (`SAN.PA`), Hermès
+(`RMS.PA`), Swiss Market Index (`^SSMI`), FTSE 250 (`^FTMC`), OMX Copenhagen 25
+(`^OMXC25`). Every symbol was verified live on Yahoo the same day before seeding (HTTP 200
++ a closing price); spellings that 404'd were NOT seeded: `IBEX.MC` (the IBEX 35 is
+`^IBEX`), `ING.AS`, `^SX6P`/`^SXXP` (STOXX Europe 600), `^OMX30` (Stockholm). All 25 are
+Yahoo-only chains with exchange-session gates. **EODHD fallbacks deliberately deferred:**
+its 20/day budget had 15 calls used when batch 2 landed and 404s count against it —
+spellings get verified on a fresh quota day, then added as position-1 rows. No other
+free-tier provider can cover European equities (Tiingo US+CN with non-US 404s confirmed
+live; FMP non-US equities premium; TwelveData US/FX/crypto; Polygon/Alpaca US; Marketstack
+100/month deliberately out of daily chains; the AlphaVantage wrapper calls TIME_SERIES_DAILY,
+a US-only function). Applied to the running dev volume — 52 instruments / 84 chain rows
+confirmed by query. First quotes land after today's European close: the session gate holds
+gated instruments while their market is open, and the dev market-collect worker polls every
+20 minutes.
 
 ---
 
