@@ -1,0 +1,100 @@
+{
+  "uid": "netjournal-rabbitmq",
+  "title": "NetJournal — RabbitMQ",
+  "tags": ["netjournal", "rabbitmq"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-6h", "to": "now" },
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Ready messages",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 500 } ] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(rabbitmq_queue_messages_ready)" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Unacked messages",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(rabbitmq_queue_messages_unacked)" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Consumers",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(rabbitmq_global_consumers)" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Channels",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum(rabbitmq_channels)" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Ready backlog (all queues)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "rabbitmq_queue_messages_ready", "legendFormat": "ready" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Message rates (published / delivered / acked)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "sum(rate(rabbitmq_global_messages_published_total[5m]))", "legendFormat": "published" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "sum(rate(rabbitmq_global_messages_delivered_total[5m]))", "legendFormat": "delivered" },
+        { "refId": "C", "datasource": "Prometheus", "expr": "sum(rate(rabbitmq_global_messages_acknowledged_total[5m]))", "legendFormat": "acked" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Consumers (all queues)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "rabbitmq_queue_consumers", "legendFormat": "consumers" } ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Erlang memory & disk available",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "rabbitmq_process_resident_memory_bytes", "legendFormat": "resident memory" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "rabbitmq_disk_space_available_bytes", "legendFormat": "disk available" }
+      ]
+    }
+  ]
+}

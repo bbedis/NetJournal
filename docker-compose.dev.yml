@@ -173,12 +173,17 @@ services:
       # News providers (Type=news). Each line carries the NAME of the env var holding the key;
       # NewsReaderBuilder resolves the value via IConfiguration and puts it on the REQUEST url
       # only — SourceConfig.Url stays keyless because it is the source_cache key and is logged.
-      # A missing value is NOT a skipped source: the builder throws while DI resolves the
-      # reader, which takes the whole collector down at startup. Hence the :- defaults.
+      # A missing value skips just that source for the cycle (WRN in the worker log), it does
+      # not take the collector down. Hence the :- defaults: an unset key degrades, not dies.
+      # Every provider in docker/seed-collector.sql with an api_key_env needs a line here.
       - MARKETAUX_API_KEY=${MARKETAUX_API_KEY:-}
       - FINNHUB_API_KEY=${FINNHUB_API_KEY:-}
       - GUARDIAN_API_KEY=${GUARDIAN_API_KEY:-}
       - NEWDATA_API_KEY=${NEWDATA_API_KEY:-}
+      - NEWSAPI_API_KEY=${NEWSAPI_API_KEY:-}
+      - MEDIASTACK_API_KEY=${MEDIASTACK_API_KEY:-}
+      - THENEWSAPI_API_KEY=${THENEWSAPI_API_KEY:-}
+      - CURRENTSAPI_API_KEY=${CURRENTSAPI_API_KEY:-}
       # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc

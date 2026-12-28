@@ -1,0 +1,13 @@
+# Dashboard provisioning: every JSON in this folder is loaded at start and re-read every 30s.
+# UIDs are fixed so the dashboards survive restarts and can be linked from each other.
+apiVersion: 1
+
+providers:
+  - name: netjournal
+    folder: NetJournal
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/provisioning/dashboards

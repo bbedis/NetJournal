@@ -1,6 +1,6 @@
 # Prometheus — the metrics backend for the local stack.
 #
-# It scrapes three things and is scraped by nothing:
+# It scrapes four things (the fourth is itself, see the prometheus job below):
 #   1. the OTel Collector's prometheus exporter  → .NET service metrics and traces-adjacent counters
 #   2. postgres_exporter                         → connections, cache hit ratio, locks
 #   3. RabbitMQ's prometheus plugin               → queue depth, the metric that matters most here
@@ -21,6 +21,12 @@ scrape_configs:
   - job_name: otel-collector
     static_configs:
       - targets: ["otel-collector:8889"]
+
+  # Self-scrape. Prometheus's own health (TSDB head size, ingest rate, scrape loop) is
+  # otherwise invisible: nothing else in this stack reports on the reporter.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
 
   - job_name: postgres
     static_configs:

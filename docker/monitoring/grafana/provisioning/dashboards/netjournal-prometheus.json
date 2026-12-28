@@ -1,0 +1,99 @@
+{
+  "uid": "netjournal-prometheus",
+  "title": "NetJournal — Prometheus (self)",
+  "tags": ["netjournal", "prometheus"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-6h", "to": "now" },
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Head series",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "prometheus_tsdb_head_series" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Head chunks",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "prometheus_tsdb_head_chunks" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active queries",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "prometheus_engine_queries" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Targets up",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 4 } ] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none" },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "count(up == 1)" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "TSDB head series & chunks",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "prometheus_tsdb_head_series", "legendFormat": "head series" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "prometheus_tsdb_head_chunks", "legendFormat": "head chunks" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Sample ingest rate",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "rate(prometheus_tsdb_head_samples_appended_total[5m])", "legendFormat": "samples/s" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Prometheus process memory",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "process_resident_memory_bytes{job=\"prometheus\"}", "legendFormat": "resident" } ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Self scrape duration & config reload failures",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "scrape_duration_seconds{job=\"prometheus\"}", "legendFormat": "self scrape" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "rate(prometheus_target_scrape_pool_reloads_failed_total[5m])", "legendFormat": "reload failures" }
+      ]
+    }
+  ]
+}

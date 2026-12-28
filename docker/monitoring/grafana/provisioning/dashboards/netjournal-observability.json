@@ -1,0 +1,72 @@
+{
+  "uid": "netjournal-observability",
+  "title": "NetJournal — Observability (Collector & Targets)",
+  "tags": ["netjournal", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-6h", "to": "now" },
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Scrape targets",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": {},
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true }, "renameByName": { "Value": "up" } } }
+      ],
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "up", "format": "table", "instant": true } ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Scrape duration by job",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "scrape_duration_seconds", "legendFormat": "{{job}}" } ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Samples scraped by job",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "scrape_samples_scraped", "legendFormat": "{{job}}" } ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "OTel Collector (goroutines & heap)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [ { "matcher": { "id": "byName", "options": "heap inuse (bytes)" }, "properties": [ { "id": "unit", "value": "bytes" }, { "id": "custom.axisPlacement", "value": "right" } ] } ] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "go_goroutines", "legendFormat": "goroutines" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "go_memstats_heap_inuse_bytes", "legendFormat": "heap inuse (bytes)" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Prometheus exporter self-telemetry",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "rate(telemetry_scrape_size_bytes_sum[5m])", "legendFormat": "scraped bytes/s" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "rate(telemetry_scrape_encoded_size_bytes_sum[5m])", "legendFormat": "encoded bytes/s" }
+      ]
+    }
+  ]
+}

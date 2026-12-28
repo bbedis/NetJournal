@@ -1,0 +1,99 @@
+{
+  "uid": "netjournal-services",
+  "title": "NetJournal — .NET Services",
+  "tags": ["netjournal", "dotnet"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-6h", "to": "now" },
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP request rate by service & status",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum by (exported_job, http_response_status_code) (rate(http_server_request_duration_seconds_count[5m]))", "legendFormat": "{{exported_job}} {{http_response_status_code}}" } ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "p95 request latency by service",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "histogram_quantile(0.95, sum by (le, exported_job) (rate(http_server_request_duration_seconds_bucket[5m])))", "legendFormat": "{{exported_job}}" } ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "5xx error rate by service",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum by (exported_job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~\"5..\"}[5m]))", "legendFormat": "{{exported_job}}" } ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "GC heap size (gen2) by service",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "dotnet_gc_last_collection_heap_size_bytes{gc_heap_generation=\"gen2\"}", "legendFormat": "{{exported_job}}" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Thread pool queue length",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "dotnet_thread_pool_queue_length", "legendFormat": "{{exported_job}}" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Unhandled exceptions rate",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [ { "refId": "A", "datasource": "Prometheus", "expr": "sum by (exported_job) (rate(dotnet_exceptions_total[5m]))", "legendFormat": "{{exported_job}}" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Process CPU & working set",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [ { "matcher": { "id": "byName", "options": "memory (bytes)" }, "properties": [ { "id": "unit", "value": "bytes" }, { "id": "custom.axisPlacement", "value": "right" } ] } ] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "sum by (exported_job) (rate(process_cpu_seconds_total[5m]))", "legendFormat": "{{exported_job}} cpu" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "process_resident_memory_bytes", "legendFormat": "{{exported_job}} memory (bytes)" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Live connections (Kestrel / SignalR)",
+      "datasource": "Prometheus",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 0 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } },
+      "targets": [
+        { "refId": "A", "datasource": "Prometheus", "expr": "kestrel_active_connections", "legendFormat": "kestrel" },
+        { "refId": "B", "datasource": "Prometheus", "expr": "signalr_server_active_connections", "legendFormat": "signalr" }
+      ]
+    }
+  ]
+}

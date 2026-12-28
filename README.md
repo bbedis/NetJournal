@@ -226,9 +226,13 @@ Every service exposes two probes and emits telemetry over OTLP; **nothing scrape
 
 * `GET /health/live` — the process is up; probes nothing, so it stays green while a dependency is down.
 * `GET /health/ready` — the dependencies this service actually has (Postgres and/or OpenSearch).
-* Prometheus scrapes three targets: the OTel Collector's exporter (`:8889`), `postgres-exporter`,
-  and RabbitMQ's `rabbitmq_prometheus` plugin — which is **enabled by default** in
-  `rabbitmq:3.13-management`, verified live on 2026-12-27.
+* Prometheus scrapes four targets: the OTel Collector's exporter (`:8889`), `postgres-exporter`,
+  RabbitMQ's `rabbitmq_prometheus` plugin — which is **enabled by default** in
+  `rabbitmq:3.13-management`, verified live on 2026-12-27 — and Prometheus itself (self-scrape).
+* Six dashboards are provisioned from `docker/monitoring/grafana/provisioning/dashboards/`
+  (Pipeline, RabbitMQ, PostgreSQL, .NET Services, Observability, Prometheus self) into the
+  **NetJournal** folder; they load at start and re-read every 30 s. OpenSearch has no exporter
+  or Grafana datasource plugin in this stack, so it has no dashboard — a named gap, not an oversight.
 * **Logs are deliberately not in the telemetry stack** — they stay in OpenSearch via Serilog, so
   there is one place to look.
 * **Known gap:** MassTransit's OTel instrumentation is not referenced, so trace context does not
