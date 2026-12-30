@@ -1,4 +1,10 @@
-import { MarketInstrument, MarketQuote } from '../../shared/models/market.model';
+import {
+  MarketArticle,
+  MarketArticleInstrument,
+  MarketInstrument,
+  MarketNewsRef,
+  MarketQuote,
+} from '../../shared/models/market.model';
 
 // Pure helpers for the Markets page — no Angular, no HTTP, so the money math is unit-testable.
 
@@ -46,13 +52,25 @@ export function rangeWindow(range: MarketRange, today: Date): { from: string; to
 }
 
 /**
- * The window to fetch. Always at least a year wide, so the 1 Month and 1 Year columns keep a
- * base even when the chart is showing 1M — otherwise switching range would blank them.
+ * Slack under the year floor. The 1 Month / 1 Year columns measure back from the NEWEST stored
+ * quote, which trails today by a day or more — weekends, exchange holidays, collection lag. An
+ * anchored-on-today floor lands after that cutoff, so pctSince then reports "no history" for a
+ * column whose data is in the database. Verified live: the nine North America instruments lost
+ * their 1 Year figure to a one-day trail while the 43 that closed today kept theirs.
+ */
+const YEAR_FLOOR_SLACK_DAYS = 30;
+
+/**
+ * The window to fetch. Always at least a year plus the slack wide, so the 1 Month and 1 Year
+ * columns keep a base even when the chart is showing 1M — otherwise switching range would blank
+ * them, or blank them for whichever market happened to close last.
  */
 export function fetchWindow(range: MarketRange, today: Date): { from: string; to: string } {
   const year = rangeWindow('1Y', today);
+  const floor = new Date(`${year.from}T00:00:00Z`);
+  floor.setUTCDate(floor.getUTCDate() - YEAR_FLOOR_SLACK_DAYS);
   const wanted = rangeWindow(range, today);
-  return wanted.from < year.from ? wanted : year;
+  return wanted.from < year.from ? wanted : { from: isoDate(floor), to: year.to };
 }
 
 /** Quotes on or after the chart's range start — the fetched window is wider than the chart. */
@@ -174,6 +192,103 @@ export function performers(
     .slice(-count)
     .reverse();
   return { top, bottom };
+}
+
+// ---------------------------------------------------------------------------
+// Articles. The two rails and the source list are all derived from one published
+// list, so the selection rules live here rather than in the component.
+// ---------------------------------------------------------------------------
+
+/**
+ * `instruments` and `newsRefs` are jsonb columns the API serializes verbatim, so they
+ * arrive as strings. Malformed jsonb degrades to an empty list: a bad column must not
+ * take the whole article page down.
+ */
+export function parseJsonArray<T>(raw: string | null | undefined): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function articleInstruments(article: MarketArticle): MarketArticleInstrument[] {
+  return parseJsonArray<MarketArticleInstrument>(article.instruments);
+}
+
+export function articleSources(article: MarketArticle): MarketNewsRef[] {
+  return parseJsonArray<MarketNewsRef>(article.newsRefs).filter(ref => !!ref?.url);
+}
+
+/** The ticker the article was written about, taken from `topicKey` ("AMZN:2026-12-17"). */
+export function articleSymbol(article: MarketArticle): string {
+  return article.topicKey.split(':')[0] ?? article.topicKey;
+}
+
+/** The session the article is about, taken from `topicKey`. '' when the key carries no date. */
+export function articleDate(article: MarketArticle): string {
+  return article.topicKey.split(':')[1] ?? '';
+}
+
+/**
+ * Order both language versions of a note share: newest session first, then the ticker
+ * alphabetically. Deliberately NOT `publishedAt` — the model writes the EN and the FR pass
+ * seconds apart and interleaved, so a publication-time sort makes the language switcher
+ * change *which* articles are shown and not only their language. Subject date and symbol
+ * are the same in both languages, so the two lists agree.
+ */
+function bySubjectThenSymbol(a: MarketArticle, b: MarketArticle): number {
+  const byDate = articleDate(b).localeCompare(articleDate(a));
+  return byDate !== 0 ? byDate : articleSymbol(a).localeCompare(articleSymbol(b));
+}
+
+/**
+ * Siblings to show beside an article: the same ticker first, then the rest by subject date.
+ * Only 5 of the 14 tickers currently have siblings, so the tail carries most pages.
+ */
+export function relatedArticles(
+  all: MarketArticle[],
+  current: MarketArticle,
+  count: number,
+): MarketArticle[] {
+  const others = all.filter(a => a.id !== current.id);
+  const symbol = articleSymbol(current);
+  const same = others.filter(a => articleSymbol(a) === symbol).sort(bySubjectThenSymbol);
+  const rest = others.filter(a => articleSymbol(a) !== symbol).sort(bySubjectThenSymbol);
+  return [...same, ...rest].slice(0, count);
+}
+
+/**
+ * Plain-text preview of an article body for a list item. The body is HTML, so tags go and
+ * runs of whitespace collapse; the cut lands on a word boundary so the last word is never
+ * half a word. Returns '' for a body that is markup only.
+ */
+export function excerpt(html: string, maxChars = 160): string {
+  const text = html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= maxChars) return text;
+  const cut = text.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
+/**
+ * The two under the article. Deliberately disjoint from the rail: a reader who has just
+ * been shown five should not see the same five repeated two screens down.
+ */
+export function alsoInteresting(
+  all: MarketArticle[],
+  current: MarketArticle,
+  rail: MarketArticle[],
+  count: number,
+): MarketArticle[] {
+  const shown = new Set([current.id, ...rail.map(a => a.id)]);
+  return all.filter(a => !shown.has(a.id)).sort(bySubjectThenSymbol).slice(0, count);
 }
 
 export function groupByContinent(rows: InstrumentRow[]): { continent: string; rows: InstrumentRow[] }[] {

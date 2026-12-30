@@ -540,11 +540,13 @@ services:
     networks:
       - netjournal
 
+  # ── Market articles DISPATCHER: selects candidates and publishes, then exits. ──
+  # The producer half of the annotation shape. It never calls the LLM — it publishes one
+  # MarketArticleRequested per (topic, language) for market-articles-a/b to consume, so this
+  # service carries no Llm__* settings and needs no route to a model host.
   market-articles:
     image: ghcr.io/bbedis/netjournal-market-worker:latest
     pull_policy: if_not_present
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     environment:
       - DOTNET_ENVIRONMENT=Development
       - MARKET__RUNMODE=articles
@@ -557,9 +559,6 @@ services:
       - Market__Articles__TargetDate=${MARKET_ARTICLES_TARGET_DATE:-}
       # 0 = one pass then exit; positive repeats so a late quote is covered by the next pass.
       - Market__Articles__PollingIntervalMinutes=${MARKET_ARTICLES_INTERVAL_MINUTES:-20}
-      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
-      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
-      - Llm__ApiKey=${LLM_API_KEY:-none}
       # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
@@ -568,6 +567,87 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - netjournal
+
+  # ── Market article consumers A and B: the SAME image, two instances of one queue. ──
+  # The market half of the annotation shape: market-articles publishes, RabbitMQ is the load
+  # balancer, and each message goes to exactly one of these (Competing Consumers) — so nothing
+  # writes a draft twice and no routing code is needed. Both bind the `market-articles` queue
+  # with ConcurrentMessageLimit = 1, because one local model cannot serve parallel full-article
+  # generations; two instances give two slots in aggregate.
+  #
+  # ⚠ Same LOGICAL model on both, spelled per host, exactly as annotator-a/b are: LM Studio says
+  # `gpt-oss-20b`, Ollama says `gpt-oss:latest`. Pointing one at a genuinely different model
+  # would make a draft's prose depend on which host answered.
+  market-articles-a:
+    image: ghcr.io/bbedis/netjournal-market-articles:latest
+    build:
+      context: .
+      dockerfile: docker/MarketArticles.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    # Reach the host's LM Studio from inside the container.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      # The movement gate, re-read here: a rewrite ignores it (the article already qualified),
+      # a fresh draft honours it. Same default as the dispatcher.
+      - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
+      - Llm__Endpoint=${LLM_ENDPOINT:-http://host.docker.internal:1234/v1}
+      - Llm__Model=${LLM_MODEL:-gpt-oss-20b}
+      - Llm__ApiKey=${LLM_API_KEY:-none}
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - netjournal
+
+  market-articles-b:
+    image: ghcr.io/bbedis/netjournal-market-articles:latest
+    build:
+      context: .
+      dockerfile: docker/MarketArticles.Dockerfile
+    pull_policy: if_not_present
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+      - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
+      - ConnectionStrings__OpenSearch=http://opensearch:9200
+      - Market__Articles__MinChangePct=${MARKET_ARTICLES_MIN_CHANGE_PCT:-2}
+      - Llm__Endpoint=${LLM_B_ENDPOINT:-http://192.168.1.43:11434/v1}
+      - Llm__Model=${LLM_B_MODEL:-gpt-oss:latest}
+      - Llm__ApiKey=${LLM_B_API_KEY:-ollama} # Ollama ignores it, but the client requires a value
+      # OTLP: this service emits; the collector decides where it lands (docker/monitoring).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/health/ready || exit 1"]
       interval: 10s

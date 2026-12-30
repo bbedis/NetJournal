@@ -5,7 +5,7 @@ import {
 } from '@angular/common/http/testing';
 import { HttpRequest, HttpErrorResponse, HttpClient, provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
 import { throwError } from 'rxjs';
-import { errorInterceptor, ProblemDetails } from './error.interceptor';
+import { errorInterceptor, InterceptedError, ProblemDetails } from './error.interceptor';
 
 describe('errorInterceptor', () => {
   let httpMock: HttpTestingController;
@@ -97,6 +97,23 @@ describe('errorInterceptor', () => {
 
     const req = httpMock.expectOne('/api/articles');
     req.flush({ random: 'data' }, { status: 500, statusText: 'Error' });
+  });
+
+  it('carries the status across so a caller can tell a 404 from a 500', () => {
+    // The interceptor replaces the HttpErrorResponse with a readable Error. Without the
+    // status on that Error, every caller sees one indistinguishable failure.
+    //
+    // The message is the fallback, not the API's: the Market API answers 404 with
+    // {"message": ...} and this interceptor only reads ProblemDetails' detail/title.
+    TestBed.inject(HttpClient).request(new HttpRequest('GET', '/api/articles')).subscribe({
+      error: (error: InterceptedError) => {
+        expect(error.status).toBe(404);
+        expect(error.message).toBe('An unexpected error occurred.');
+      },
+    });
+
+    const req = httpMock.expectOne('/api/articles');
+    req.flush({ message: 'Article non trouvé.' }, { status: 404, statusText: 'Not Found' });
   });
 
   it('should handle browser Error object', () => {

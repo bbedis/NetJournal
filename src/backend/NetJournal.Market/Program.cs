@@ -47,8 +47,13 @@ try
     // The consumer is registered here, not in Core: it holds IHubContext<MarketHub> and so
     // belongs to the web project. It rides along in the one AddMassTransit call Core makes —
     // MassTransit refuses a second one per container.
+    // The endpoint has to be declared here too: AddConsumer only registers the type, so without a
+    // ReceiveEndpoint nothing is ever bound to the message and Consume never runs — the hub stays
+    // silent while every console sits on a connected socket.
     builder.Services.AddMarketCore(builder.Configuration, builder.Environment,
-        x => x.AddConsumer<MarketChangedConsumer>());
+        x => x.AddConsumer<MarketChangedConsumer>(),
+        (cfg, context) => cfg.ReceiveEndpoint("market-changed", e =>
+            e.ConfigureConsumer<MarketChangedConsumer>(context)));
 
     builder.Services.AddValidatorsFromAssembly(typeof(ProviderRequestValidator).Assembly);
 
@@ -235,6 +240,46 @@ try
     {
         var articles = await dispatcher.QueryAsync(new GetArticlesQuery(), ct);
         return Results.Ok(articles);
+    });
+
+    // Published-only reads for the public app. Deliberately not a ?status= parameter: a public
+    // endpoint must not be one query string away from serving draft or rejected text.
+    app.MapGet("/api/market/articles/published", async (string? language, IDispatcher dispatcher, CancellationToken ct) =>
+    {
+        var articles = await dispatcher.QueryAsync(new GetPublishedArticlesQuery(language), ct);
+        return Results.Ok(articles);
+    });
+
+    // The home page rail: one note per subject, newest session first, each carrying the subject's
+    // move ON ITS OWN SESSION DATE and only those clearing the threshold. Not a ?status= style
+    // leak — the published filter and the selection are both the store's, see GetSubjectsAsync.
+    //
+    // `language` is required and checked here rather than left to the binder: a non-nullable
+    // string parameter is only an annotation at runtime, and the framework's own "not provided"
+    // answer for it is a 500 — a client mistake reported as a server fault.
+    app.MapGet("/api/market/articles/subjects", async (
+        string? language, decimal? minMovePct, int? count,
+        IDispatcher dispatcher, CancellationToken ct) =>
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return Results.BadRequest(new
+            {
+                message = "language is required: the rail carries one note per subject, so both languages at once is not a list.",
+            });
+        }
+
+        var subjects = await dispatcher.QueryAsync(
+            new GetArticleSubjectsQuery(language, minMovePct ?? 2m, Math.Clamp(count ?? 5, 1, 50)), ct);
+        return Results.Ok(subjects);
+    });
+
+    app.MapGet("/api/market/articles/{id:guid}", async (Guid id, IDispatcher dispatcher, CancellationToken ct) =>
+    {
+        var article = await dispatcher.QueryAsync(new GetPublishedArticleQuery(id), ct);
+        return article is null
+            ? Results.NotFound(new { message = "Article non trouvé." })
+            : Results.Ok(article);
     });
 
     app.MapPut("/api/market/articles/{id:guid}", async (Guid id, ArticleUpdateRequest request, IDispatcher dispatcher, CancellationToken ct) =>

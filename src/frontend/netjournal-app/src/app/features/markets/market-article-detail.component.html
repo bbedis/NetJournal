@@ -1,0 +1,84 @@
+<app-header />
+
+<div class="shell">
+  @if (loading()) {
+    <p class="state">Loading…</p>
+  } @else if (notFound()) {
+    <p class="state">Article not found.</p>
+    <button class="back-btn" type="button" (click)="goBack()">
+      <span class="material-icons" aria-hidden="true">arrow_back</span>
+      Back to Markets
+    </button>
+  } @else if (article(); as current) {
+    <button class="back-btn" type="button" (click)="goBack()">
+      <span class="material-icons" aria-hidden="true">arrow_back</span>
+      Back to Markets
+    </button>
+
+    <div class="layout">
+      <article class="article">
+        <div class="meta">
+          @if (symbol()) {
+            <span class="chip">{{ symbol() }}</span>
+          }
+          @for (instrument of instruments(); track instrument.symbol) {
+            <span class="chip">{{ instrument.name ?? instrument.symbol }}</span>
+          }
+          <span class="date">{{ sessionOf(current) }}</span>
+        </div>
+
+        <h1>{{ current.title }}</h1>
+
+        <!-- Body is HTML written by the model; Angular's sanitizer strips what it does not allow. -->
+        <div class="body" [innerHTML]="current.body"></div>
+      </article>
+
+      <aside class="rail">
+        @if (rail().length) {
+          <h2 class="rail-title">Read next</h2>
+          <ol class="rail-list">
+            @for (item of rail(); track item.id) {
+              <li>
+                <a class="rail-item" [routerLink]="['/markets/articles', item.id]">
+                  <span class="rail-date">{{ sessionOf(item) }}</span>
+                  <span class="rail-headline">{{ item.title }}</span>
+                  <span class="rail-excerpt">{{ previewOf(item) }}</span>
+                </a>
+              </li>
+            }
+          </ol>
+        }
+      </aside>
+    </div>
+
+    @if (below().length) {
+      <section class="below">
+        <h2 class="section">You may also like</h2>
+        <div class="below-list">
+          @for (item of below(); track item.id) {
+            <a class="card" [routerLink]="['/markets/articles', item.id]">
+              <span class="symbol">{{ symbolOf(item) }}</span>
+              <span class="title">{{ item.title }}</span>
+              <span class="date">{{ sessionOf(item) }}</span>
+            </a>
+          }
+        </div>
+      </section>
+    }
+
+    @if (sources().length) {
+      <section class="sources">
+        <h2 class="section">Sources</h2>
+        <ol>
+          @for (ref of sources(); track ref.url) {
+            <li>
+              <a [href]="ref.url" target="_blank" rel="noopener noreferrer">
+                {{ ref.title ?? ref.url }}
+              </a>
+            </li>
+          }
+        </ol>
+      </section>
+    }
+  }
+</div>

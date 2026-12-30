@@ -11,9 +11,11 @@ import { catchError, finalize, forkJoin, map, of, switchMap, Subscription } from
 import { ChartData, ChartOptions } from 'chart.js';
 import { BaseChartDirective } from 'ng2-charts';
 import { MarketService } from '@core/market.service';
-import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
+import { ArticleSubject, MarketArticle, MarketInstrument, MarketQuote } from '@shared/models/market.model';
 import { HeaderComponent } from '@shared/components/header/header.component';
+import { RouterLink } from '@angular/router';
 import {
+  excerpt,
   fetchWindow,
   groupByContinent,
   performers,
@@ -31,6 +33,15 @@ import {
 
 const SPARK_WIDTH = 120;
 const SPARK_HEIGHT = 28;
+/** How many articles the brick shows before the reader opens one. */
+const ARTICLES_SHOWN = 5;
+/**
+ * A subject only earns a slot if it moved at least this much, in per-cent, on the session the
+ * note is about. Absolute, so a fall counts. The bar lives with the query, not here: the API
+ * applies it before the rows are chosen, so a quiet day shortens the rail instead of filling it
+ * with notes that were never newsworthy.
+ */
+const MIN_MOVE_PCT = 2;
 
 /** One colour per comparison, assigned in the order they were picked — as Bloomberg's chips are. */
 const SERIES_COLORS = [
@@ -46,7 +57,7 @@ const SERIES_COLORS = [
 
 @Component({
   selector: 'app-markets',
-  imports: [HeaderComponent, BaseChartDirective],
+  imports: [HeaderComponent, BaseChartDirective, RouterLink],
   templateUrl: './markets.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
@@ -63,6 +74,31 @@ const SERIES_COLORS = [
       padding: var(--space-lg);
       max-width: 1400px;
       margin: 0 auto;
+    }
+
+    /* Board and rail side by side; the rail collapses under the board on a narrow screen. */
+    .board {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: var(--space-xl);
+      align-items: start;
+    }
+
+    .board-main {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-xl);
+      min-width: 0;
+    }
+
+    @media (max-width: 1000px) {
+      .board {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .articles-panel {
+        position: static;
+      }
     }
 
     /* Range switch lives in the header's projected slot. */
@@ -93,6 +129,85 @@ const SERIES_COLORS = [
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: var(--space-lg);
+    }
+
+    .articles-panel {
+      display: grid;
+      gap: var(--space-md);
+      align-content: start;
+      position: sticky;
+      top: var(--space-lg);
+    }
+
+    /* Named apart from .panel-head on purpose: that class belongs to the chart panel. */
+    .articles-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-md);
+    }
+
+    .articles-head h2 {
+      margin: 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .lang-switch {
+      display: flex;
+      gap: var(--space-xs);
+    }
+
+    /* A vertical list, not a row of cards: headline, preview, hairline between. */
+    .article-list {
+      display: grid;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .article-list li + li {
+      border-top: 1px solid var(--color-divider);
+    }
+
+    .article-card {
+      display: grid;
+      gap: 6px;
+      padding: var(--space-md) 0;
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .article-card .date {
+      display: flex;
+      align-items: baseline;
+      gap: var(--space-sm);
+      font-size: 0.75rem;
+      color: var(--color-muted);
+    }
+
+    /* The move is why the row is here: a rail that silently dropped quiet days would read as
+       missing data. The .up/.down colours are the board's, not a third pair of our own. */
+    .article-card .move {
+      margin-left: auto;
+      font-weight: 700;
+    }
+
+    .article-card .title {
+      font-size: 0.9375rem;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .article-card:hover .title {
+      color: var(--color-accent);
+      text-decoration: underline;
+    }
+
+    .article-card .excerpt {
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      color: var(--color-muted);
     }
 
     .performer-col h3 {
@@ -358,6 +473,13 @@ export class MarketsComponent implements OnInit, OnDestroy {
   readonly sortColumn = signal<SortColumn>('symbol');
   readonly sortDescending = signal(false);
 
+  // The AI-article brick. Its own language and its own load: switching the chart range must
+  // not refetch articles, and the brick is not derived from the quote board at all.
+  readonly articleLanguages = ['en', 'fr'] as const;
+  readonly articleLanguage = signal<'en' | 'fr'>('en');
+  readonly articleSubjects = signal<ArticleSubject[]>([]);
+  readonly articlesLoading = signal(false);
+
   readonly rows = computed(() => toRows(this.instruments(), this.quotesByInstrument()));
   /** Sorted, then searched — the search box filters by symbol or name, as Bloomberg's does. */
   readonly visibleRows = computed(() => {
@@ -395,6 +517,29 @@ export class MarketsComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.load();
+    this.loadArticles();
+  }
+
+  /**
+   * Refetches the brick for another language. Separate from `load()` on purpose: the board and
+   * the articles share no data, so neither should reload when the other changes.
+   */
+  setArticleLanguage(language: 'en' | 'fr'): void {
+    if (language === this.articleLanguage()) return;
+    this.articleLanguage.set(language);
+    this.loadArticles();
+  }
+
+  private loadArticles(): void {
+    this.articlesLoading.set(true);
+    this.market
+      .getArticleSubjects(this.articleLanguage(), MIN_MOVE_PCT, ARTICLES_SHOWN)
+      .pipe(
+        // An empty brick must not read as a failure of the whole page.
+        catchError(() => of([] as ArticleSubject[])),
+        finalize(() => this.articlesLoading.set(false)),
+      )
+      .subscribe(subjects => this.articleSubjects.set(subjects));
   }
 
   ngOnDestroy(): void {
@@ -444,6 +589,14 @@ export class MarketsComponent implements OnInit, OnDestroy {
   formatPct(pct: number | null): string {
     if (pct === null) return '—';
     return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
+  }
+
+  /** Template-facing: the threshold the rail is filtered by, for the empty-state wording. */
+  readonly minMovePct = MIN_MOVE_PCT;
+
+  /** Template-facing: plain-text preview under each rail headline. */
+  previewOf(article: MarketArticle): string {
+    return excerpt(article.body);
   }
 
   private load(): void {

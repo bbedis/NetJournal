@@ -58,7 +58,7 @@
       {{ healthLabel }}
     </span>
 
-    @if (lastRunLabel; as label) {
+    @if (lastRunLabel(); as label) {
       <span class="pill">
         <span class="dot" [class]="lastRunDot" aria-hidden="true"></span>
         Last run {{ label }}

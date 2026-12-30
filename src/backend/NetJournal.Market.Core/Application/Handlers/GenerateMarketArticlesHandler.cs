@@ -7,6 +7,7 @@ using NetJournal.Market.Application.Articles;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Domain.Abstractions;
 using NetJournal.Market.Domain.Entities;
+using NetJournal.Market.Domain.Messages;
 using NetJournal.Shared;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure.News;
@@ -15,23 +16,26 @@ using NetJournal.Shared.Infrastructure.Repositories;
 namespace NetJournal.Market.Application.Handlers;
 
 /// <summary>
-/// The article-writing pipeline (run mode `articles`, daily CronJob, spec §6). One pass:
+/// The article-dispatch pipeline (run mode `articles`, daily CronJob, spec §6). One pass:
 ///   1. select candidates — instruments whose quote on the target date moved at least
 ///      Market:Articles:MinChangePct (default 2 %) against the previous quote, commodities
 ///      and indices first;
-///   2. gather context from data we already hold — a 30-day quote window plus recent
-///      NetJournal headlines matching the instrument name (IArticleQuery, rule I1);
-///   3. one LLM pass per (topic, language) — each written in its own language, never
-///      translated, so both cite the same figures but read natively;
-///   4. post-generation numeric check flags figures not traceable to the supplied context;
-///   5. persist status='draft' with full provenance. Nothing publishes automatically.
+///   2. keep a candidate only when collected headlines explain the move — the quotes alone
+///      cannot say WHY a price moved, so an unexplained candidate is skipped, not guessed at;
+///   3. publish one <see cref="MarketArticleRequested"/> per (topic, language) still missing a
+///      row, and exit.
+/// <para>
+/// This is a producer only. The LLM pass, the numeric traceability check and the row write all
+/// happen in the article consumers (<c>NetJournal.Market.Articles</c>), which pull from one queue
+/// — the same shape as annotation. Each language is still written in its own language, never
+/// translated, so both cite the same figures but read natively.
+/// </para>
 /// </summary>
 public partial class GenerateMarketArticlesHandler(
     IMarketInstrumentRepository instruments,
     IMarketQuoteRepository quotes,
     IMarketArticleRepository articles,
     IArticleQuery news,
-    IMarketArticleWriter writer,
     IConfiguration config,
     IPublishEndpoint publisher,
     ILogger<GenerateMarketArticlesHandler> logger,
@@ -100,7 +104,7 @@ public partial class GenerateMarketArticlesHandler(
 
         if (histories.Count == 0)
         {
-            logger.LogInformation("Market articles: no quotes collected yet — nothing to write");
+            logger.LogInformation("Market articles: no quotes collected yet — nothing to dispatch");
             return new GenerateMarketArticlesResult(0, 0, 0);
         }
 
@@ -123,7 +127,7 @@ public partial class GenerateMarketArticlesHandler(
             return new GenerateMarketArticlesResult(0, 0, 0);
         }
 
-        int written = 0, unverified = 0, failures = 0, skipped = 0;
+        int queued = 0, skipped = 0;
 
         foreach (var candidate in candidates)
         {
@@ -132,7 +136,7 @@ public partial class GenerateMarketArticlesHandler(
 
             // Narrative context is REQUIRED, not best-effort: the quotes alone cannot say WHY a
             // price moved, so a candidate with no collected article is skipped rather than
-            // explained from market data alone.
+            // explained from market data alone. Deciding this here keeps doomed work off the queue.
             var refs = await SafeHeadlinesAsync(news, externalNews, candidate.Instrument, targetDate, logger, ct);
             if (refs.Count == 0)
             {
@@ -149,62 +153,20 @@ public partial class GenerateMarketArticlesHandler(
                 if (existing.Any(a => a.Language == language))
                     continue; // UNIQUE(topic_key, language) — already written, stay idempotent
 
-                try
-                {
-                    var context = BuildContext(candidate, targetDate, refs);
-                    var text = await writer.WriteAsync(BuildPrompt(language, candidate, targetDate, context), ct);
-                    var (title, body) = SplitTitleAndBody(text);
-
-                    var untraceable = CountUntraceableNumbers(body, context);
-                    if (untraceable > 0)
-                        unverified++;
-
-                    await articles.InsertAsync(new MarketArticle(
-                        Id: Guid.NewGuid(),
-                        TopicKey: topicKey,
-                        Language: language,
-                        Title: title,
-                        Body: body,
-                        Status: "draft",
-                        Model: writer.Model,
-                        Instruments: JsonSerializer.Serialize(new[]
-                        {
-                            new { symbol = candidate.Instrument.Symbol, name = candidate.Instrument.Name }
-                        }),
-                        NewsRefs: JsonSerializer.Serialize(refs.Select(r => new { title = r.Title, url = r.Url }))
-                    ), ct);
-
-                    written++;
-                    logger.LogInformation(
-                        "Market article drafted: {TopicKey} [{Language}] ({Untraceable} untraceable figure(s))",
-                        topicKey, language, untraceable);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // One bad topic/language must not abort the rest of the pass.
-                    failures++;
-                    logger.LogError(ex, "Market article failed: {TopicKey} [{Language}]", topicKey, language);
-                }
+                await publisher.Publish(new MarketArticleRequested(topicKey, language), ct);
+                queued++;
             }
         }
 
-        if (written == 0 && failures > 0)
-            throw new InvalidOperationException(
-                $"Market articles: all {failures} generation attempt(s) failed — nothing written");
-
         logger.LogInformation(
-            "Market articles pass finished: {Candidates} candidates, {Written} drafted, " +
-            "{Skipped} skipped for lack of sources, {Unverified} unverified",
-            candidates.Count, written, skipped, unverified);
+            "Market articles pass finished: {Candidates} candidates, {Queued} queued, " +
+            "{Skipped} skipped for lack of sources",
+            candidates.Count, queued, skipped);
 
-        // Drafts are on disk, so open consoles can be told there is something new to review.
+        // The queue now holds the work, so open consoles can be told something is in motion.
         await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Articles, ct);
 
-        return new GenerateMarketArticlesResult(candidates.Count, written, unverified);
+        return new GenerateMarketArticlesResult(candidates.Count, queued, skipped);
     }
 
     // ---------- candidate selection ----------
@@ -543,13 +505,15 @@ public partial class GenerateMarketArticlesHandler(
 
 /// <summary>
 /// Queues one rewrite (admin "Regenerate" button) and answers immediately. The pass itself —
-/// a full LLM call — runs in <see cref="MarketArticleRegenerator"/>; the request would otherwise
-/// hang for as long as the model takes. Drafts only: a published article is content, not a work
-/// in progress.
+/// a full LLM call — is published as a <see cref="MarketArticleRequested"/> for the article
+/// consumers to pick up; the request would otherwise hang for as long as the model takes, and an
+/// in-process task would die with the API. Drafts only: a published article is content, not a
+/// work in progress.
 /// </summary>
 public class RegenerateArticleCommandHandler(
     IMarketArticleRepository articles,
-    IMarketArticleRegenerator regenerator)
+    IPublishEndpoint publisher,
+    ILogger<RegenerateArticleCommandHandler> logger)
     : ICommandHandler<RegenerateArticleCommand, MarketArticle?>
 {
     // A marker older than this is a crashed process, not a running job. Without the escape a
@@ -567,8 +531,15 @@ public class RegenerateArticleCommandHandler(
             throw new BadRequestException($"Article {command.Id} is already being regenerated.");
 
         var startedAt = DateTime.UtcNow;
+        // Marked BEFORE publishing, so a consumer that picks the message up cannot reach the row
+        // before the marker exists — the console would otherwise never see the spinner.
         await articles.SetRegeneratingAsync(command.Id, startedAt, ct);
-        regenerator.Start(article with { RegeneratingAt = startedAt });
+        await publisher.Publish(
+            new MarketArticleRequested(article.TopicKey, article.Language, article.Id), ct);
+        // Announce the MARKER, not only the finished article. The consumer announces on completion,
+        // so without this the other consoles stay quiet for the whole LLM pass — and they cannot
+        // poll their way out either, since the poll is driven by the very marker they cannot see.
+        await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Regenerated, ct);
 
         return article with { RegeneratingAt = startedAt };
     }
@@ -585,114 +556,5 @@ public class RegenerateArticleCommandHandler(
         }
 
         return (parts[0], date);
-    }
-}
-
-/// <summary>
-/// Runs the rewrite off the request. Every dependency is a singleton, so the task holds them
-/// directly — no scope to open, and nothing is kept in memory that the row does not also record:
-/// <c>regenerating_at</c> is the durable evidence that a pass is in flight.
-/// </summary>
-public sealed class MarketArticleRegenerator(
-    IMarketInstrumentRepository instruments,
-    IMarketQuoteRepository quotes,
-    IMarketArticleRepository articles,
-    IArticleQuery news,
-    IMarketArticleWriter writer,
-    IPublishEndpoint publisher,
-    ILogger<MarketArticleRegenerator> logger,
-    INewsSource? externalNews = null) : IMarketArticleRegenerator
-{
-    /// <summary>Fire-and-forget. Never throws: a failed rewrite is logged and the row unmarked.</summary>
-    public void Start(MarketArticle article) => _ = Task.Run(() => RunAsync(article));
-
-    private async Task RunAsync(MarketArticle article)
-    {
-        var ct = CancellationToken.None;
-
-        try
-        {
-            var (symbol, date) = RegenerateArticleCommandHandler.SplitTopicKey(article.TopicKey);
-
-            var instrument = (await instruments.GetAllAsync(ct))
-                .FirstOrDefault(i => string.Equals(i.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
-            if (instrument is null)
-            {
-                logger.LogWarning(
-                    "Market article regeneration skipped: no instrument matches '{Symbol}'", symbol);
-                return;
-            }
-
-            var history = (await quotes.GetByInstrumentAsync(instrument.Id, ct))
-                .OrderBy(q => q.QuoteDate).ToList();
-
-            // 0 disables the movement gate: the article exists, so it qualified when it was
-            // written. What is re-read is the context, not the decision to write about it.
-            var candidate = GenerateMarketArticlesHandler.BuildCandidate(instrument, history, date, 0m);
-            if (candidate is null)
-            {
-                logger.LogWarning(
-                    "Market article regeneration skipped: no quote pair for {Symbol} around {Date}",
-                    symbol, date);
-                return;
-            }
-
-            // Same rule as the scheduled pass: a rewrite needs the collected articles that
-            // explain the move, not the quotes on their own.
-            var headlines = await GenerateMarketArticlesHandler.SafeHeadlinesAsync(
-                news, externalNews, instrument, date, logger, ct);
-            if (headlines.Count == 0)
-            {
-                logger.LogWarning(
-                    "Market article regeneration skipped: no collected article explains {TopicKey} — " +
-                    "refusing to rewrite from market data alone", article.TopicKey);
-                // The row is untouched, but the console still needs to hear about it so it can
-                // drop the "regenerating" state — the rewrite was canceled, not performed.
-                await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Regenerated, ct);
-                return;
-            }
-
-            var context = GenerateMarketArticlesHandler.BuildContext(candidate, date, headlines);
-
-            var text = await writer.WriteAsync(
-                GenerateMarketArticlesHandler.BuildPrompt(article.Language, candidate, date, context), ct);
-            var (title, body) = GenerateMarketArticlesHandler.SplitTitleAndBody(text);
-
-            // Provenance is rewritten with the content: the sources and the market window that
-            // produced THIS text, not the ones that produced the text being replaced.
-            await articles.SetRegeneratedAsync(
-                article.Id, title, body, writer.Model,
-                JsonSerializer.Serialize(new[]
-                {
-                    new { symbol = instrument.Symbol, name = instrument.Name }
-                }),
-                JsonSerializer.Serialize(headlines.Select(r => new { title = r.Title, url = r.Url })),
-                ct);
-
-            await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Regenerated, ct);
-
-            logger.LogInformation(
-                "Market article regenerated: {TopicKey} [{Language}] ({Untraceable} untraceable figure(s))",
-                article.TopicKey, article.Language,
-                GenerateMarketArticlesHandler.CountUntraceableNumbers(body, context));
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Market article regeneration failed: {TopicKey} [{Language}]",
-                article.TopicKey, article.Language);
-        }
-        finally
-        {
-            // Always clear the marker. A row left marked is a row the console can never rewrite.
-            try
-            {
-                await articles.SetRegeneratingAsync(article.Id, null, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Market article regeneration could not clear its marker: {Id}",
-                    article.Id);
-            }
-        }
     }
 }

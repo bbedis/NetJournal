@@ -11,6 +11,17 @@ export interface ProblemDetails {
   validationErrors?: Record<string, string[]>;
 }
 
+/**
+ * An error that has lost its HttpErrorResponse wrapper but kept the status code.
+ *
+ * The interceptor replaces the error with a plain Error carrying a readable message, which
+ * is what the UI shows — but it also threw away the status, so no caller could tell a 404
+ * from a 500. Carrying it across keeps "not found" branchable without re-reading the body.
+ */
+export interface InterceptedError extends Error {
+  status?: number;
+}
+
 export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
@@ -26,7 +37,9 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
       }
 
       console.error(`[HTTP ${error.status}] ${message}`);
-      return throwError(() => new Error(message));
+      const wrapped = new Error(message) as InterceptedError;
+      wrapped.status = error.status;
+      return throwError(() => wrapped);
     })
   );
 };

@@ -34,8 +34,8 @@ try
     builder.Services.AddSerilog();
     builder.Services.AddMarketCore(builder.Configuration, builder.Environment);
 
-    // One worker per pipeline: `collect` harvests quotes, `articles` writes drafts,
-    // `backfill` loads history once.
+    // One worker per pipeline: `collect` harvests quotes, `articles` dispatches article work to
+    // the queue, `backfill` loads history once.
     if (runMode == "articles")
         builder.Services.AddHostedService<MarketArticlesWorker>();
     else if (runMode == "backfill")

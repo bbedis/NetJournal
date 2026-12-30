@@ -723,4 +723,164 @@ public class MarketRepositoryTests : IAsyncLifetime
         (await _usage.CountCallsAsync(provider.Id, yesterday.AddDays(-1), today)).Should().Be(3);
         (await _usage.CountCallsAsync(provider.Id, today.AddDays(-5), today.AddDays(-5))).Should().Be(0);
     }
+
+    // ---------- rail subjects ----------
+    //
+    // The rail is one note per subject, carrying that subject's move on the session the note is
+    // about. These run against a real postgres because the rules under test — grouping, the
+    // threshold, the language-independent subject choice — are all SQL, not C#.
+
+    /// <summary>
+    /// A quoted subject: one instrument plus a close for every session listed, and a sentinel
+    /// close before the first so that session's move is measurable too.
+    /// </summary>
+    private async Task<MarketInstrument> SeedSubjectAsync(string symbol, params (DateOnly Date, decimal Close)[] sessions)
+    {
+        var (_, instrument) = await SeedProviderAndInstrumentAsync("eodhd-" + symbol, symbol);
+
+        await _quotes.UpsertAsync(new MarketQuote(
+            Guid.NewGuid(), instrument.Id, new DateOnly(2020, 1, 2),
+            1m, 1m, 1m, 100m, 1L, "USD", "eodhd", ToMicroseconds(DateTime.UtcNow)));
+
+        foreach (var (date, close) in sessions)
+        {
+            await _quotes.UpsertAsync(new MarketQuote(
+                Guid.NewGuid(), instrument.Id, date,
+                1m, 1m, 1m, close, 1L, "USD", "eodhd", ToMicroseconds(DateTime.UtcNow)));
+        }
+
+        return instrument;
+    }
+
+    /// <summary>A published note in both languages for one session of one subject.</summary>
+    private async Task SeedPublishedAsync(Guid instrumentId, string symbol, DateOnly session)
+    {
+        foreach (var language in new[] { "en", "fr" })
+        {
+            await _articles.InsertAsync(new MarketArticle(
+                Guid.NewGuid(), $"{symbol}:{session:yyyy-MM-dd}", language,
+                $"{symbol} {language}", "Corps", "published", "gpt-oss-20b", "[]", "[]"));
+        }
+    }
+
+    [Fact]
+    public async Task ArticleSubjects_TakesOneNotePerSubject_TheNewestSession()
+    {
+        // Three sessions for one ticker would otherwise take three of a five-row rail.
+        var instrument = await SeedSubjectAsync("BZ.F",
+            (new DateOnly(2026, 12, 23), 120m),
+            (new DateOnly(2026, 12, 28), 90m),
+            (new DateOnly(2026, 12, 29), 110m));
+
+        await SeedPublishedAsync(instrument.Id, "BZ.F", new DateOnly(2026, 12, 23));
+        await SeedPublishedAsync(instrument.Id, "BZ.F", new DateOnly(2026, 12, 28));
+        await SeedPublishedAsync(instrument.Id, "BZ.F", new DateOnly(2026, 12, 29));
+
+        var subjects = (await _articles.GetSubjectsAsync("en", 2m, 5)).ToList();
+
+        subjects.Should().HaveCount(1);
+        subjects[0].SessionDate.Should().Be(new DateOnly(2026, 12, 29));
+        subjects[0].Symbol.Should().Be("BZ.F");
+        // 110 against the 90 of the previous session.
+        subjects[0].MovePct.Should().BeApproximately(22.222m, 0.01m);
+    }
+
+    [Fact]
+    public async Task ArticleSubjects_DropsASubjectThatMovedLessThanTheThreshold()
+    {
+        var quiet = await SeedSubjectAsync("TTE.PA",
+            (new DateOnly(2026, 12, 17), 100m),
+            (new DateOnly(2026, 12, 18), 101m));   // +1%
+        var loud = await SeedSubjectAsync("NVDA",
+            (new DateOnly(2026, 12, 17), 100m),
+            (new DateOnly(2026, 12, 18), 103m));   // +3%
+
+        await SeedPublishedAsync(quiet.Id, "TTE.PA", new DateOnly(2026, 12, 18));
+        await SeedPublishedAsync(loud.Id, "NVDA", new DateOnly(2026, 12, 18));
+
+        var subjects = (await _articles.GetSubjectsAsync("en", 2m, 5)).ToList();
+
+        subjects.Should().HaveCount(1);
+        subjects[0].Symbol.Should().Be("NVDA");
+    }
+
+    [Fact]
+    public async Task ArticleSubjects_ThresholdIsAbsolute_SoAFallQualifies()
+    {
+        var instrument = await SeedSubjectAsync("ASML.AS",
+            (new DateOnly(2026, 12, 22), 1295.40m),
+            (new DateOnly(2026, 12, 23), 1254m));  // -3.2%
+
+        await SeedPublishedAsync(instrument.Id, "ASML.AS", new DateOnly(2026, 12, 23));
+
+        var subjects = (await _articles.GetSubjectsAsync("en", 2m, 5)).ToList();
+
+        subjects.Should().HaveCount(1);
+        subjects[0].MovePct.Should().BeLessThan(0m);
+    }
+
+    /// <summary>
+    /// The complaint this query exists to answer: the same subject in both languages, so the
+    /// switcher changes the words and never which notes are listed.
+    /// </summary>
+    [Fact]
+    public async Task ArticleSubjects_ListsTheSameSubjectsInEnglishAndFrench()
+    {
+        var nvda = await SeedSubjectAsync("NVDA",
+            (new DateOnly(2026, 12, 17), 100m),
+            (new DateOnly(2026, 12, 18), 111.75m));  // +11.75%
+        var msft = await SeedSubjectAsync("MSFT",
+            (new DateOnly(2026, 12, 17), 100m),
+            (new DateOnly(2026, 12, 18), 104m));     // +4%
+        var quiet = await SeedSubjectAsync("TTE.PA",
+            (new DateOnly(2026, 12, 17), 100m),
+            (new DateOnly(2026, 12, 18), 101m));     // +1%, dropped
+
+        await SeedPublishedAsync(nvda.Id, "NVDA", new DateOnly(2026, 12, 18));
+        await SeedPublishedAsync(msft.Id, "MSFT", new DateOnly(2026, 12, 18));
+        await SeedPublishedAsync(quiet.Id, "TTE.PA", new DateOnly(2026, 12, 18));
+
+        var en = (await _articles.GetSubjectsAsync("en", 2m, 5)).Select(s => s.Symbol).ToList();
+        var fr = (await _articles.GetSubjectsAsync("fr", 2m, 5)).Select(s => s.Symbol).ToList();
+
+        en.Should().BeEquivalentTo(["NVDA", "MSFT"]);
+        fr.Should().BeEquivalentTo(en);
+    }
+
+    [Fact]
+    public async Task ArticleSubjects_DropsASubjectWhoseMoveCannotBeMeasured()
+    {
+        // No close before the session: there is no previous close to differ against, so the move
+        // is unknown and the subject cannot clear the bar.
+        var (_, instrument) = await SeedProviderAndInstrumentAsync("eodhd-orphan", "ORPH");
+        await _quotes.UpsertAsync(new MarketQuote(
+            Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 18),
+            1m, 1m, 1m, 500m, 1L, "USD", "eodhd", ToMicroseconds(DateTime.UtcNow)));
+        await SeedPublishedAsync(instrument.Id, "ORPH", new DateOnly(2026, 12, 18));
+
+        var subjects = (await _articles.GetSubjectsAsync("en", 2m, 5)).ToList();
+
+        subjects.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ArticleSubjects_ATickerOnTwoProviders_ListsTheNoteOnce()
+    {
+        // market_instrument is UNIQUE (provider_id, symbol), so the same ticker can exist twice.
+        // An undeduplicated join would list the note once per provider.
+        var (_, quoted) = await SeedProviderAndInstrumentAsync("eodhd-dup", "DUP");
+        await SeedProviderAndInstrumentAsync("yahoo-dup", "DUP");   // same symbol, other provider
+
+        await _quotes.UpsertAsync(new MarketQuote(
+            Guid.NewGuid(), quoted.Id, new DateOnly(2020, 1, 2),
+            1m, 1m, 1m, 100m, 1L, "USD", "eodhd", ToMicroseconds(DateTime.UtcNow)));
+        await _quotes.UpsertAsync(new MarketQuote(
+            Guid.NewGuid(), quoted.Id, new DateOnly(2026, 12, 18),
+            1m, 1m, 1m, 130m, 1L, "USD", "eodhd", ToMicroseconds(DateTime.UtcNow)));
+        await SeedPublishedAsync(quoted.Id, "DUP", new DateOnly(2026, 12, 18));
+
+        var subjects = (await _articles.GetSubjectsAsync("en", 2m, 5)).ToList();
+
+        subjects.Should().HaveCount(1);
+    }
 }

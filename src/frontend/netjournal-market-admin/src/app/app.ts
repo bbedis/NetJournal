@@ -2,6 +2,7 @@ import {
   Component,
   HostListener,
   OnInit,
+  OnDestroy,
   inject,
   signal,
   ChangeDetectionStrategy,
@@ -31,7 +32,7 @@ const STORAGE_KEY = 'nj-market-palette';
   changeDetection: ChangeDetectionStrategy.Eager,
   templateUrl: './app.html',
 })
-export class App implements OnInit {
+export class App implements OnInit, OnDestroy {
   private api = inject(MarketApiService);
   private realtime = inject(MarketRealtimeService);
 
@@ -70,13 +71,28 @@ export class App implements OnInit {
       error: () => this.apiUp.set(false),
     });
     this.api.getRuns().subscribe({
-      next: (runs) =>
+      next: (runs) => {
         this.lastRun.set(
           runs.length ? [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] : null,
-        ),
+        );
+        this.refreshLastRunLabel();
+      },
       // A dead backend already shows in the health pill; the run pill just stays absent.
-      error: () => this.lastRun.set(null),
+      error: () => {
+        this.lastRun.set(null);
+        this.refreshLastRunLabel();
+      },
     });
+
+    // Minute resolution is all the pill shows, so a minute is all it needs to re-read.
+    this.tick = setInterval(() => this.refreshLastRunLabel(), 60_000);
+  }
+
+  ngOnDestroy() {
+    if (this.tick !== null) {
+      clearInterval(this.tick);
+      this.tick = null;
+    }
   }
 
   /** The live pill. A dead socket is shown as one, not left looking current. */
@@ -90,10 +106,25 @@ export class App implements OnInit {
     return up ? 'API reachable' : 'API unreachable';
   }
 
-  /** "3h ago · partial" — the comp's second header pill. */
-  get lastRunLabel(): string | null {
+  /**
+   * "3h ago · partial" — the comp's second header pill.
+   *
+   * STORED, not derived. Neither a getter nor a `computed` over a ticking clock survives dev-mode
+   * change detection: when the timer lands between Angular's check pass and its verify pass, the
+   * template re-reads a different string than the one it was just checked against — NG0100. A
+   * signal holding the finished label has a pure read path, so only `refreshLastRunLabel` can
+   * ever move it, and that runs from a callback rather than from a template read.
+   */
+  readonly lastRunLabel = signal<string | null>(null);
+  private tick: ReturnType<typeof setInterval> | null = null;
+
+  private refreshLastRunLabel() {
     const run = this.lastRun();
-    if (!run) return null;
+    if (!run) {
+      this.lastRunLabel.set(null);
+      return;
+    }
+
     const mins = Math.round((Date.now() - new Date(run.startedAt).getTime()) / 60000);
     const ago =
       mins < 1
@@ -103,7 +134,7 @@ export class App implements OnInit {
           : mins < 60 * 24
             ? `${Math.round(mins / 60)}h ago`
             : `${Math.round(mins / (60 * 24))}d ago`;
-    return `${ago} · ${run.status}`;
+    this.lastRunLabel.set(`${ago} · ${run.status}`);
   }
 
   get lastRunDot(): string {

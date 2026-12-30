@@ -10,8 +10,9 @@ namespace NetJournal.Market.Worker;
 ///     process exits with a code — the K8s CronJob contract;
 ///   Market:Articles:PollingIntervalMinutes &gt; 0   → repeat on that interval, so a quote that
 ///     lands after a pass (a provider publishing late) is still covered by the next one.
-/// Each pass is idempotent: UNIQUE(topic_key, language) plus the existing-row check mean a
-/// re-run only writes what is genuinely missing, never a duplicate.
+/// Each pass is idempotent: the existing-row check means a re-run only queues what is genuinely
+/// missing. UNIQUE(topic_key, language) is the backstop — a consumer that races the queue still
+/// cannot write a duplicate row.
 /// </summary>
 public class MarketArticlesWorker(
     IDispatcher dispatcher,
@@ -49,8 +50,8 @@ public class MarketArticlesWorker(
             {
                 var result = await dispatcher.SendAsync(new GenerateMarketArticlesCommand(targetDate), ct);
                 logger.LogInformation(
-                    "Market articles complete: {Candidates} candidates, {Written} drafted, {Unverified} unverified",
-                    result.Candidates, result.ArticlesWritten, result.UnverifiedFigures);
+                    "Market articles dispatched: {Candidates} candidates, {Queued} queued, {Skipped} skipped",
+                    result.Candidates, result.Queued, result.Skipped);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

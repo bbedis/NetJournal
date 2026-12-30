@@ -70,9 +70,13 @@ graph TD
     Reconciler[NetJournal.IndexReconciler] -->|find rows claiming indexed| Postgres
     Reconciler -->|rewrite from row metadata, no LLM| OpenSearch
 
-    MarketWorker[NetJournal.Market.Worker <br> collect / articles / backfill] -->|MarketChangedMessage| RabbitMQ
+    MarketWorker[NetJournal.Market.Worker <br> collect / articles / backfill] -->|MarketArticleRequested <br> one per topic + language| RabbitMQ
     MarketWorker --> Postgres
-    RabbitMQ -->|consume| MarketAPI[NetJournal.Market API]
+    RabbitMQ -->|consume, queue 'market-articles' <br> 1 in-flight per host| MarketArticles[NetJournal.Market.Articles <br> N hosts on one queue]
+    MarketArticles -->|one LLM pass, one row| Postgres
+    MarketArticles -->|MarketChangedMessage <br> 'articles' or 'regenerated'| RabbitMQ
+    MarketAPI[NetJournal.Market API] -->|Regenerate button publishes <br> MarketArticleRequested| RabbitMQ
+    RabbitMQ -->|consume 'market-changed'| MarketAPI
     MarketAPI -->|SignalR push /hubs/market| Admin[market-admin console]
 
     Angular[netjournal-app <br> Angular 22] <-->|11. search & facets| SearchAPI[NetJournal.Search API <br> query-only]
@@ -102,31 +106,40 @@ graph TD
    - **Annotator.Retry** — a publish-only sweep (never scaled past one instance) that re-announces rows stuck in `pending_annotation` (a lost message, or a consumer that was down) as fresh `ArticleCollected` events, so the existing annotate path picks them up. The `failed` status is currently excluded from the sweep in code.
    - **IndexReconciler** — closes the gap between Postgres and OpenSearch: rows claiming `annotated`/`indexed` that the index never received are rewritten **from the metadata already on the row** (no LLM re-run, no meaning change). Batch-capped per pass (`Reconcile:BatchSize`).
 
-5. **Market pipeline** (`NetJournal.Market*`): the Market.Worker runs `collect` / `articles` / `backfill` runmodes and publishes a `MarketChangedMessage` whenever market data changes; the Market API consumes it and pushes the update to the admin console over SignalR (`/hubs/market`). See [Market Intelligence](#-market-intelligence).
+5. **Market pipeline** (`NetJournal.Market*`): quotes are collected as before, but *writing an article* is no longer done inside the process that decides an article is due.
+
+   - **The pass that asks** — `NetJournal.Market.Worker` (runmodes `collect` / `articles` / `backfill`) still decides which topics are due, but its `articles` runmode now publishes one `MarketArticleRequested` per (topic, language) that has no row yet, and stops. It performs no LLM call.
+   - **The hosts that write** — `NetJournal.Market.Articles` consumes `MarketArticleRequested` from the queue `market-articles`, with `ConcurrentMessageLimit = 1` per host for the same reason the Annotator pins it: one local model cannot serve parallel full-article generations. Throughput scales by adding hosts, not concurrency — `market-articles-a` and `market-articles-b` in compose are two instances of that one queue, and RabbitMQ is the load balancer (Competing Consumers), so no message is written twice and no routing code exists.
+   - **The admin's rewrite** — the console's Regenerate button publishes the same message with the `ArticleId` set, because the work is identical; only the sink differs. The API answers immediately and marks the row `regenerating_at` *before* publishing, so the console's spinner survives a reload.
+   - **What comes back** — the consumer announces on completion with a `MarketChangedMessage` (`articles`, or `regenerated`); the Regenerate path announces the marker as well as the finished article, so other consoles are not quiet for the whole LLM pass. The Market API consumes `MarketChangedMessage` from `market-changed` and pushes to the admin console over SignalR (`/hubs/market`).
+
+   Note the compose naming, which is not self-evident: the service called `market-articles` is the **publisher** (the Market.Worker image, `MARKET__RUNMODE=articles`), while `market-articles-a` / `-b` are the **consumers** (the Market.Articles image). See [Market Intelligence](#-market-intelligence).
 
 ---
 
 ## 📈 Market Intelligence
 
-`NetJournal.Market` is a second pipeline that reuses the collected news corpus. It ships as two
-images: `NetJournal.Market` (the API) and `NetJournal.Market.Worker` (the pipelines, sharing
-`NetJournal.Market.Core`). The worker picks its pipeline with `MARKET__RUNMODE`:
+`NetJournal.Market` is a second pipeline that reuses the collected news corpus. It ships as three
+images: `NetJournal.Market` (the API), `NetJournal.Market.Worker` (the pipelines, sharing
+`NetJournal.Market.Core`) and `NetJournal.Market.Articles` (the article consumers). The worker
+picks its pipeline with `MARKET__RUNMODE`:
 
 | Runmode | Image | What it does | Schedule |
 |---|---|---|---|
 | `collect` | worker | Pulls quotes for stocks, world indices and commodities from free providers | CronJob |
-| `articles` | worker | Writes the daily FR/EN notes for instruments that moved | CronJob |
+| `articles` | worker | Decides which topics are due and queues one `MarketArticleRequested` per (topic, language); writes nothing itself | CronJob |
 | `backfill` | worker | Loads five years of history once, then stops | CronJob |
 | *(none)* | api | Serves the management API the admin console talks to | Deployment |
+| *(none)* | articles | Consumes `MarketArticleRequested` and writes the note | Deployment (N hosts, one queue) |
 
 **How an article is written.** A candidate is only considered when its quote moved at least
-`Market:Articles:MinChangePct`. Before anything is written, the handler looks for collected
+`Market:Articles:MinChangePct`. Before anything is queued, the handler looks for collected
 articles that can explain the move — by instrument name and symbol, within a few days of the
 quote date, matching either the title or an annotation tag. If nothing is found it falls back
-to an external provider (GDELT, free and key-less); if that is empty too, **no article is
-written** and the candidate is skipped. The same rule guards regeneration: with no source, the
-rewrite is cancelled and a `MarketChanges.Regenerated` message is published so the console
-refreshes rather than showing a note invented from market data alone.
+to an external provider (GDELT, free and key-less); if that is empty too, **nothing is queued**
+and the candidate is skipped. The same rule guards regeneration: with no source, the rewrite is
+cancelled and a `MarketChanges.Regenerated` message is published so the console refreshes rather
+than showing a note invented from market data alone.
 
 The prompt asks for a dedicated section on *why* the move happened, and a cause may only be
 stated when a supplied source states it — naming that source. Every figure must be traceable
@@ -157,7 +170,8 @@ NetJournal/
 │   │   ├── NetJournal.Market/                 # Market management API
 │   │   ├── NetJournal.Market.Core/            # Market domain + pipelines, shared by the worker
 │   │   ├── NetJournal.Market.Worker/          # collect / articles / backfill runmodes
-│   │   └── *.Unit.Tests / *.Integration.Tests # 12 xUnit test projects
+│   │   ├── NetJournal.Market.Articles/        # market-articles consumer: one LLM pass per message
+│   │   └── *.Unit.Tests / *.Integration.Tests # 13 xUnit test projects
 │   └── frontend/
 │       ├── netjournal-app/                    # Angular 22 web application
 │       └── netjournal-market-admin/           # Angular 22 market admin console
@@ -229,10 +243,15 @@ Every service exposes two probes and emits telemetry over OTLP; **nothing scrape
 * Prometheus scrapes four targets: the OTel Collector's exporter (`:8889`), `postgres-exporter`,
   RabbitMQ's `rabbitmq_prometheus` plugin — which is **enabled by default** in
   `rabbitmq:3.13-management`, verified live on 2026-12-27 — and Prometheus itself (self-scrape).
-* Six dashboards are provisioned from `docker/monitoring/grafana/provisioning/dashboards/`
-  (Pipeline, RabbitMQ, PostgreSQL, .NET Services, Observability, Prometheus self) into the
-  **NetJournal** folder; they load at start and re-read every 30 s. OpenSearch has no exporter
-  or Grafana datasource plugin in this stack, so it has no dashboard — a named gap, not an oversight.
+* Seven dashboards are provisioned from `docker/monitoring/grafana/provisioning/dashboards/`
+  (Pipeline, RabbitMQ, PostgreSQL, .NET Services, Observability, Prometheus self, LLM client-side)
+  into the **NetJournal** folder; they load at start and re-read every 30 s. OpenSearch has no
+  exporter or Grafana datasource plugin in this stack, so it has no dashboard — a named gap, not
+  an oversight.
+* None of them hardcodes a service or a queue name: the .NET Services, RabbitMQ and Pipeline
+  panels group by `exported_job` or sum across every queue, so a new service or a new queue
+  appears without a dashboard edit. The one filter that does name something is the LLM
+  dashboard's `server_address`, which is the model host, not a service.
 * **Logs are deliberately not in the telemetry stack** — they stay in OpenSearch via Serilog, so
   there is one place to look.
 * **Known gap:** MassTransit's OTel instrumentation is not referenced, so trace context does not

@@ -61,117 +61,163 @@
       </div>
     </section>
 
-    <section class="chart-panel">
-      <div class="panel-head">
-        <h2>Comparison · % change over {{ range() }}</h2>
-        @if (chips().length > 0) {
-          <button type="button" class="range-btn" (click)="clearSelection()">
-            Clear ({{ chips().length }})
-          </button>
+    <div class="board">
+      <div class="board-main">
+        <section class="chart-panel">
+          <div class="panel-head">
+            <h2>Comparison · % change over {{ range() }}</h2>
+            @if (chips().length > 0) {
+              <button type="button" class="range-btn" (click)="clearSelection()">
+                Clear ({{ chips().length }})
+              </button>
+            }
+          </div>
+
+          <input
+            type="search"
+            class="compare-search"
+            placeholder="Add a comparison"
+            aria-label="Filter instruments"
+            [value]="search()"
+            (input)="onSearch($event)"
+          />
+
+          @if (chips().length > 0) {
+            <ul class="chips">
+              @for (chip of chips(); track chip.id) {
+                <li class="chip">
+                  <span class="swatch" [style.background]="chip.color"></span>
+                  <span class="symbol">{{ chip.symbol }}</span>
+                  <button
+                    type="button"
+                    class="chip-x"
+                    (click)="removeSelection(chip.id)"
+                    [attr.aria-label]="'Remove ' + chip.symbol + ' from the comparison'"
+                  >×</button>
+                </li>
+              }
+            </ul>
+          }
+
+          @if (chartData().datasets.length > 0) {
+            <div class="chart-wrap">
+              <canvas
+                baseChart
+                [type]="'line'"
+                [data]="chartData()"
+                [options]="chartOptions"
+                [legend]="false"
+              ></canvas>
+            </div>
+          } @else {
+            <p class="hint">Pick instruments below to overlay them here, rebased to % of the window start.</p>
+          }
+        </section>
+
+        @for (group of groups(); track group.continent) {
+          <section class="group">
+            <h3>{{ group.continent }}</h3>
+            <table class="table">
+              <thead>
+                <tr>
+                  @for (column of columns; track column.key) {
+                    <th [class.num]="column.numeric" [attr.aria-sort]="ariaSort(column.key)">
+                      <button type="button" class="sort-btn" (click)="toggleSort(column.key)">
+                        {{ column.label }}<span class="caret">{{ caret(column.key) }}</span>
+                      </button>
+                    </th>
+                  }
+                  <th>Trend</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of group.rows; track row.instrument.id) {
+                  <tr
+                    (click)="toggleSelect(row.instrument.id)"
+                    [class.is-selected]="selected().has(row.instrument.id)"
+                  >
+                    <td class="symbol">{{ row.instrument.symbol }}</td>
+                    <td>{{ row.instrument.name }}</td>
+                    <td class="num">{{ row.last ? formatPrice(row.last.close) : '—' }}</td>
+                    <td class="num" [class.up]="(row.change ?? 0) > 0" [class.down]="(row.change ?? 0) < 0">
+                      {{ formatChange(row.change) }}
+                    </td>
+                    <td class="num" [class.up]="(row.changePct ?? 0) > 0" [class.down]="(row.changePct ?? 0) < 0">
+                      {{ formatPct(row.changePct) }}
+                    </td>
+                    <td class="num" [class.up]="(row.monthPct ?? 0) > 0" [class.down]="(row.monthPct ?? 0) < 0">
+                      {{ formatPct(row.monthPct) }}
+                    </td>
+                    <td class="num" [class.up]="(row.yearPct ?? 0) > 0" [class.down]="(row.yearPct ?? 0) < 0">
+                      {{ formatPct(row.yearPct) }}
+                    </td>
+                    <td
+                      class="spark"
+                      [class.up]="(row.changePct ?? 0) > 0"
+                      [class.down]="(row.changePct ?? 0) < 0"
+                    >
+                      <svg
+                        role="img"
+                        aria-label="Recent trend"
+                        [attr.viewBox]="'0 0 120 28'"
+                        width="120"
+                        height="28"
+                      >
+                        <polygon [attr.points]="sparkArea(row.spark)" />
+                        <polyline [attr.points]="sparkline(row.spark)" />
+                      </svg>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </section>
+        } @empty {
+          <div class="state">No instruments to show.</div>
         }
       </div>
 
-      <input
-        type="search"
-        class="compare-search"
-        placeholder="Add a comparison"
-        aria-label="Filter instruments"
-        [value]="search()"
-        (input)="onSearch($event)"
-      />
-
-      @if (chips().length > 0) {
-        <ul class="chips">
-          @for (chip of chips(); track chip.id) {
-            <li class="chip">
-              <span class="swatch" [style.background]="chip.color"></span>
-              <span class="symbol">{{ chip.symbol }}</span>
+      <!--
+        The rail. Independent of the board beside it: an article records the move of its
+        own publication day, which is not today's move.
+      -->
+      <aside class="articles-panel">
+        <div class="articles-head">
+          <h2>AI articles</h2>
+          <div class="lang-switch" role="group" aria-label="Article language">
+            @for (lang of articleLanguages; track lang) {
               <button
                 type="button"
-                class="chip-x"
-                (click)="removeSelection(chip.id)"
-                [attr.aria-label]="'Remove ' + chip.symbol + ' from the comparison'"
-              >×</button>
-            </li>
-          }
-        </ul>
-      }
-
-      @if (chartData().datasets.length > 0) {
-        <div class="chart-wrap">
-          <canvas
-            baseChart
-            [type]="'line'"
-            [data]="chartData()"
-            [options]="chartOptions"
-            [legend]="false"
-          ></canvas>
-        </div>
-      } @else {
-        <p class="hint">Pick instruments below to overlay them here, rebased to % of the window start.</p>
-      }
-    </section>
-
-    @for (group of groups(); track group.continent) {
-      <section class="group">
-        <h3>{{ group.continent }}</h3>
-        <table class="table">
-          <thead>
-            <tr>
-              @for (column of columns; track column.key) {
-                <th [class.num]="column.numeric" [attr.aria-sort]="ariaSort(column.key)">
-                  <button type="button" class="sort-btn" (click)="toggleSort(column.key)">
-                    {{ column.label }}<span class="caret">{{ caret(column.key) }}</span>
-                  </button>
-                </th>
-              }
-              <th>Trend</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (row of group.rows; track row.instrument.id) {
-              <tr
-                (click)="toggleSelect(row.instrument.id)"
-                [class.is-selected]="selected().has(row.instrument.id)"
-              >
-                <td class="symbol">{{ row.instrument.symbol }}</td>
-                <td>{{ row.instrument.name }}</td>
-                <td class="num">{{ row.last ? formatPrice(row.last.close) : '—' }}</td>
-                <td class="num" [class.up]="(row.change ?? 0) > 0" [class.down]="(row.change ?? 0) < 0">
-                  {{ formatChange(row.change) }}
-                </td>
-                <td class="num" [class.up]="(row.changePct ?? 0) > 0" [class.down]="(row.changePct ?? 0) < 0">
-                  {{ formatPct(row.changePct) }}
-                </td>
-                <td class="num" [class.up]="(row.monthPct ?? 0) > 0" [class.down]="(row.monthPct ?? 0) < 0">
-                  {{ formatPct(row.monthPct) }}
-                </td>
-                <td class="num" [class.up]="(row.yearPct ?? 0) > 0" [class.down]="(row.yearPct ?? 0) < 0">
-                  {{ formatPct(row.yearPct) }}
-                </td>
-                <td
-                  class="spark"
-                  [class.up]="(row.changePct ?? 0) > 0"
-                  [class.down]="(row.changePct ?? 0) < 0"
-                >
-                  <svg
-                    role="img"
-                    aria-label="Recent trend"
-                    [attr.viewBox]="'0 0 120 28'"
-                    width="120"
-                    height="28"
-                  >
-                    <polygon [attr.points]="sparkArea(row.spark)" />
-                    <polyline [attr.points]="sparkline(row.spark)" />
-                  </svg>
-                </td>
-              </tr>
+                class="range-btn"
+                [class.is-active]="articleLanguage() === lang"
+                [attr.aria-pressed]="articleLanguage() === lang"
+                (click)="setArticleLanguage(lang)"
+              >{{ lang === 'en' ? 'EN' : 'FR' }}</button>
             }
-          </tbody>
-        </table>
-      </section>
-    } @empty {
-      <div class="state">No instruments to show.</div>
-    }
+          </div>
+        </div>
+
+        @if (articlesLoading()) {
+          <p class="hint">Loading articles…</p>
+        } @else {
+          <ol class="article-list">
+            @for (subject of articleSubjects(); track subject.article.id) {
+              <li>
+                <a class="article-card" [routerLink]="['/markets/articles', subject.article.id]">
+                  <span class="date">
+                    {{ subject.sessionDate }}
+                    <b class="move" [class.up]="subject.movePct > 0" [class.down]="subject.movePct < 0">{{ formatPct(subject.movePct) }}</b>
+                  </span>
+                  <span class="title">{{ subject.article.title }}</span>
+                  <span class="excerpt">{{ previewOf(subject.article) }}</span>
+                </a>
+              </li>
+            } @empty {
+              <li><p class="hint">Nothing above a {{ minMovePct }}% move in this language yet.</p></li>
+            }
+          </ol>
+        }
+      </aside>
+    </div>
   }
 </main>

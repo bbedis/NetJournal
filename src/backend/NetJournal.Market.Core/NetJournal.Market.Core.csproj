@@ -25,6 +25,12 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>NetJournal.Market.Unit.Tests</_Parameter1>
     </AssemblyAttribute>
+    <!-- The article consumers reuse the same internal helpers (candidate build, context, prompt,
+         title/body split, traceability count) rather than duplicating them. Same convention as
+         the test project above. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>NetJournal.Market.Articles</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
 </Project>

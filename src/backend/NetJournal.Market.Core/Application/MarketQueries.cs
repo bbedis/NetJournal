@@ -72,6 +72,22 @@ public record TriggerCollectCommand : ICommand<CollectMarketResult>;
 
 public record GetArticlesQuery : IQuery<IEnumerable<MarketArticle>>;
 
+/// <summary>
+/// Published rows only, optionally narrowed to one language. The public app reads through this —
+/// drafts and rejected text must never reach it, so the filter is not a caller-supplied parameter.
+/// </summary>
+public record GetPublishedArticlesQuery(string? Language) : IQuery<IEnumerable<MarketArticle>>;
+
+/// <summary>One published row by id, or null when the row is missing or not published.</summary>
+public record GetPublishedArticleQuery(Guid Id) : IQuery<MarketArticle?>;
+
+/// <summary>
+/// The notes a home page rail carries: one per subject, newest session first, each with the
+/// subject's move on that session, only those clearing <see cref="MinMovePct"/>.
+/// </summary>
+public record GetArticleSubjectsQuery(
+    string Language, decimal MinMovePct, int Count) : IQuery<IEnumerable<ArticleSubject>>;
+
 public record PublishArticleCommand(Guid Id) : ICommand<MarketArticle?>;
 
 public record RejectArticleCommand(Guid Id) : ICommand<MarketArticle?>;

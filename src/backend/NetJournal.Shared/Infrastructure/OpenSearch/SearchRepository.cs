@@ -115,6 +115,10 @@ public class SearchRepository : ISearchRepository
         var searchResponse = await _client.SearchAsync<SearchDocument>(s => s
             .Index(_indexName)
             .Size(query.PageSize)
+            // Without this OpenSearch stops counting at 10000 and answers {value: 10000, relation:
+            // "gte"}, so the console reads a ceiling instead of a total. The index itself is never
+            // capped — only the reported count is.
+            .TrackTotalHits(true)
             .Query(q => q
                 .Bool(b =>
                 {

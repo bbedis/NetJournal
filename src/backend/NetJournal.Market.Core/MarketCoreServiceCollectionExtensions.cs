@@ -26,7 +26,8 @@ public static class MarketCoreServiceCollectionExtensions
 {
     public static IServiceCollection AddMarketCore(
         this IServiceCollection services, IConfiguration config, IHostEnvironment env,
-        Action<IBusRegistrationConfigurator>? configureBus = null)
+        Action<IBusRegistrationConfigurator>? configureBus = null,
+        Action<IRabbitMqBusFactoryConfigurator, IBusRegistrationContext>? configureEndpoints = null)
     {
         var postgresConnStr = config.GetConnectionString("Postgres");
         if (string.IsNullOrWhiteSpace(postgresConnStr))
@@ -53,10 +54,9 @@ public static class MarketCoreServiceCollectionExtensions
         // the handler never touches GDELT directly (rule I1).
         services.AddHttpClient<INewsSource, GdeltNewsSource>();
 
-        // Runs a regeneration off the request. Scoped, not singleton: it publishes through
-        // IPublishEndpoint, which MassTransit registers as scoped, and a singleton cannot consume
-        // a scoped service. Everything else it holds is a singleton, so nothing is lost.
-        services.AddScoped<IMarketArticleRegenerator, MarketArticleRegenerator>();
+        // Regeneration is no longer an in-process fire-and-forget: the command handler publishes a
+        // MarketArticleRequested and the article consumers do the pass, so there is nothing left
+        // here to register.
 
         // Handlers live in this assembly now (they used to sit in the Market project), so CQRS
         // must be pointed here — AddCQRS scans exactly one assembly and does not walk references.
@@ -66,21 +66,28 @@ public static class MarketCoreServiceCollectionExtensions
         // optional: an absent OpenSearch URL leaves the chain walk running as it did before.
         services.AddTelemetry(config.GetConnectionString("OpenSearch"));
 
-        AddRabbitMq(config, env, services, configureBus);
+        AddRabbitMq(config, env, services, configureBus, configureEndpoints);
 
         return services;
     }
 
     /// <summary>
     /// The broker leg. MassTransit allows exactly one <c>AddMassTransit</c> per container, so the
-    /// API's SignalR consumer is handed in through <c>configureBus</c> rather than registered by a
-    /// second call — the consumer holds the hub and lives in the web project, which Core cannot
-    /// reference. Same key and same Development fallback as the Annotator and Search —
-    /// ConnectionStrings:RabbitMQ.
+    /// API's SignalR consumer and the article consumers are both handed in through
+    /// <c>configureBus</c> rather than registered by a second call — the SignalR consumer holds the
+    /// hub and lives in the web project, which Core cannot reference. Same key and same Development
+    /// fallback as the Annotator and Search — ConnectionStrings:RabbitMQ.
+    /// <para>
+    /// <c>configureEndpoints</c> exists because the receive endpoint has to be named and throttled
+    /// by the host that owns the consumers: the Annotator and the article consumers each pin
+    /// <c>ConcurrentMessageLimit = 1</c>, since one local model cannot serve parallel full-text
+    /// generations. N hosts give N slots in aggregate, which is how throughput scales.
+    /// </para>
     /// </summary>
     private static void AddRabbitMq(
         IConfiguration config, IHostEnvironment env, IServiceCollection services,
-        Action<IBusRegistrationConfigurator>? configureBus)
+        Action<IBusRegistrationConfigurator>? configureBus,
+        Action<IRabbitMqBusFactoryConfigurator, IBusRegistrationContext>? configureEndpoints)
     {
         var rabbitConnStr = config.GetConnectionString("RabbitMQ");
         if (string.IsNullOrWhiteSpace(rabbitConnStr))
@@ -91,7 +98,11 @@ public static class MarketCoreServiceCollectionExtensions
         services.AddMassTransit(x =>
         {
             configureBus?.Invoke(x);
-            x.UsingRabbitMq((context, cfg) => cfg.Host(rabbitConnStr));
+            x.UsingRabbitMq((context, cfg) =>
+            {
+                cfg.Host(rabbitConnStr);
+                configureEndpoints?.Invoke(cfg, context);
+            });
         });
     }
 }

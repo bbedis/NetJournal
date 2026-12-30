@@ -199,6 +199,37 @@ public class GetArticlesQueryHandler(IMarketArticleRepository articles)
         => articles.GetAllAsync(ct);
 }
 
+/// <summary>
+/// The published subset, for the public app. The status predicate is the store's job, not the
+/// handler's — see <see cref="IMarketArticleRepository.GetPublishedAsync"/>.
+/// </summary>
+public class GetPublishedArticlesQueryHandler(IMarketArticleRepository articles)
+    : IQueryHandler<GetPublishedArticlesQuery, IEnumerable<MarketArticle>>
+{
+    public Task<IEnumerable<MarketArticle>> HandleAsync(GetPublishedArticlesQuery query, CancellationToken ct)
+        => articles.GetPublishedAsync(query.Language, ct);
+}
+
+/// <summary>Null for a missing row AND for an unpublished one: the same answer either way, so a
+/// guessed id cannot be used to probe whether draft text exists.</summary>
+public class GetPublishedArticleQueryHandler(IMarketArticleRepository articles)
+    : IQueryHandler<GetPublishedArticleQuery, MarketArticle?>
+{
+    public Task<MarketArticle?> HandleAsync(GetPublishedArticleQuery query, CancellationToken ct)
+        => articles.GetPublishedByIdAsync(query.Id, ct);
+}
+
+/// <summary>
+/// The rail list. Grouping, threshold and count all belong to the store — a handler that loaded
+/// everything and narrowed it here would put the whole table on the wire for a five-row rail.
+/// </summary>
+public class GetArticleSubjectsQueryHandler(IMarketArticleRepository articles)
+    : IQueryHandler<GetArticleSubjectsQuery, IEnumerable<ArticleSubject>>
+{
+    public Task<IEnumerable<ArticleSubject>> HandleAsync(GetArticleSubjectsQuery query, CancellationToken ct)
+        => articles.GetSubjectsAsync(query.Language, query.MinMovePct, query.Count, ct);
+}
+
 public class PublishArticleCommandHandler(
     IMarketArticleRepository articles,
     IPublishEndpoint publisher,
