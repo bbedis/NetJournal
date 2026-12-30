@@ -6,3 +6,9 @@
 .angular/
 *.log
 .DS_Store
+# Secrets must never reach an image: frontend.Dockerfile and backend.test.Dockerfile
+# COPY a whole directory, so a stray .env at any depth would be baked in and pushed.
+.env
+**/.env
+**/.env.local
+**/.env.*.local
