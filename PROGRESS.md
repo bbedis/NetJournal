@@ -1,9 +1,34 @@
 # NetJournal Progress Report
 
 **Last Updated:** 2026-12-31  
-**Status:** **419 backend tests / 0 failures** (13 suites, re-run 2026-12-31); frontend unit
-tests re-run: **netjournal-app 189/0**, **market-admin 69/0**. Sparcero currency fix, admin
-review queue by topic and the search pager shipped. See the 2026-12-31 section below.
+**Status:** **420 backend tests / 0 failures** (13 suites, re-run 2026-12-31); frontend unit
+tests re-run: **netjournal-app 189/0**, **market-admin 69/0**. UTC timestamp fix, Sparcero
+currency fix, admin review queue by topic and the search pager shipped. See the 2026-12-31
+section below.
+
+---
+
+## 2026-12-31 (second entry) — UTC timestamps carry their marker; SPEC re-audited
+
+### The "1 hour ago" fresh article
+
+The API served `CollectedAt`/`CreatedAt`/`PublishedAt`/`UpdatedAt` as naive numbers
+(`2026-12-31T19:05:59`, no offset): STJ serialises a `Unspecified` DateTime without a marker,
+so the browser re-read it as client-local time — on a UTC+1 client a minutes-old article
+showed "1 hour ago". `SearchRepository.MapToArticle` now relabels the four timestamps to
+`DateTimeKind.Utc` (`SpecifyKind` relabels; it does not shift the number — the stored value
+is already UTC, the containers run on a UTC clock), so the JSON carries the `Z`. Regression
+test: `SearchRepositoryTimestampTests` — asserts Kind on all four, unchanged ticks, and the
+`Z` in the serialised form. Suite re-run: 13 suites / 420 tests / 0 failures.
+
+### SPEC re-audit (read, not run)
+
+`SPEC.md` corrected against the code: the SignalR hub and the five market article routes were
+missing from §3.1/§3.2 entirely; §4.5's "Market talks to Postgres only" was wrong (the API has
+a RabbitMQ leg feeding the hub); §2 counted three Market projects (now four) and two images
+(now three) and ten production projects (now eleven); §3.5 said eight `WebApplication`
+services (now nine); §4.4 missed the markets routes and carried a stale test count; gap 26's
+"pass result" leg no longer exists. Verification notes in §6.
 
 ---
 

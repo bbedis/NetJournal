@@ -1,7 +1,9 @@
 # NetJournal — System Reality Spec (SDD source of truth)
 
 Date: 2026-12-15 · Amended: 2026-12-16 (adds NetJournal.Market) · Amended: 2026-12-22
-(collector source counts re-measured; gaps 27-32 added; absorbed `TODO.md`) · Status: **ACTIVE**
+(collector source counts re-measured; gaps 27-32 added; absorbed `TODO.md`) · Amended: 2026-12-31
+(re-audit against code: SignalR hub + market article routes, `Market.Articles` consumer,
+project/service counts) · Status: **ACTIVE**
 
 **Provenance**: written by reverse-engineering the implementation, not from memory.
 Spot-verified against source (queue names, endpoints, config keys, scraper heuristic).
@@ -49,7 +51,7 @@ Rules that are invariant across all specs (from CLAUDE.md, enforced here as spec
 
 ## 2. System overview
 
-Ten .NET 10 projects + two Angular 22 apps. Data flow:
+Eleven production .NET 10 projects (+ thirteen test projects) + two Angular 22 apps. Data flow:
 
 ```
 RSS feeds (48, type=rss)  +  free-tier news APIs (11, type=news)
@@ -76,14 +78,16 @@ No EF migrations. CI/CD: `azure-pipelines.yml` Test→Build(5 GHCR images: colle
 indexer, search, frontend)→Deploy(secret
 gate + sed tag pin + kubectl apply).
 
-**NetJournal.Market (added 2026-12-16)** is now three .NET projects: `NetJournal.Market` (the
-management API), `NetJournal.Market.Core` (domain and pipelines) and `NetJournal.Market.Worker`
-(the pipelines). It has **no k8s manifest and
+**NetJournal.Market (added 2026-12-16)** is now four .NET projects: `NetJournal.Market` (the
+management API **and the SignalR hub**), `NetJournal.Market.Core` (domain and pipelines),
+`NetJournal.Market.Worker` (the pipelines — run modes `collect` | `articles` | `backfill`, where
+`articles` is only the DISPATCHER that publishes `MarketArticleRequested` and never calls the
+LLM) and `NetJournal.Market.Articles` (the consumer that turns those requests into LLM drafts,
+queue `market-articles`, `ConcurrentMessageLimit = 1` per host). It has **no k8s manifest and
 no pipeline job** — `azure-pipelines.yml` contains no `market` reference, so nothing in CI builds
 or deploys it. It **does** have an admin app as of 2026-12-17
-(`src/frontend/netjournal-market-admin`, Angular 22). It ships as two images — the API and the
-worker — with the worker picking one of three run modes
-selected by `Market:RunMode`:
+(`src/frontend/netjournal-market-admin`, Angular 22). It ships as **three** images — the API, the
+worker and the articles consumer:
 
 ```
 free market-data providers (8 verified, §1.3 of the market design spec)
@@ -92,13 +96,15 @@ free market-data providers (8 verified, §1.3 of the market design spec)
 PostgreSQL  market_provider / market_instrument / market_instrument_source /
             market_provider_usage / market_quote / market_collection_run
       │
-      ├── MarketApiService  — run mode `api` (Web SDK, :5001 in dev)
-      │        ▲ HTTP CRUD + runs + articles review
+      ├── NetJournal.Market — the management API (Web SDK, :5001 in dev) + SignalR hub
+      │        ▲ HTTP CRUD + runs + articles review + hub `/hubs/market`
       │        └── market-admin (Angular 22) — src/frontend/netjournal-market-admin
       │
-      └── MarketArticlesWorker — run mode `articles`: picks instruments that moved,
-           builds a context from market_quote + NetJournal article headlines, asks the
-           local LLM for a FR and an EN draft, stores them as `draft` for human review
+      └── MarketArticlesWorker — run mode `articles` (DISPATCHER): picks instruments that
+           moved and publishes one MarketArticleRequested per (topic, language)
+                ▼  RabbitMQ queue "market-articles" (ConcurrentMessageLimit = 1 per host)
+           NetJournal.Market.Articles — asks the local LLM for a FR and an EN draft from
+           market_quote + NetJournal article headlines, stores them as `draft` for review
 ```
 
 **Market is part of the NetJournal product, not a separate stack (2026-12-20).** It shares the
@@ -144,7 +150,7 @@ standalone compose file went away.
 - All search handlers delegate to `ISearchRepository` → OpenSearch. Postgres is read only
   for the by-id route. (Indexing is no longer here — see §4.3b `NetJournal.Indexer`.)
 
-**NetJournal.Market** (added 2026-12-16 — read from `NetJournal.Market/Program.cs:127-237`)
+**NetJournal.Market** (added 2026-12-16; routes re-read from `Program.cs` 2026-12-31)
 
 | Route | Method | Request | Notes |
 |---|---|---|---|
@@ -160,9 +166,20 @@ standalone compose file went away.
 | `/api/market/articles` | GET | — | all `market_article` rows (no status filter) |
 | `/api/market/articles/{id:guid}/publish` | POST | — | status → `published`, `published_at = now` |
 | `/api/market/articles/{id:guid}/reject` | POST | — | status → `rejected`, `published_at = null` |
+| `/api/market/articles/published` | GET | query-string `language?` | published rows only — there is no `status` parameter to pass |
+| `/api/market/articles/subjects` | GET | query-string `language` (required), `minMovePct?` (2), `count?` (5, clamped 1-50) | the app's home rail: one note per subject, newest session first |
+| `/api/market/articles/{id:guid}` | GET / PUT | PUT body `ArticleUpdateRequest` | a published article (404 for missing **and** for unpublished) / title+body edit |
+| `/api/market/articles/{id:guid}/regenerate` | POST | — | publishes a `MarketArticleRequested` and answers **202 Accepted** immediately; the row carries `regenerating_at` until the pass finishes (a marker older than 15 min is treated as a crashed process) |
+| `/hubs/market` | SignalR | — | the consoles' live channel; the server pushes exactly one event, `market:changed` |
 
 - Same `X-API-Key` / CORS / Swagger / `ValidationFilter<T>` conventions as Search
   (`MarketProviderValidator` in `Validators/`).
+- **SignalR hub** (`/hubs/market`, `MarketHub`): no hub methods — the server only ever pushes,
+  and it pushes one thing: `market:changed` with the change source (`collect`, `backfill`,
+  `articles`, `regenerated`, `review`). The path does not start with `/api`, so the API-key
+  middleware does not gate it; the hub carries no auth. `MarketChangedConsumer` (receive
+  endpoint `market-changed`) is the only hinge between broker and hub, and it lives in the API
+  process because that is the one holding `IHubContext<MarketHub>`.
 - Dispatched via `IDispatcher`, no MediatR. Routes bind the HTTP DTOs from
   `Application/MarketRequests.cs` (`ProviderRequest`, `InstrumentRequest`) and build the
   command inside the route — the same shape as Search's `ArticleSearchRequest`
@@ -182,6 +199,8 @@ standalone compose file went away.
 | `BusReadyProbe` (Collector-internal) | Collector `CollectWorker` liveness probe | Collector `BusReadyConsumer` | convention |
 | `ArticleCollected(Guid ArticleId)` | Collector `CollectArticlesHandler`; Annotator-Retry `RetryAnnotateWorker` | Annotator `AnnotateConsumer` | **"annotator"**, `ConcurrentMessageLimit = 1` |
 | `AnnotatorDoneMessage(Guid ArticleId, EntityMetadata Metadata)` | Annotator `AnnotateHandler` (success only) | Indexer `IndexerConsumer` | convention (consumer class name) |
+| `MarketChangedMessage(string Source)` | Market.Core handlers via `MarketChanges.NotifyAsync` (sources `collect` / `backfill` / `articles` / `regenerated` / `review`) and `Market.Articles` `MarketArticleConsumer` | Market API `MarketChangedConsumer` → SignalR `MarketHub` event `market:changed` | **"market-changed"** |
+| `MarketArticleRequested(TopicKey, Language, ArticleId?)` | `GenerateMarketArticlesHandler` (daily dispatcher pass; `ArticleId` set = a regenerate request from the admin console) | `Market.Articles` `MarketArticleConsumer` | **"market-articles"**, `ConcurrentMessageLimit = 1` |
 
 ### 3.3 Data model
 
@@ -263,7 +282,7 @@ counted quotes and made a 100%-failed run look like a free day.
 
 ### 3.5 Observability & health (added 2026-12-27)
 
-All **eight** .NET services are `WebApplication` (Web SDK) and bind Kestrel on `:8080`
+All **nine** .NET services are `WebApplication` (Web SDK) and bind Kestrel on `:8080`
 (`ASPNETCORE_URLS` is set in every Dockerfile, because Kestrel otherwise defaults to `:5000`).
 Each serves exactly two probe routes, mapped by
 `NetJournal.Shared.Infrastructure.Health.NetJournalObservability`:
@@ -434,10 +453,16 @@ validation on**, so it surfaces any such violation at start-up rather than in re
 ### 4.4 Frontend — netjournal-app (Angular 22)
 
 - Routes (all eager): `''` → redirect `search`; `search` → `SearchComponent`;
-  `article/:id` → `ArticleDetailComponent`; `**` → redirect `search`.
+  `article/:id` → `ArticleDetailComponent`; `markets/articles/:id` →
+  `MarketArticleDetailComponent` (declared before `markets` so the concrete segment is not
+  shadowed); `markets` → `MarketsComponent`; `**` → redirect `search`.
 - `ArticleService`: `POST {apiBaseUrl}/api/articles/search` (body `ArticleSearchQuery`),
   `GET {apiBaseUrl}/api/articles/{id}`. `apiBaseUrl`: dev `http://localhost:5005`
   (5000 is held by macOS AirPlay Receiver), prod `''` (same-origin).
+- `MarketService`: reads the Market API (`marketApiBaseUrl`: dev `http://localhost:5001`,
+  prod `''`): instruments, quotes, published articles (EN/FR), a published article by id, and
+  the home-page subject rail. The published endpoints filter status in SQL — no `status`
+  parameter exists to pass.
 - `SearchStateService`: 14 signals (query, 6 facet arrays, year/month/day with cascade
   clearing, page/pageSize=20, results, loading flags). `toSearchQuery()` omits empty facets.
 - `SearchComponent`: 300 ms debounced `valueChanges` search; facet effect (re-run only when
@@ -451,8 +476,9 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   (status/ProblemDetails discarded — components never show backend messages).
 - Shared components inject `SearchStateService` directly (date-drilldown, search-filters —
   no inputs/outputs); `article-card` takes `article`/`selected`, emits `select`.
-- Tests: **Vitest 4.1** via `@angular/build:unit-test` (jsdom, 10 spec files / 52 tests as of
-  2026-12-22); **Cypress 16** e2e (search, article-detail) — `cypress run` passes: 15 tests
+- Tests: **Vitest 4.1** via `@angular/build:unit-test` (jsdom, **13 spec files** as of
+  2026-12-31; 189 unit tests per `PROGRESS.md`, re-run that day — not re-run by this audit);
+  **Cypress 16** e2e (search, article-detail) — `cypress run` passes: 15 tests
   across 2 specs, re-run 2026-12-22. An earlier revision of this line claimed the run was
   blocked at the webpack preprocessor (Cypress 16 + Node 22, `node:` scheme); that block was
   cleared 2026-12-17 by using `/// <reference types="cypress" />` instead of `import 'cypress'`.
@@ -465,9 +491,12 @@ validation on**, so it surfaces any such violation at start-up rather than in re
 
 ### 4.5 Market (one image, four run modes — added 2026-12-16; backfill added 2026-12-25)
 
-- `Program.cs` branches on `Market:RunMode` **before** building DI: `collect` → host with
-  `MarketCollectWorker`; `articles` → host with `MarketArticlesWorker`; `backfill` → host with
-  `MarketBackfillWorker`; `api` → `WebApplication`. Each worker calls
+- The run-mode branch lives in `Market.Worker/Program.cs`, read **before** any other DI:
+  `collect` → `MarketCollectWorker`; `articles` → `MarketArticlesWorker` (the dispatcher);
+  `backfill` → `MarketBackfillWorker`. The default is `collect`, so a bare `docker run`
+  harvests quotes; there is **no `api` branch here any more** — that lives in
+  `NetJournal.Market`, which is always a `WebApplication`, and `NetJournal.Market.Articles` is
+  the consumer host. Each worker calls
   `IHostApplicationLifetime.StopApplication()` in a `finally` so the CronJob pod completes; a
   pass exception sets `Environment.ExitCode = 1`.
   `Market:PollingIntervalMinutes` is read by the collect worker and
@@ -483,10 +512,14 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   a bounded in-run cooldown and moves to the next source; total failure writes one cooldown
   row, success writes the quote and schedules `next_attempt_at = +24 h`. Per-instrument
   try/catch: one bad instrument never blocks another.
-- **articles** (`GenerateMarketArticlesHandler`): picks instruments that moved, builds a
-  context from `market_quote` + NetJournal article headlines, asks the local LLM for a FR and
-  an EN draft, stores them as `draft`. Reports `{Candidates, ArticlesWritten,
-  UnverifiedFigures}` — unverified figures are counted and **not** silently published.
+- **articles** (`GenerateMarketArticlesHandler` — the DISPATCHER half): picks instruments that
+  moved and publishes one `MarketArticleRequested` per (topic, language) still missing a draft;
+  it never calls the LLM itself. Reports `{Candidates, Queued, Skipped}`. The LLM pass lives in
+  `NetJournal.Market.Articles` (`MarketArticleConsumer`, queue `market-articles`,
+  `ConcurrentMessageLimit = 1` per host — one local model cannot serve parallel full-article
+  generations): builds the context from `market_quote` + NetJournal article headlines, asks for
+  a FR and an EN draft, stores them as `draft`, counts untraceable figures (log lines only) and
+  announces every write/regenerate as a `MarketChangedMessage`.
 - **backfill** (`BackfillMarketHandler`, added 2026-12-25): one pass that loads historical daily
   bars so the Markets page can offer ranges deeper than "since collection started". Unlike
   collect it does **not** stop at the first provider that answers — it walks the whole chain and
@@ -497,7 +530,8 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   still counted **before** it is made. `Market:BackfillFrom` (default 5 years ago) and
   `Market:MaxParallelFetches` drive it. A wrapper without a history endpoint throws
   `NotSupportedException`, which moves the instrument to the next position instead of failing.
-- **api**: see §3.1. No OpenSearch, no RabbitMQ — Market talks to Postgres only.
+- **api**: see §3.1. Postgres for data; RabbitMQ for the `market-changed` receive endpoint that
+  feeds the SignalR hub; OpenSearch for the log sink only. The hub carries no auth.
 - Provider coverage and the free-tier limits are recorded in
   `docs/superpowers/specs/2026-12-15-market-intelligence-design.md` §1.3, verified by live
   calls, not by reading pricing pages alone.
@@ -592,8 +626,10 @@ not yet in a sprint: it absorbed `TODO.md` on 2026-12-22, which is deleted.
     returns null when there is no previous close, so a first collection day yields zero
     articles. Correct — a move needs a baseline — but surprising.
 26. **The untraceable-figure count is discarded.** `CountUntraceableNumbers` runs after
-    generation and its result reaches only a log line and the pass result; `market_article`
-    has no column for it, so the review UI cannot see which drafts carry unverified figures.
+    generation (in `MarketArticleConsumer`) and its result reaches **only log lines** — the
+    dispatcher's pass result no longer carries it (`{Candidates, Queued, Skipped}`);
+    `market_article` has no column for it, so the review UI cannot see which drafts carry
+    unverified figures.
 
 ### 5.2 Fixed during this audit (kept here so the reasoning is not lost)
 
@@ -788,3 +824,14 @@ reasoning is not lost and a later pass does not "fix" them by accident.
   - **Not verified:** no trace has been observed end-to-end — the MassTransit instrumentation gap
     means the broker hop is untraced, and no service had been emitting OTLP when the stack was
     first started. The frontend suites were not re-run for this change.
+- **Re-audited 2026-12-31 against the code** (read, not run — this audit did not start any
+  service): §2 project counts from `NetJournal.sln` (24 projects: 11 production + 13 test) and
+  the market image count from `docker-compose.dev.yml` (market-api / market-collect+articles on
+  the worker image / market-articles-a+b); §3.1 market routes + SignalR hub re-read from
+  `NetJournal.Market/Program.cs`; §3.2 message contracts from the message records and every
+  `NotifyAsync` / `Publish` call site; §3.5 service count from the nine `Program.cs` files that
+  build a `WebApplication`; §4.4 routes from `app.routes.ts` and the spec-file count from
+  `find`; §4.5 run-mode split from `Market.Worker/Program.cs` and `Market.Articles/Program.cs`;
+  gap 26 from `MarketArticleConsumer`. Backend suite re-run the same day: **13 suites, 420
+  tests, 0 failures** (Search.Unit 69 includes the UTC-timestamp regression test). The
+  2026-12-15/16/22 sections were **not** re-verified beyond these points.
