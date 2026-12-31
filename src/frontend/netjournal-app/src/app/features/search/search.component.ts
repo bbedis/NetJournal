@@ -158,6 +158,59 @@ import { HeaderComponent } from '../../shared/components/header/header.component
       cursor: pointer;
     }
 
+    .results-controls {
+      display: flex;
+      align-items: center;
+      gap: var(--space-md);
+      /* The count is conditional, so the controls must hold the right edge on
+         their own or space-between would drop them to the left. */
+      margin-left: auto;
+    }
+
+    .pager {
+      display: flex;
+      align-items: center;
+      gap: var(--space-xs);
+    }
+
+    .pager-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px;
+      background: none;
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-small);
+      color: var(--color-muted);
+      cursor: pointer;
+      transition: color var(--motion-duration-short) var(--motion-standard-decelerate),
+        border-color var(--motion-duration-short) var(--motion-standard-decelerate);
+    }
+
+    .pager-btn:hover:not(:disabled) {
+      color: var(--color-foreground);
+      border-color: var(--color-accent);
+    }
+
+    .pager-btn:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+
+    /* Kept in the DOM for aria-live, but invisible: the pager shows only the
+       two arrows, while a screen reader still hears which page it landed on. */
+    .pager-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .active-filters {
       display: flex;
       flex-wrap: wrap;
@@ -251,6 +304,21 @@ export class SearchComponent implements OnInit, OnDestroy {
   readonly results = computed(() => this.state.results?.hits ?? []);
   readonly total = computed(() => this.state.results?.total ?? 0);
   readonly pageSize = computed(() => this.state.pageSize);
+  // 1-based, matching the API — not the 0-based index mat-paginator would use.
+  readonly page = computed(() => this.state.page);
+  readonly totalPages = computed(() =>
+    Math.max(1, Math.ceil(this.total() / this.state.pageSize)),
+  );
+  readonly canPrevious = computed(() => this.state.page > 1);
+  readonly canNext = computed(() => this.state.page < this.totalPages());
+  // The result count and the pager only mean something once the user has narrowed
+  // the corpus. On the default latest-articles view they are noise.
+  readonly hasActiveFilters = computed(() =>
+    this.state.companies.length > 0 || this.state.persons.length > 0 ||
+    this.state.countries.length > 0 || this.state.cities.length > 0 ||
+    this.state.events.length > 0 || this.state.tags.length > 0 ||
+    this.state.year !== null || this.state.month !== null || this.state.day !== null,
+  );
 
   get companies(): string[] { return this.state.companies; }
   get persons(): string[] { return this.state.persons; }
@@ -273,6 +341,8 @@ export class SearchComponent implements OnInit, OnDestroy {
   private readonly facetEffect = effect(() => {
     const key = this.facetKey();
     if (this.lastFacetKey !== null && key !== this.lastFacetKey) {
+      // A new filter is a new result set — start it at page 1, like onPageSizeChange.
+      this.state.setPage(1);
       this.runSearch();
     }
     this.lastFacetKey = key;
@@ -293,6 +363,7 @@ export class SearchComponent implements OnInit, OnDestroy {
   private readonly dateEffect = effect(() => {
     const key = `${this.state.year ?? ''}|${this.state.month ?? ''}|${this.state.day ?? ''}`;
     if (this.lastDateKey !== null && key !== this.lastDateKey) {
+      this.state.setPage(1);
       this.runSearch();
     }
     this.lastDateKey = key;
@@ -355,6 +426,14 @@ export class SearchComponent implements OnInit, OnDestroy {
     if (!value || value === this.state.pageSize) return;
     this.state.setPageSize(value);
     this.state.setPage(1);
+    this.runSearch();
+  }
+
+  /** Clamped, so a stale page number from a shrunken result set cannot request an empty page. */
+  goToPage(page: number): void {
+    const target = Math.min(Math.max(1, page), this.totalPages());
+    if (target === this.state.page) return;
+    this.state.setPage(target);
     this.runSearch();
   }
 

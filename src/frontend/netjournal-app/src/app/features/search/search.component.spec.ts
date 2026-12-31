@@ -106,6 +106,59 @@ describe('SearchComponent', () => {
     expect(body.page).toBe(1);
   });
 
+  it('should hide the pager when every result fits on one page', () => {
+    fixture.detectChanges();
+    expect(component.totalPages()).toBe(1);
+    expect(fixture.nativeElement.querySelector('.pager')).toBeNull();
+  });
+
+  it('should show the result count only once something is narrowed', () => {
+    const spy = vi.spyOn(articleService, 'search').mockReturnValue({
+      subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+    } as any);
+
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.results-count')).toBeNull();
+
+    state.toggleFacet('companies', 'Apple');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.results-count')?.textContent).toContain('found');
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it('should ask the API for the next page when the pager is used', () => {
+    state.setResults({ ...fakeResult, total: 25 });
+    fixture.detectChanges();
+
+    expect(component.totalPages()).toBe(3);
+    const previous = fixture.nativeElement.querySelector('button[aria-label="Previous page"]');
+    expect((previous as HTMLButtonElement).disabled).toBe(true);
+
+    fixture.nativeElement.querySelector('button[aria-label="Next page"]').click();
+    fixture.detectChanges();
+
+    const request = httpMock.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith('/api/articles/search')
+    );
+    expect((request.request.body as any).page).toBe(2);
+    request.flush({ ...fakeResult, total: 25 });
+  });
+
+  it('should clamp a page request to the last page', () => {
+    state.setResults({ ...fakeResult, total: 25 });
+    fixture.detectChanges();
+
+    component.goToPage(99);
+    fixture.detectChanges();
+
+    const request = httpMock.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith('/api/articles/search')
+    );
+    expect((request.request.body as any).page).toBe(3);
+    request.flush({ ...fakeResult, total: 25 });
+  });
+
   it('should display empty state when no results and query exists', () => {
     vi.spyOn(articleService, 'search').mockReturnValue({
       subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
@@ -154,6 +207,21 @@ describe('SearchComponent', () => {
     const body: any = spy.mock.calls.at(-1)![0];
     expect(body.pageSize).toBe(50);
     expect(body.page).toBe(1);
+  });
+
+  it('should go back to page 1 when a facet filter changes', () => {
+    const spy = vi.spyOn(articleService, 'search').mockReturnValue({
+      subscribe: (cb: any) => { cb.next(fakeResult); return { unsubscribe: () => {} }; },
+    } as any);
+
+    state.setPage(3);
+    state.toggleFacet('companies', 'Apple');
+    fixture.detectChanges();
+
+    const body: any = spy.mock.calls.at(-1)![0];
+    expect(state.page).toBe(1);
+    expect(body.page).toBe(1);
+    expect(body.companies).toEqual(['Apple']);
   });
 
   it('should navigate to article detail on viewArticle', async () => {

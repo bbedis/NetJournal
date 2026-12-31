@@ -64,21 +64,50 @@
       } @else {
         @if (total() > 0) {
           <div class="results-header">
-            <span class="results-count">
-              {{ total() }} article{{ total() !== 1 ? 's' : '' }} found
-            </span>
-            <label class="page-size">
-              Per page
-              <select
-                [value]="pageSize()"
-                (change)="onPageSizeChange($event)"
-                aria-label="Articles per page"
-              >
-                <option value="10">10</option>
-                <option value="20">20</option>
-                <option value="50">50</option>
-              </select>
-            </label>
+            @if (query() || hasActiveFilters()) {
+              <span class="results-count">
+                {{ total() }} article{{ total() !== 1 ? 's' : '' }} found
+              </span>
+            }
+            <div class="results-controls">
+              @if (totalPages() > 1) {
+                <nav class="pager" aria-label="Search results pages">
+                  <button
+                    type="button"
+                    class="pager-btn"
+                    (click)="goToPage(page() - 1)"
+                    [disabled]="!canPrevious()"
+                    aria-label="Previous page"
+                  >
+                    <span class="material-icons" aria-hidden="true">chevron_left</span>
+                  </button>
+                  <span class="pager-label" aria-live="polite">
+                    Page {{ page() }} of {{ totalPages() }}
+                  </span>
+                  <button
+                    type="button"
+                    class="pager-btn"
+                    (click)="goToPage(page() + 1)"
+                    [disabled]="!canNext()"
+                    aria-label="Next page"
+                  >
+                    <span class="material-icons" aria-hidden="true">chevron_right</span>
+                  </button>
+                </nav>
+              }
+              <label class="page-size">
+                Per page
+                <select
+                  [value]="pageSize()"
+                  (change)="onPageSizeChange($event)"
+                  aria-label="Articles per page"
+                >
+                  <option value="10">10</option>
+                  <option value="20">20</option>
+                  <option value="50">50</option>
+                </select>
+              </label>
+            </div>
           </div>
         }
 

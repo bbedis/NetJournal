@@ -28,6 +28,7 @@
             "outputPath": "dist/netjournal-app",
             "index": "src/index.html",
             "browser": "src/main.ts",
+            "assets": [{ "glob": "**/*", "input": "public", "output": "." }],
             "polyfills": ["zone.js"],
             "tsConfig": "tsconfig.app.json",
             "styles": ["src/styles.scss"],
