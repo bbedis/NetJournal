@@ -318,7 +318,11 @@ public class SearchRepository : ISearchRepository
         return values.Length > max ? values.Take(max).ToArray() : values;
     }
 
-    private static Article MapToArticle(SearchDocument doc)
+    // The naive timestamp read back from OpenSearch/Postgres is a UTC number (the containers run
+    // on a UTC clock). STJ serialises an Unspecified DateTime with no marker, so the browser
+    // re-reads it as client-local time — that is why a fresh article showed "1 hour ago" on a
+    // UTC+1 client. Relabel to Utc (SpecifyKind does not shift the number) so the JSON carries a Z.
+    internal static Article MapToArticle(SearchDocument doc)
     {
         // Directly serialize POCO to JsonDocument in-memory without string allocation
         var metadata = doc.Metadata != null
@@ -332,11 +336,13 @@ public class SearchRepository : ISearchRepository
             Url: doc.Url ?? "",
             SourceName: doc.SourceName ?? "",
             SourceType: doc.SourceType ?? "",
-            PublishedAt: doc.PublishedAt,
-            CollectedAt: doc.CollectedAt,
+            PublishedAt: doc.PublishedAt is { } published
+                ? DateTime.SpecifyKind(published, DateTimeKind.Utc)
+                : null,
+            CollectedAt: DateTime.SpecifyKind(doc.CollectedAt, DateTimeKind.Utc),
             Status: doc.Status ?? "",
             Metadata: metadata,
-            CreatedAt: doc.CreatedAt,
-            UpdatedAt: doc.UpdatedAt ?? DateTime.UtcNow);
+            CreatedAt: DateTime.SpecifyKind(doc.CreatedAt, DateTimeKind.Utc),
+            UpdatedAt: DateTime.SpecifyKind(doc.UpdatedAt ?? DateTime.UtcNow, DateTimeKind.Utc));
     }
 }
