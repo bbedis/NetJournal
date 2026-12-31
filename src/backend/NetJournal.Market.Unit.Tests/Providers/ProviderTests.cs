@@ -835,6 +835,82 @@ public class ProviderTests
         quotes[0].Close.Should().Be(2m);
     }
 
+    [Fact]
+    public async Task Sparcero_GbpRoot_ScalesToPence()
+    {
+        // LSE equities are stored in pence (Yahoo/EODHD convention); a Sparcero GBP root carries
+        // the major unit. Verified live: HSBA.L 12.1541 (sparcero) vs 1215.4 (eodhd), exactly ×100.
+        var json = """
+            {"GBP":{"2026-12-30":{"o":12.05,"h":12.30,"l":12.00,"c":12.17,"v":9000000}}}
+            """;
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quote = await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XLON:GB0005405286");
+
+        quote.Open.Should().Be(1205m);
+        quote.High.Should().Be(1230m);
+        quote.Low.Should().Be(1200m);
+        quote.Close.Should().Be(1217m);
+        quote.Volume.Should().Be(9000000L); // volume is a share count, never scaled
+    }
+
+    [Fact]
+    public async Task Sparcero_EurRoot_NotScaled()
+    {
+        // The ×100 is the GBP/LSE convention only — an EUR root is already in the stored unit.
+        var json = """{"EUR":{"2026-12-28":{"o":78.5,"h":79.08,"l":78.5,"c":78.89,"v":543944}}}""";
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quote = await provider.GetDailyQuoteAsync(Guid.NewGuid(), "XPAR:FR0000120271");
+
+        quote.Close.Should().Be(78.89m);
+    }
+
+    [Fact]
+    public async Task Sparcero_MalformedDay_SkippedRestKept()
+    {
+        // One day with a missing close (a halted session) must not discard the whole history —
+        // the old behaviour threw and lost every bar, which is how HSBA.L fell out of the chain.
+        var json = """
+            {"GBP":{"2026-12-30":{"o":12.05,"h":12.30,"l":12.00,"c":12.17,"v":9000000},
+                   "2026-12-29":{"o":12.10,"h":12.20,"l":12.05,"v":100},
+                   "2026-12-24":{"o":11.90,"h":12.00,"l":11.80,"c":11.95,"v":8000000}}}
+            """;
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quotes = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "XLON:GB0005405286", new DateOnly(2026, 12, 20), new DateOnly(2026, 12, 31))).ToList();
+
+        quotes.Should().HaveCount(2);
+        quotes.Select(q => q.QuoteDate).Should().ContainInOrder(new DateOnly(2026, 12, 24), new DateOnly(2026, 12, 30));
+        quotes[1].Close.Should().Be(1217m); // scaled, and the day after the malformed one survived
+    }
+
+    [Fact]
+    public async Task Sparcero_ForeignCurrencyRoots_Dropped_OnlyVenueHomeCurrencyKept()
+    {
+        // Live-verified (2026-12-31): one ISIN's eod response carries several currency roots —
+        // HSBA.L came back as GBP + EUR + HKD + USD, AZN.L as GBP + EUR + SEK. The backfill merge
+        // keys by date alone, so a foreign root landing on the same date as the home one used to
+        // win or lose arbitrarily, mixing currencies and units 100x apart inside one series.
+        // Only the venue's home currency (XLON -> GBP) may survive.
+        var json = """
+            {"GBP":{"2026-12-30":{"o":10.25,"h":10.40,"l":10.20,"c":10.388,"v":9000000},
+                   "2026-12-29":{"o":10.30,"h":10.45,"l":10.25,"c":10.40,"v":8000000}},
+             "EUR":{"2026-12-30":{"o":12.10,"h":12.30,"l":12.00,"c":12.12195,"v":100000}},
+             "HKD":{"2026-12-29":{"o":108.0,"h":109.0,"l":107.0,"c":108.8,"v":50000}}}
+            """;
+        var provider = new SparceroDataProvider(NewClient(new FakeHttpHandler(Ok(json))), "https://example.test", "k1");
+
+        var quotes = (await provider.GetHistoryAsync(
+            Guid.NewGuid(), "XLON:GB0005405286", new DateOnly(2026, 12, 20), new DateOnly(2026, 12, 31))).ToList();
+
+        quotes.Should().HaveCount(2); // only the two GBP days; EUR and HKD roots dropped
+        quotes.Select(q => q.QuoteDate).Should().ContainInOrder(new DateOnly(2026, 12, 29), new DateOnly(2026, 12, 30));
+        quotes[0].Close.Should().Be(1040m);  // 10.40 x 100
+        quotes[1].Close.Should().Be(1038.8m); // 10.388 x 100
+    }
+
     // ---------- MarketHttp ----------
 
     [Fact]

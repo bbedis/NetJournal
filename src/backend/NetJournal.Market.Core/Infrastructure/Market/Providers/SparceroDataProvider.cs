@@ -28,6 +28,24 @@ public class SparceroDataProvider(HttpClient httpClient, string baseUrl, string 
     // delay); asking a few days back finds the last COMPLETED bar instead.
     private const int QuoteLookbackDays = 7;
 
+    // A single ISIN can carry price lines in several currencies (verified live: XLON equities
+    // also appear under EUR/SEK/HKD/USD roots). Only the venue's home currency is the canonical
+    // price line; the others are the same instrument quoted elsewhere and must not be merged
+    // into the home series. Backfill merges by date only, so a foreign root on the same date
+    // would otherwise win or lose arbitrarily, mixing currencies and units 100× apart.
+    // shortcut: a MIC not listed here keeps no line at all (empty history, the chain falls
+    // through to the next provider) — add the venue when a new exchange appears.
+    private static readonly Dictionary<string, string> VenueHomeCurrency = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["XLON"] = "GBP",
+        ["XPAR"] = "EUR",
+        ["XETR"] = "EUR",
+        ["XMIL"] = "EUR",
+        ["BMEX"] = "EUR",
+        ["XAMS"] = "EUR",
+        ["XCSE"] = "DKK",
+    };
+
     /// <summary>One daily bar, materialized before the JsonDocument is disposed.</summary>
     private sealed record SparceroBar(
         decimal Open, decimal High, decimal Low, decimal Close, long? Volume, bool Incomplete);
@@ -109,12 +127,37 @@ public class SparceroDataProvider(HttpClient httpClient, string baseUrl, string 
             {
                 if (currency.Value.ValueKind != JsonValueKind.Object)
                     continue;
+                // Keep only the venue's home-currency line. A foreign root is the same ISIN
+                // quoted in another currency; merging it into the home series would mix
+                // currencies and units (the backfill merge keys by date alone).
+                if (!VenueHomeCurrency.TryGetValue(mic, out var homeCurrency)
+                    || !string.Equals(currency.Name, homeCurrency, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                // LSE (XLON) equities are quoted in pence, and Yahoo/EODHD store .L prices that
+                // way; a Sparcero GBP root carries the major unit (pounds) — verified live:
+                // HSBA.L 12.1541 (sparcero) vs 1215.4 (eodhd) on the same day, exactly ×100.
+                // Scale so one instrument's series never mixes two units 100× apart.
+                // shortcut: GBP→pence is the LSE convention, not a Sparcero guarantee — revisit
+                // if Sparcero adds a GBP venue quoted in pounds, or a non-LSE GBP instrument.
+                var scale = string.Equals(currency.Name, "GBP", StringComparison.OrdinalIgnoreCase) ? 100m : 1m;
                 foreach (var day in currency.Value.EnumerateObject())
                 {
                     if (day.Value.ValueKind != JsonValueKind.Object || !DateOnly.TryParse(day.Name, out var date))
                         continue;
+                    // One day with a missing or null close (a halted session) must not discard
+                    // the whole history: skip the day and leave the gap rather than fail the
+                    // range. A systematic shape change yields an empty list, which the callers
+                    // already surface ("no completed bar" / "no provider returned history").
                     if (!TryParseBar(day.Value, out var bar))
-                        throw new MarketProviderException($"sparcero malformed response for {symbol}");
+                        continue;
+                    if (scale != 1m)
+                        bar = bar with
+                        {
+                            Open = bar.Open * scale,
+                            High = bar.High * scale,
+                            Low = bar.Low * scale,
+                            Close = bar.Close * scale,
+                        };
                     bars.Add((date, bar));
                 }
             }
