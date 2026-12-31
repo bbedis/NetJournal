@@ -65,7 +65,8 @@ PostgreSQL  articles (+ source_cache)  ──publish──▶  RabbitMQ
 Search API ◀──query── OpenSearch ◀──index── Indexer ◀──AnnotatorDoneMessage── Annotator (LLM enrich)
       ▲
       │  HTTP (Angular app: POST /api/articles/search, GET /api/articles/{id})
-Angular 22 SPA (search page + article detail)
+      │  + SignalR (Angular app: /hubs/news "articles:new", /hubs/market "market:changed")
+Angular 22 SPA (search + article detail + markets)
 ```
 
 Kubernetes orchestration (`k8s/`): **four Deployments** (annotator, search, frontend, indexer) plus
@@ -201,17 +202,18 @@ standalone compose file went away.
 | `AnnotatorDoneMessage(Guid ArticleId, EntityMetadata Metadata)` | Annotator `AnnotateHandler` (success only) | Indexer `IndexerConsumer` | convention (consumer class name) |
 | `MarketChangedMessage(string Source)` | Market.Core handlers via `MarketChanges.NotifyAsync` (sources `collect` / `backfill` / `articles` / `regenerated` / `review`) and `Market.Articles` `MarketArticleConsumer` | Market API `MarketChangedConsumer` → SignalR `MarketHub` event `market:changed` | **"market-changed"** |
 | `MarketArticleRequested(TopicKey, Language, ArticleId?)` | `GenerateMarketArticlesHandler` (daily dispatcher pass; `ArticleId` set = a regenerate request from the admin console) | `Market.Articles` `MarketArticleConsumer` | **"market-articles"**, `ConcurrentMessageLimit = 1` |
+| `ArticlesBatchIndexed(Guid BatchId, int TotalCount)` | Indexer `IndexerConsumer` **and** Annotator `AnnotateHandler` (terminal outcomes), via the shared `BatchCompletion` helper — see §4.3b | Search `ArticlesBatchIndexedConsumer` → SignalR `NewsHub` event `articles:new` | **"articles-batch-indexed"** |
 
 ### 3.3 Data model
 
-- `Article` (record): `Id, Title, Content, Url, SourceName, SourceType, PublishedAt?, CollectedAt, Status, Metadata (JsonDocument), CreatedAt, UpdatedAt`; computed `UrlHash` = SHA256(Url). Factory `Article.New` defaults status `"pending_annotation"`, metadata `{}`.
+- `Article` (record): `Id, Title, Content, Url, SourceName, SourceType, PublishedAt?, CollectedAt, Status, Metadata (JsonDocument), CreatedAt, UpdatedAt, BatchId?` (trailing, nullable — rows collected before 2026-12-31 carry none); computed `UrlHash` = SHA256(Url). Factory `Article.New` defaults status `"pending_annotation"`, metadata `{}`. `BatchId` is one collector cycle: the handler stamps it on every row it inserts, and the completion check (§4.3b) counts per batch.
 - Statuses in use: `pending_annotation` → `annotated` → `indexed` | `failed` | `skipped`.
   `annotated` is written by the Annotator **before** it publishes `AnnotatorDoneMessage`;
   `indexed` is written by the Indexer after the OpenSearch write, and is the only proof the
   document exists. A row whose index write was lost stays `annotated`.
 - `SourceCacheEntry` (record): `SourceUrl, ETag?, LastModified?, NextAttemptAtUtc?`.
 - `EntityMetadata`: `Companies/Persons/Countries/Cities/Events/Tags` (`string[]`, default `[]`), `EventDate?`, `Empty` singleton.
-- SQL (`docker/init-db.sql`): `articles` (url UNIQUE, url_hash TEXT UNIQUE, metadata JSONB, GIN index; naive `TIMESTAMP` columns) + `source_cache` (TIMESTAMPTZ columns, `ON CONFLICT DO UPDATE`). No migrations tool.
+- SQL (`docker/init-db.sql`): `articles` (url UNIQUE, url_hash TEXT UNIQUE, metadata JSONB, GIN index, `batch_id UUID NULL` + `(batch_id, status)` index; naive `TIMESTAMP` columns) + `source_cache` (TIMESTAMPTZ columns, `ON CONFLICT DO UPDATE`). No migrations tool.
 - OpenSearch: no index template/mapping in repo — index created implicitly on first write; facet queries rely on `.keyword` dynamic-mapping subfields (`netjournal-articles` default index name).
 
 **Market tables (added 2026-12-16, 7 tables, all `TIMESTAMPTZ`, all in the same
@@ -353,7 +355,9 @@ validation on**, so it surfaces any such violation at start-up rather than in re
 - Each cycle: `Parallel.ForEachAsync` over all `ISourceReader`s, degree `MaxParallelSources`.
   Per source: conditional fetch (`If-None-Match`/`If-Modified-Since`, 304 → skip) →
   `InsertUniqueAsync` (`ON CONFLICT (url_hash) DO NOTHING`) → publish `ArticleCollected`
-  per genuinely new article → upsert `source_cache`. Per-source try/catch isolation: one
+  per genuinely new article → upsert `source_cache`. The cycle stamps **one `BatchId`** on
+  every row it inserts (§3.3) — the unit the completion check counts (§4.3b). Per-source
+  try/catch isolation: one
   429/slow/DB failure never blocks another source or the cycle.
 - 429 handling: server `Retry-After` persisted as `source_cache.next_attempt_at`; source is
   skipped (not delayed in-cycle) until that time. No fixed cap on Retry-After.
@@ -424,7 +428,9 @@ validation on**, so it surfaces any such violation at start-up rather than in re
 - `AnnotateHandler`: load article; empty content → fetch+clean body via
   `HtmlArticleBodyFetcher` (30 s timeout); empty body → status `skipped`; fetch/LLM
   exception → `failed`; success → persist metadata, status `annotated`, publish
-  `AnnotatorDoneMessage` (**only on success**).
+  `AnnotatorDoneMessage` (**only on success**). Every **terminal** write (`skipped`,
+  `failed`) also runs the batch completion check (§4.3b): when a batch's last treated row
+  fails rather than indexes, this is where its completion is observed.
 - LLM: OpenAI SDK against an OpenAI-compatible endpoint; French system prompt; **text mode**
   (no `response_format` — gpt-oss-20b rejects `json_object`); first JSON object extracted
   from free text; retry on empty/truncated output (`Llm:MaxAttempts`, `Llm:RetryDelayMs`).
@@ -436,10 +442,18 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   60 / 10 / 20). `failed` is deliberately **not** swept. **No retry cap** (documented
   `shortcut:` in code).
 
-### 4.3 Search (Web SDK — the query API)
+### 4.3 Search (Web SDK — the query API + the news hub; amended 2026-12-31)
 
-- Query-only since the Indexer split: handlers call `ISearchRepository.SearchAsync` and the
-  by-id route reads Postgres. No consumer lives here any more.
+- Handlers call `ISearchRepository.SearchAsync` and the by-id route reads Postgres.
+- **No longer query-only (decision reversal, 2026-12-31):** this service hosts the app's news
+  live channel — `AddSignalR` + `NewsHub` (`/hubs/news`, one event `articles:new`, payload
+  `(batchId, count)` as two scalars) + `ArticlesBatchIndexedConsumer` (receive endpoint
+  `articles-batch-indexed`). The same hinge shape as Market's `MarketChangedConsumer`, and the
+  broker leg mirrors the Indexer's wiring (Development fallback; outside it a missing
+  `ConnectionStrings:RabbitMQ` is a startup failure). The hub path does not start with `/api`,
+  so the API-key middleware does not gate it; the hub carries no auth. The earlier
+  "query-only / no consumer lives here" line and the Program.cs comment that went with it are
+  superseded by this decision.
 
 ### 4.3b Indexer (Web SDK — serves `/health`; added 2026-12-23)
 
@@ -447,6 +461,14 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   `searchRepository.IndexAsync`. Facet casing: DB/LLM side PascalCase vs lowercase reader was
   a past bug class — index-side field naming must stay consistent (see memory
   `index-facets-casing-fix`).
+- **Batch completion (added 2026-12-31):** after the `"indexed"` update the consumer runs the
+  shared `BatchCompletion` helper — when no row of the article's batch is still in
+  `pending_annotation`/`annotated`, it publishes `ArticlesBatchIndexed(BatchId, TotalCount)`,
+  best-effort (a broker that is down costs the notification and nothing more). `TotalCount`
+  counts **every treated row** of the batch — indexed + failed + skipped — per the agreed
+  semantics. The Annotator's terminal paths call the same helper (§4.2): whichever process
+  observes the batch's last transition fires; a rare double-fire is deduped client-side on the
+  BatchId. Legacy rows (`batch_id` NULL) never fire it.
 - `ISearchRepository` / `SearchRepository` live in `NetJournal.Shared` so both this worker and
   the Search API depend on the abstraction, never on `OpenSearch.Client`.
 
@@ -463,6 +485,13 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   prod `''`): instruments, quotes, published articles (EN/FR), a published article by id, and
   the home-page subject rail. The published endpoints filter status in SQL — no `status`
   parameter exists to pass.
+- **Realtime (added 2026-12-31):** `RealtimeService` (`core/realtime.service.ts`) holds two
+  SignalR connections — the Search API's `/hubs/news` (`articles:new` → an accumulating
+  "N new articles" banner, deduped on the batch id, with **Go home** / dismiss; it never
+  interrupts a search in progress) and the Market API's `/hubs/market` (`market:changed` → on
+  the Markets page only: a silent refresh of data and AI articles plus a light "market data
+  updated" toast; silence everywhere else). `@microsoft/signalr` ^11.0.0, the same version the
+  admin console pins; both connections use `withCredentials: false` and automatic reconnect.
 - `SearchStateService`: 14 signals (query, 6 facet arrays, year/month/day with cascade
   clearing, page/pageSize=20, results, loading flags). `toSearchQuery()` omits empty facets.
 - `SearchComponent`: 300 ms debounced `valueChanges` search; facet effect (re-run only when
@@ -715,6 +744,11 @@ reasoning is not lost and a later pass does not "fix" them by accident.
     accent on request; quieting the link is the open alternative.
 32. **Source-name casing is inconsistent in the stored data** (`fortuneGREECE.com`, `myfin.by`).
     Removing the CSS uppercase exposed it. A data issue, not a styling one.
+33. **Provider/instrument CRUD does not broadcast `market:changed`** (agreed TODO 2026-12-31,
+    low priority): the six Create/Update/Delete handlers for `market_provider` and
+    `market_instrument` never call `MarketChanges.NotifyAsync`, so an admin edit reaches other
+    viewers (a second console tab, the app's Markets page) only at the next collect/backfill
+    run. The fix is the same best-effort notify the pipelines already use.
 
 **Accepted, not open** — recorded so a later pass does not "fix" them by accident:
 
