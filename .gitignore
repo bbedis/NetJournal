@@ -117,5 +117,6 @@ tests/e2e/.playwright-cli/
 # --- Design-pass scratch output (screenshots taken while working, never commit) ---
 unslop/
 
-# --- Grafana dashboard verification screenshots taken while working (never commit) ---
+# --- Verification screenshots taken while working (never commit) ---
 grafana-*.png
+*verified*.png

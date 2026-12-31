@@ -1,10 +1,67 @@
 # NetJournal Progress Report
 
-**Last Updated:** 2026-12-28  
-**Status:** **400 backend tests / 0 failures** (12 suites). Frontend unit tests were **not**
-re-run this session — the 120/0 figure in the 2026-12-22 section still stands unverified.
-Observability shipped: OTel → Collector → Prometheus + Jaeger, read in Grafana, with `/health`
-probes on all eight services. See the 2026-12-27 section below.
+**Last Updated:** 2026-12-31  
+**Status:** **419 backend tests / 0 failures** (13 suites, re-run 2026-12-31); frontend unit
+tests re-run: **netjournal-app 189/0**, **market-admin 69/0**. Sparcero currency fix, admin
+review queue by topic and the search pager shipped. See the 2026-12-31 section below.
+
+---
+
+## 2026-12-31 — Sparcero currency fix; admin review queue by topic; search pager
+
+### The +9913 % HSBA.L row: the root cause was two bugs, not one
+
+The board showed HSBA.L at 1,217.00 / **+9913.16 %**. Scaling the Sparcero GBP root ×100
+(pence vs pounds — verified live: HSBA.L 12.1541 from sparcero vs 1215.4 from eodhd on the
+same day) was necessary but **not sufficient**. Probing the live API found the deeper cause:
+**one ISIN's `/cgi/eod/` answer carries several currency roots** — HSBA.L (GB0005405286) came
+back GBP + EUR + HKD + USD, AZN.L (GB0009895292) GBP + EUR + SEK. Each root is the same
+instrument quoted in another currency. The backfill merge keys by **date only**, so whichever
+root enumerated first won each date — producing per-day unit/currency mixing *inside one
+series* (AZN 09-26 = 11000 GBP-scaled vs 09-29 = 127.075 EUR-unscaled; HSBA 10-01 = 1050.8
+GBP vs 10-02 = 12.12 EUR).
+
+**Fix (`SparceroDataProvider`):** keep only the venue's home-currency root, via a
+`VenueHomeCurrency` MIC map (XLON→GBP, XPAR/XETR/XMIL/BMEX/XAMS→EUR, **XCSE→DKK** —
+Copenhagen, verified live on NOVO-B.CO, not EUR). Foreign roots are dropped at the source so
+the date-keyed merge never sees them. The GBP ×100 pence scaling and the skip-malformed-day
+behaviour stay. A MIC not in the map keeps no line at all — the chain falls through to the
+next provider (noted in code as a shortcut).
+
+**Re-backfill + verification:** exit 0, 52 instruments, 65 665 quotes (status `partial` from
+pre-existing fmp "does not support historical quotes" errors — not sparcero). Full-series
+anomaly scan: max day-move RR.L 23.68 % (a genuine 2023 yahoo move), AZN 11.21 %, BARC 9.09 %,
+HSBA 8.87 %, SHEL 8.50 % — **no ~100× cliffs**. Boundary windows continuous in pence
+(HSBA 1025.2→1038.8→1040→1045→1050.8→1043.6→1059.49). Playwright on the live board:
+HSBA.L **1,215.60 / −0.12 %**, AZN.L 13,874 / +0.14 %, BARC.L 408.60, RR.L 1,478, SHEL.L
+3,924; other sparcero names correct (ASML.AS 1,290.20 EUR, NOVO-B.CO 283.20 DKK).
+
+### Admin console: review queue by topic + the stale "Regenerating" note
+
+The queue was one row per (topic, language); the EN and FR notes of a subject were read in
+separate rows and dialogs, hiding translation drift. Now **one row per topic**: EN and FR
+columns side by side, the session's **move** next to the title (a unit mismatch like the
++9913 % row above is now visible at a glance), and the edit dialog edits both languages
+together. Regenerate fans out: one POST per language (`forkJoin`) → one
+`MarketArticleRequested` per language on the queue → one SignalR push each.
+
+Second bug found while verifying: the **"Regenerating …" note never cleared when the rewrite
+landed** — it was only replaced by the next regenerate or an error, so the queue kept claiming
+a pass was running after it finished (the ASML.AS:2026-12-22 rewrite had in fact completed:
+`regenerating_at` NULL, both drafts rewritten 17:04/17:05 UTC, bodies present). `load()` now
+drops the note once `inFlight()` reaches 0; error notes (which never start with "Regenerating")
+survive.
+
+### netjournal-app: search pager + favicons
+
+Search results are paged: clamped `goToPage` (a stale page number from a shrunken result set
+cannot request an empty page), the page resets to 1 on any filter change, and the page label
+is kept in the DOM for `aria-live` screen readers. Site favicons added (`public/`, served via
+the `angular.json` assets glob).
+
+**Tests (re-run 2026-12-31):** market-admin **69/0**, netjournal-app **189/0**; backend
+suite re-run — see the header. One new backend test locks the foreign-root drop
+(`Sparcero_ForeignCurrencyRoots_Dropped_OnlyVenueHomeCurrencyKept`).
 
 ---
 

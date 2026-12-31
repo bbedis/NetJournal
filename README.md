@@ -14,7 +14,7 @@ Each collected article is automatically enriched using an external OpenAI-compat
 * **External LLM Enrichment**: Processes text via an OpenAI-compatible server — a local Ollama/LM Studio instance by default (free, no API cost) or a hosted model like GPT — to extract structured JSON metadata; the endpoint is a per-environment config (`Llm:Endpoint`).
 * **Market Intelligence** (`NetJournal.Market`): collects market quotes for stocks, world indices and commodities (gold, oil) from free providers, then has the local LLM write daily bilingual (FR/EN) notes explaining each significant move — grounded in the quotes *and* in the news articles NetJournal already collects. A candidate is written **only** when at least one collected article can explain the move; with no source, generation is skipped (or a regeneration is cancelled and the console told), never filled in from market data alone.
 * **Market Admin Console** (`market-admin`): a separate Angular app to manage providers, instruments, quotes and the AI-written articles, with live push over SignalR.
-* **Faceted Search**: Fast and precise search powered by OpenSearch with dynamic category counts (companies, locations, dates, tags).
+* **Faceted Search**: Fast and precise search powered by OpenSearch with dynamic category counts (companies, locations, dates, tags) and paged results.
 * **Modern UI**: A responsive, premium frontend designed with Angular 22 and Material Design 3.
 * **Microservice Architecture**: Asynchronous, event-driven microservices designed with Clean Architecture in .NET 10.
 * **Local Kubernetes Deployment**: Orchestrated via K8s (kubeadm) with automated scaling (HPA) and CI/CD pipelines.
@@ -132,6 +132,13 @@ picks its pipeline with `MARKET__RUNMODE`:
 | *(none)* | api | Serves the management API the admin console talks to | Deployment |
 | *(none)* | articles | Consumes `MarketArticleRequested` and writes the note | Deployment (N hosts, one queue) |
 
+**Where the quotes come from.** Sparcero (MiFID II, ~15-minute-delayed EU/UK equities, free
+plan) is the primary source for the EU/UK names it covers; Yahoo is the fallback, and EODHD is
+third for the five names that carry it. One Sparcero answer can hold the same ISIN under
+several currency roots; the provider keeps only the venue's home currency (XLON→GBP,
+XCSE→DKK, the European venues→EUR) and scales the LSE GBP line to pence — the unit Yahoo and
+EODHD store — so one instrument's series never mixes currencies or units 100× apart.
+
 **How an article is written.** A candidate is only considered when its quote moved at least
 `Market:Articles:MinChangePct`. Before anything is queued, the handler looks for collected
 articles that can explain the move — by instrument name and symbol, within a few days of the
@@ -146,7 +153,11 @@ stated when a supplied source states it — naming that source. Every figure mus
 to the context block; invented figures are counted, not published.
 
 **Admin console** (`src/frontend/netjournal-market-admin`, port `4201`): manage providers,
-instruments, quotes and articles, with live push over SignalR.
+instruments, quotes and articles, with live push over SignalR. The review queue shows one row
+per topic — the EN and FR notes side by side, with the session's move next to them — so a
+translation drift or a unit mismatch is visible at a glance; Regenerate re-queues every
+language of the topic in one click (one message per language on the queue), and the
+"Regenerating" note clears itself when the last rewrite lands.
 
 > In the dev stack `market-admin` runs as `ng serve` against the working tree. There is no
 > production image for it yet (plan T7.1) and no Cypress spec of its own.
