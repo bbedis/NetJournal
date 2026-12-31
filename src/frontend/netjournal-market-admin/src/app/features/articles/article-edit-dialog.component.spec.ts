@@ -1,9 +1,13 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient, withXhr } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
+import { signal } from '@angular/core';
 import { vi, type Mock } from 'vitest';
-import { ArticleEditDialogComponent } from './article-edit-dialog.component';
+import {
+  ArticleEditDialogComponent,
+  type ArticleEditData,
+} from './article-edit-dialog.component';
 import { articleFixture } from '../../core/market-fixtures';
 
 const HTML_BODY =
@@ -13,15 +17,16 @@ describe('ArticleEditDialogComponent', () => {
   let component: ArticleEditDialogComponent;
   let httpMock: HttpTestingController;
   let close: Mock;
-  const data = articleFixture();
   const base = 'http://localhost:5001';
 
-  const open = (body: string) => {
-    // The injector holds this one object, so the body is swapped on it rather than
-    // re-providing the token — a second provide would shadow the first.
-    data.body = body;
-    const fixture = TestBed.createComponent(ArticleEditDialogComponent);
-    return fixture.componentInstance;
+  const en = articleFixture({ language: 'en' });
+  const fr = articleFixture({ id: 'fr-id', language: 'fr', title: 'Pétrole en baisse' });
+
+  const data: ArticleEditData = {
+    topicKey: 'BZ.F:2026-12-17',
+    sessionDate: '2026-12-17',
+    movePct: -2.3,
+    articles: [en, fr],
   };
 
   beforeEach(async () => {
@@ -37,51 +42,93 @@ describe('ArticleEditDialogComponent', () => {
       ],
     }).compileComponents();
 
-    component = open(data.body);
+    const fixture: ComponentFixture<ArticleEditDialogComponent> =
+      TestBed.createComponent(ArticleEditDialogComponent);
+    component = fixture.componentInstance;
     httpMock = TestBed.inject(HttpTestingController);
   });
 
   afterEach(() => httpMock.verify());
 
-  it('a markdown body keeps the source editor and the markdown preview', () => {
-    expect(component.isHtml()).toBe(false);
+  it('holds one editable copy per language', () => {
+    expect(component.drafts().map((d) => d.article.language)).toEqual(['en', 'fr']);
+    expect(component.drafts()[0].title()).toBe(en.title);
+    expect(component.drafts()[1].title()).toBe('Pétrole en baisse');
     expect(component.dirty()).toBe(false);
-    expect(component.preview()).toContain('<strong>CHAPEAU</strong>');
+  });
+
+  it('a markdown body keeps the source editor and the markdown preview', () => {
+    const draft = component.drafts()[0];
+
+    expect(draft.isHtml).toBe(false);
+    expect(component.previewOf(draft)).toContain('<strong>CHAPEAU</strong>');
   });
 
   it('an HTML body keeps its markup and skips the markdown renderer', () => {
-    const html = open(HTML_BODY);
+    // A body opening with a tag is HTML, so the preview must return it untouched.
+    const html = articleFixture({ body: HTML_BODY });
+    const draft = {
+      article: html,
+      title: signal(html.title),
+      body: signal(HTML_BODY),
+      isHtml: true,
+    };
 
-    expect(html.isHtml()).toBe(true);
-    // The template is not rendered here, so this reads the two computeds directly.
-    expect(html.preview()).toBe(HTML_BODY);
+    expect(component.previewOf(draft)).toBe(HTML_BODY);
   });
 
-  it('save PUTs the edited title and body, then closes as saved', () => {
-    const article = articleFixture();
-    component.title.set('Retitled');
-    component.body.set('**New** body');
+  it('editing one language leaves the other untouched', () => {
+    component.drafts()[0].title.set('Retitled EN');
+
+    expect(component.dirty()).toBe(true);
+    expect(component.drafts()[1].title()).toBe('Pétrole en baisse');
+  });
+
+  it('save PUTs only the languages that changed, then closes as saved', () => {
+    component.drafts()[0].title.set('Retitled');
+    component.drafts()[0].body.set('**New** body');
     expect(component.dirty()).toBe(true);
 
     component.save();
-    const req = httpMock.expectOne(`${base}/api/market/articles/${article.id}`);
-    expect(req.request.method).toBe('PUT');
-    expect(req.request.body).toEqual({ title: 'Retitled', body: '**New** body' });
-    req.flush({ ...article, title: 'Retitled', body: '**New** body' });
 
+    const first = httpMock.expectOne(`${base}/api/market/articles/${en.id}`);
+    expect(first.request.method).toBe('PUT');
+    expect(first.request.body).toEqual({ title: 'Retitled', body: '**New** body' });
+    first.flush({ ...en, title: 'Retitled', body: '**New** body' });
+
+    // The FR copy was not touched, so it is not sent.
+    httpMock.expectNone(`${base}/api/market/articles/${fr.id}`);
+    expect(close).toHaveBeenCalledWith(true);
+  });
+
+  it('save PUTs both languages when both changed', () => {
+    component.drafts()[0].title.set('Retitled EN');
+    component.drafts()[1].title.set('ReTitre FR');
+
+    component.save();
+
+    httpMock.expectOne(`${base}/api/market/articles/${en.id}`).flush(en);
+    httpMock.expectOne(`${base}/api/market/articles/${fr.id}`).flush(fr);
     expect(close).toHaveBeenCalledWith(true);
   });
 
   it('save keeps the dialog open and shows the error when the API rejects it', () => {
-    component.body.set('broken');
+    component.drafts()[0].body.set('broken');
     component.save();
 
     httpMock
-      .expectOne(`${base}/api/market/articles/${articleFixture().id}`)
+      .expectOne(`${base}/api/market/articles/${en.id}`)
       .flush({ detail: 'Body is required.' }, { status: 400, statusText: 'Bad Request' });
 
     expect(close).not.toHaveBeenCalled();
     expect(component.saving()).toBe(false);
     expect(component.error()).toBeTruthy();
+  });
+
+  it('save does nothing when nothing changed', () => {
+    component.save();
+
+    expect(component.saving()).toBe(false);
+    httpMock.expectNone((req) => req.method === 'PUT');
   });
 });

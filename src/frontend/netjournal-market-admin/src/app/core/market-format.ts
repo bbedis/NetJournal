@@ -1,6 +1,26 @@
-import { MarketRun } from './market-api.service';
+import { MarketQuote, MarketRun } from './market-api.service';
 
 // Display helpers shared by the dashboard's last-run panel and the runs table.
+
+/**
+ * The move a topic is about: the close on `sessionDate` against the close of the session
+ * before it, in per-cent, signed. Null when either close is missing — a move that cannot be
+ * computed is not a move of zero, and the queue must not read it as a quiet day.
+ *
+ * The figure is what made an article newsworthy, so it belongs next to the title: without it
+ * a reviewer cannot see that a note is about a 9913 % jump that is really a pence-vs-pound
+ * unit mismatch in the stored series.
+ */
+export function sessionMovePct(quotes: MarketQuote[], sessionDate: string): number | null {
+  const ordered = [...quotes].sort((a, b) => a.quoteDate.localeCompare(b.quoteDate));
+  const onDate = ordered.filter((q) => q.quoteDate === sessionDate);
+  const before = ordered.filter((q) => q.quoteDate < sessionDate);
+  const current = onDate[onDate.length - 1];
+  const previous = before[before.length - 1];
+
+  if (!current || !previous || previous.close === 0) return null;
+  return ((current.close - previous.close) / previous.close) * 100;
+}
 
 export function runErrorCount(run: MarketRun): number {
   try {
