@@ -32,9 +32,16 @@ services:
       POSTGRES_PASSWORD: netjournal
       POSTGRES_DB: netjournal
     volumes:
-      # Named, so `down -v` reliably wipes it. Applied only on FIRST volume creation: a
-      # pre-existing pgdata keeps its old schema — `docker compose down -v` to re-materialise.
-      # Same rule for the two SQL files below: on an existing volume they are NOT re-applied.
+      # HARD RULE: this volume holds the harvest history (17000+ articles) — NEVER wipe it.
+      # `docker compose down -v` is forbidden, full stop. The SQL files below are applied only
+      # on FIRST volume creation; a pre-existing pgdata keeps its old schema. To materialise a
+      # schema change on an existing volume, run the idempotent DDL by hand — take a verified
+      # pg_dump backup first, then e.g.:
+      #   docker compose exec -T postgres psql -U netjournal -d netjournal \
+      #     -c "ALTER TABLE articles ADD COLUMN IF NOT EXISTS batch_id UUID;" \
+      #     -c "CREATE INDEX IF NOT EXISTS idx_articles_batch ON articles(batch_id, status);"
+      # Re-running init-db.sql is NOT a migration: CREATE TABLE IF NOT EXISTS skips the existing
+      # table, so the new column never arrives (and an index on it then errors).
       - pgdata:/var/lib/postgresql/data
       # Alphabetical order: init-db.sql (schema, incl. the 7 market_* tables and collector_source)
       # then seed-collector.sql (the collector's providers, quotas and 55 feeds) then
