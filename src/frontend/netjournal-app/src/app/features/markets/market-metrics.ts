@@ -43,6 +43,12 @@ export function rangeWindow(range: MarketRange, today: Date): { from: string; to
     from.setUTCMonth(from.getUTCMonth() - 6);
   } else if (range === 'YTD') {
     from.setUTCMonth(0, 1);
+    // YTD on Jan 1st would be a zero-width window (from === to), which the chart cannot draw.
+    // Fall back to the previous year's full range — the standard financial convention.
+    if (from.getUTCFullYear() === today.getUTCFullYear() && from.getTime() === today.getTime()) {
+      from.setUTCFullYear(from.getUTCFullYear() - 1);
+      from.setUTCMonth(0, 1);
+    }
   } else if (range === '1Y') {
     from.setUTCFullYear(from.getUTCFullYear() - 1);
   } else {
