@@ -39,10 +39,11 @@ public interface IArticleQuery
     /// One round trip for the batch completion check: how many rows of <paramref name="batchId"/>
     /// are still in flight (<c>pending_annotation</c> or <c>annotated</c> — the work the
     /// Annotator and Indexer have not finished with) and how many the batch holds in total.
-    /// Remaining 0 means the batch is fully treated; Total is the number the app shows.
+    /// Remaining 0 means the batch is fully treated; Total is the number the app shows —
+    /// the batch's successes (annotated + indexed), failed and skipped excluded.
     /// </summary>
     Task<BatchCounts> CountBatchAsync(Guid batchId, CancellationToken ct = default);
 }
 
-/// <summary>Remaining (still pending/annotated) vs total rows of one collector batch.</summary>
+/// <summary>Remaining (still pending/annotated) vs successes (annotated + indexed) of one batch.</summary>
 public record BatchCounts(int Remaining, int Total);

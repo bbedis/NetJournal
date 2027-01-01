@@ -245,10 +245,11 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         await conn.OpenAsync(ct).ConfigureAwait(false);
 
         // One round trip for the completion check: remaining = the rows the Annotator/Indexer
-        // have not finished with; total = every row of the batch (the number the app shows).
+        // have not finished with; total = the batch's successes only (annotated + indexed) —
+        // failed and skipped rows complete the batch but are deliberately not announced.
         const string sql = @"
             SELECT count(*) FILTER (WHERE status IN ('pending_annotation', 'annotated')) AS remaining,
-                   count(*) AS total
+                   count(*) FILTER (WHERE status IN ('annotated', 'indexed')) AS total
             FROM articles
             WHERE batch_id = @BatchId";
 

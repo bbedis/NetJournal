@@ -100,6 +100,31 @@ public class PostgresRepositoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CountBatchAsync_ShouldCountOnlySuccessesInTotal()
+    {
+        var batchId = Guid.NewGuid();
+        var statuses = new[] { "indexed", "annotated", "indexed", "failed", "skipped", "pending_annotation" };
+
+        using var conn = new NpgsqlConnection(ConnectionString);
+        await conn.OpenAsync();
+        for (var i = 0; i < statuses.Length; i++)
+        {
+            var article = Article.New($"B{i}", "C", $"https://batch.com/{i}", "S", "rss");
+            await _repo!.InsertUniqueAsync([article]);
+            await conn.ExecuteAsync(
+                "UPDATE articles SET status = @Status, batch_id = @Batch WHERE id = @Id",
+                new { Status = statuses[i], Batch = batchId, Id = article.Id });
+        }
+
+        var counts = await _repo!.CountBatchAsync(batchId);
+
+        // remaining = rows not finished yet; total = successes only (annotated + indexed) —
+        // the failed and skipped rows complete the batch but are not announced.
+        counts.Remaining.Should().Be(2);
+        counts.Total.Should().Be(3);
+    }
+
+    [Fact]
     public async Task UpdateAsync_ShouldChangeStatus_And_Metadata()
     {
         var article = Article.New("Update Me", "C", "https://update.com", "S", "rss");

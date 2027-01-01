@@ -12,8 +12,9 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
    in `pending_annotation`/`annotated`. That last transition is observed either by the Indexer
    (row → `indexed`) or by the Annotator (row → `failed`/`skipped` — terminal, never indexed),
    so **both** call one shared helper. When done, the helper publishes
-   `ArticlesBatchIndexed(BatchId, TotalCount)` best-effort — `TotalCount` counts every treated
-   row of the batch (indexed + failed + skipped), per the agreed semantics (5+5 of 10 → "10").
+   `ArticlesBatchIndexed(BatchId, TotalCount)` best-effort — `TotalCount` counts the batch's
+   successes only (annotated + indexed); failed/skipped complete the batch but are not announced
+   (revised 2027-01-01; originally "every treated row", 5+5 of 10 → "10").
    A rare double-fire (both processes see the last transition) is tolerated: the message carries
    the BatchId and the client dedupes on it.
 3. **The Search API hosts the news hub.** It gains the RabbitMQ leg it deliberately did not
@@ -24,7 +25,9 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
    console), one `RealtimeService` with two connections: news (`articles:new` → accumulating
    "N new articles" banner with **Go home** / dismiss, never interrupting a search in progress)
    and market (`market:changed` → on the Markets page only: silent data + AI-article refresh and
-   a light "market data updated" toast; silence everywhere else).
+   a "market data updated" notice that stays until dismissed, stacking above the articles banner
+   when both are pending — revised 2027-01-01 from a ~4 s auto-dismiss toast; silence
+   everywhere else).
 
 ## Files to touch
 
@@ -90,7 +93,9 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
   added to the state service and watched by a new effect in the search component (same shape
   as its facet/date effects). `location.reload()` was not needed.
 - `src/app/features/markets/markets.component.ts` — `market:changed` → silent reload of its
-  existing load path + a light "market data updated" toast (auto-dismiss ~4 s).
+  existing load path + a "market data updated" notice (persists until dismissed; its `[style.bottom]`
+  lifts it above the articles banner while `newArticles()` > 0 — revised 2027-01-01 from an
+  auto-dismiss ~4 s toast).
 - `src/app/app.component.ts` — starts the connection in `ngOnInit` (the admin console's
   shape); `app.config.ts` untouched.
 

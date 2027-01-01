@@ -1,6 +1,10 @@
 @if (newArticles() > 0) {
   <div class="banner" role="status" aria-live="polite">
-    <span>{{ newArticles() }} new article{{ newArticles() === 1 ? '' : 's' }}</span>
+    <span class="flap">
+      @for (l of letters(); track l.i) {
+        <b [class.sp]="l.sp" [style.--i]="l.i">{{ l.ch }}</b>
+      }
+    </span>
     <button type="button" class="go" (click)="goHome()">Go home</button>
     <button type="button" class="dismiss" (click)="dismiss()" aria-label="Dismiss">&#215;</button>
   </div>

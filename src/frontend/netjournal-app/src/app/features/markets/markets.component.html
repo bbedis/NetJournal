@@ -1,5 +1,8 @@
 @if (marketToast()) {
-  <div class="toast" role="status" aria-live="polite">Market data updated</div>
+  <div class="toast" role="status" aria-live="polite" [style.bottom]="toastBottom()">
+    Market data updated
+    <button type="button" class="dismiss" (click)="dismissMarketToast()" aria-label="Dismiss">&#215;</button>
+  </div>
 }
 
 <app-header>

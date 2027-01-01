@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
@@ -7,6 +8,19 @@ import { provideCharts, withDefaultRegisterables } from 'ng2-charts';
 import { MarketsComponent } from './markets.component';
 import { MarketService } from '@core/market.service';
 import { MarketInstrument, MarketQuote } from '@shared/models/market.model';
+import { RealtimeService } from '@core/realtime.service';
+
+// Captures the markets page's market:changed callback so tests can fire it.
+let marketChange: (() => void) | null = null;
+const realtimeStub = {
+  newArticles: signal(0),
+  onMarketChange: (cb: () => void) => {
+    marketChange = cb;
+    return () => {
+      marketChange = null;
+    };
+  },
+} as unknown as RealtimeService;
 
 const instrument = (id: string, symbol: string, name: string, continent: string): MarketInstrument => ({
   id,
@@ -56,6 +70,9 @@ describe('MarketsComponent', () => {
   let quotesCallCount = 0;
 
   beforeEach(async () => {
+    // The stub is module-level: clear its captured callback and count between tests.
+    marketChange = null;
+    realtimeStub.newArticles.set(0);
     await TestBed.configureTestingModule({
       imports: [MarketsComponent],
       // Mirrors app.config.ts: without the chart.js registration a selected row mounts a
@@ -65,6 +82,9 @@ describe('MarketsComponent', () => {
         provideHttpClientTesting(),
         provideCharts(withDefaultRegisterables()),
         MarketService,
+        // The realtime leg is stubbed: the page reloads and toasts only on market:changed,
+        // and the toast stacks above the articles banner using newArticles().
+        { provide: RealtimeService, useValue: realtimeStub },
       ],
     }).compileComponents();
 
@@ -167,5 +187,34 @@ describe('MarketsComponent', () => {
     const datasets = component.chartData().datasets;
     expect(datasets.length).toBe(1);
     expect(datasets[0].label).toBe('MC.PA');
+  });
+
+  it('shows the market toast on market:changed and hides it only on dismiss', () => {
+    marketChange?.();
+    fixture.detectChanges();
+
+    const toast = fixture.nativeElement.querySelector('.toast') as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(toast.textContent).toContain('Market data updated');
+
+    (fixture.nativeElement.querySelector('.toast .dismiss') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.toast')).toBeNull();
+  });
+
+  it('stacks the toast above the articles banner while a batch is pending', () => {
+    marketChange?.();
+    fixture.detectChanges();
+    const toast = fixture.nativeElement.querySelector('.toast') as HTMLElement;
+    expect(toast.style.bottom).toBe('var(--space-lg)');
+
+    realtimeStub.newArticles.set(9);
+    fixture.detectChanges();
+    expect(toast.style.bottom).toContain('calc');
+
+    realtimeStub.newArticles.set(0);
+    fixture.detectChanges();
+    expect(toast.style.bottom).toBe('var(--space-lg)');
   });
 });

@@ -468,8 +468,9 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   shared `BatchCompletion` helper — when no row of the article's batch is still in
   `pending_annotation`/`annotated`, it publishes `ArticlesBatchIndexed(BatchId, TotalCount)`,
   best-effort (a broker that is down costs the notification and nothing more). `TotalCount`
-  counts **every treated row** of the batch — indexed + failed + skipped — per the agreed
-  semantics. The Annotator's terminal paths call the same helper (§4.2): whichever process
+  counts the batch's **successes only** — annotated + indexed; failed and skipped rows complete
+  the batch but are deliberately not announced (revised 2027-01-01 from "every treated row").
+  The Annotator's terminal paths call the same helper (§4.2): whichever process
   observes the batch's last transition fires; a rare double-fire is deduped client-side on the
   BatchId. Legacy rows (`batch_id` NULL) never fire it.
 - `ISearchRepository` / `SearchRepository` live in `NetJournal.Shared` so both this worker and
@@ -492,8 +493,10 @@ validation on**, so it surfaces any such violation at start-up rather than in re
   SignalR connections — the Search API's `/hubs/news` (`articles:new` → an accumulating
   "N new articles" banner, deduped on the batch id, with **Go home** / dismiss; it never
   interrupts a search in progress) and the Market API's `/hubs/market` (`market:changed` → on
-  the Markets page only: a silent refresh of data and AI articles plus a light "market data
-  updated" toast; silence everywhere else). `@microsoft/signalr` ^11.0.0, the same version the
+  the Markets page only: a silent refresh of data and AI articles plus a "market data updated"
+  notice that stays until dismissed and stacks above the articles banner when both are pending
+  (revised 2027-01-01 from a ~4 s auto-dismiss toast); silence everywhere else).
+  `@microsoft/signalr` ^11.0.0, the same version the
   admin console pins; both connections use `withCredentials: false` and automatic reconnect.
 - `SearchStateService`: 14 signals (query, 6 facet arrays, year/month/day with cascade
   clearing, page/pageSize=20, results, loading flags). `toSearchQuery()` omits empty facets.

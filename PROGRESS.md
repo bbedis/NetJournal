@@ -18,16 +18,19 @@ is *done* when no row of it is still `pending_annotation`/`annotated`; that last
 observed either by the Indexer (row → `indexed`) or by the Annotator (row → `failed`/`skipped`,
 terminal), and **both** run one shared helper (`BatchCompletion.NotifyIfCompleteAsync`, shaped
 like `MarketChanges.NotifyAsync` — best-effort, never fails the preceding work). When done, it
-publishes `ArticlesBatchIndexed(BatchId, TotalCount)` where `TotalCount` is every treated row
-of the batch, failures included (5 indexed + 5 failed of 10 → "10"). The Search API — which
+publishes `ArticlesBatchIndexed(BatchId, TotalCount)` where `TotalCount` is the batch's
+successes only — annotated + indexed, failures excluded (revised 2027-01-01; originally every
+treated row, 5 indexed + 5 failed of 10 → "10"). The Search API — which
 gained the RabbitMQ leg it deliberately did not have, a recorded decision reversal (SPEC
 §4.3) — hosts `NewsHub` at `/hubs/news` and pushes one event `articles:new` (`{batchId, count}`,
 fixed lowercase keys). `netjournal-app` listens on both hubs through one `RealtimeService`:
 the news leg accumulates a non-blocking "N new articles" banner (**Go home** — navigates to
 `/search`, or re-runs the current query in place via a new `SearchStateService.requestRefresh()`
 tick — or dismiss; it never interrupts a search in progress), and the market leg silently
-reloads the Markets page's board + AI-article brick with a light "market data updated" toast
-(~4 s). A rare double-fire (both processes see the last transition) is deduped client-side on
+reloads the Markets page's board + AI-article brick with a "market data updated" notice that
+stays until dismissed and stacks above the articles banner when both are pending (revised
+2027-01-01 from a ~4 s auto-dismiss toast). A rare double-fire (both processes see the last
+transition) is deduped client-side on
 the batch id.
 
 ### Files

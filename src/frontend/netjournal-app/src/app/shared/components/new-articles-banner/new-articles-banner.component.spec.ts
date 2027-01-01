@@ -79,6 +79,20 @@ describe('NewArticlesBannerComponent', () => {
     expect(realtime.newArticles()).toBe(0);
   });
 
+  it('keeps the count flipping on its plates while the notice is up', () => {
+    realtime.onArticlesNew({ batchId: 'b1', count: 5 });
+    fixture.detectChanges();
+
+    const plate = fixture.nativeElement.querySelector('.flap b');
+    // The ambient loop is the whole point of the notice: computed, not just declared.
+    // Angular prefixes scoped keyframe names (_ngcontent-…_), so match the suffix.
+    expect(getComputedStyle(plate).animationName).toContain('nj-flap');
+    expect(getComputedStyle(plate).animationIterationCount).toBe('infinite');
+    // Spaces are bare gaps: no plate, no flip.
+    const space = fixture.nativeElement.querySelector('.flap b.sp');
+    expect(getComputedStyle(space).animationName).toBe('none');
+  });
+
   it('dismiss clears the pending count without navigating', () => {
     realtime.onArticlesNew({ batchId: 'b1', count: 5 });
     fixture.detectChanges();

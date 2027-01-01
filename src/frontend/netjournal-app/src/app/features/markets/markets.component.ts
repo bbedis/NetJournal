@@ -78,18 +78,40 @@ const SERIES_COLORS = [
     }
 
     /* Light toast: fixed, top-centre, never blocks the board. */
+    /* Same family as the articles banner: visible ground + halo, bottom-right. The inline
+       [style.bottom] lifts it above the banner when both notices are pending (stacked). */
     .toast {
       position: fixed;
-      top: var(--space-lg);
-      left: 50%;
-      transform: translateX(-50%);
+      right: var(--space-lg);
+      bottom: var(--space-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
       padding: var(--space-sm) var(--space-md);
-      background: var(--color-primary);
+      background: var(--color-secondary);
       border: 1px solid var(--color-border);
       border-radius: var(--shape-corner-full);
-      box-shadow: var(--shadow-lg);
+      box-shadow: 0 0 0 3px var(--color-focus-ring), var(--shadow-xl);
       font-size: 0.875rem;
       z-index: 30;
+      opacity: 1;
+      transform: translateY(0);
+      transition: opacity 400ms ease, transform 400ms ease;
+
+      @starting-style {
+        opacity: 0;
+        transform: translateY(100%);
+      }
+    }
+
+    .toast .dismiss {
+      background: none;
+      border: none;
+      color: var(--color-muted);
+      cursor: pointer;
+      font: inherit;
+      line-height: 1;
+      padding: 0 2px;
     }
 
     /* Board and rail side by side; the rail collapses under the board on a narrow screen. */
@@ -469,9 +491,12 @@ export class MarketsComponent implements OnInit, OnDestroy {
   private readonly realtime = inject(RealtimeService);
   private subscription: Subscription | null = null;
 
-  /** Light "market data updated" toast; auto-dismisses after ~4 s. */
+  /** "Market data updated" notice; stays until dismissed (no auto-hide). */
   readonly marketToast = signal(false);
-  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Lifts the toast above the articles banner when a batch is pending, so the two stack. */
+  readonly toastBottom = computed(() =>
+    this.realtime.newArticles() > 0 ? 'calc(var(--space-lg) + 3.5rem)' : 'var(--space-lg)',
+  );
 
   // effect() needs an injection context; a constructor is one, ngOnInit is not.
   constructor() {
@@ -480,7 +505,7 @@ export class MarketsComponent implements OnInit, OnDestroy {
       // load paths, and a light toast says the data moved. No notification elsewhere.
       this.load();
       this.loadArticles();
-      this.showMarketToast();
+      this.marketToast.set(true);
     });
   }
 
@@ -576,17 +601,10 @@ export class MarketsComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.subscription?.unsubscribe();
-    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
   }
 
-  private showMarketToast(): void {
-    this.marketToast.set(true);
-    // A burst of pushes keeps one timer: the toast restarts its 4 s instead of stacking.
-    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => {
-      this.marketToast.set(false);
-      this.toastTimer = null;
-    }, 4000);
+  dismissMarketToast(): void {
+    this.marketToast.set(false);
   }
 
   setRange(range: MarketRange): void {
