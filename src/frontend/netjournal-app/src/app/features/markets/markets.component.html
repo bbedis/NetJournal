@@ -1,6 +1,10 @@
 @if (marketToast()) {
   <div class="toast" role="status" aria-live="polite" [style.bottom]="toastBottom()">
-    Market data updated
+    <span class="flap">
+      @for (l of toastLetters(); track l.i) {
+        <b [class.sp]="l.sp" [style.--i]="l.i">{{ l.ch }}</b>
+      }
+    </span>
     <button type="button" class="dismiss" (click)="dismissMarketToast()" aria-label="Dismiss">&#215;</button>
   </div>
 }

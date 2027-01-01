@@ -114,6 +114,60 @@ const SERIES_COLORS = [
       padding: 0 2px;
     }
 
+    /* Split-flap adoption: the text rides an airport departure-board wave — every letter
+       flips on its plate, staggered by --i, looping while the notice is up. Spaces are
+       bare gaps, no plate and no flip. */
+    .flap {
+      display: inline-flex;
+      gap: 3px;
+      perspective: 400px;
+      /* the reference board is monospaced; uniform glyphs keep the fixed plates even */
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+
+    .flap b {
+      font-weight: inherit;
+      display: grid;
+      place-items: center;
+      width: 1.5em;
+      height: 1.9em;
+      background: linear-gradient(
+        color-mix(in srgb, currentColor 16%, transparent) 0 49%,
+        color-mix(in srgb, currentColor 8%, transparent) 51% 100%);
+      border-radius: 4px;
+      transform-origin: center;
+      animation: nj-flap 3.2s ease-in-out infinite;
+      animation-delay: calc(var(--i) * 0.12s);
+    }
+
+    .flap b.sp {
+      background: none;
+      width: 0.45em;
+      animation: none;
+    }
+
+    @keyframes nj-flap {
+      0%,
+      55%,
+      100% {
+        transform: rotateX(0);
+      }
+      62% {
+        transform: rotateX(-88deg);
+      }
+      69% {
+        transform: rotateX(0);
+      }
+      74% {
+        transform: rotateX(-25deg);
+      }
+      79% {
+        transform: rotateX(0);
+      }
+    }
+
     /* Board and rail side by side; the rail collapses under the board on a narrow screen. */
     .board {
       display: grid;
@@ -497,6 +551,12 @@ export class MarketsComponent implements OnInit, OnDestroy {
   readonly toastBottom = computed(() =>
     this.realtime.newArticles() > 0 ? 'calc(var(--space-lg) + 3.5rem)' : 'var(--space-lg)',
   );
+
+  /** The sentence as flip plates: one entry per character, spaces marked for the gap. */
+  readonly toastLetters = computed(() => {
+    const text = 'Market data updated';
+    return [...text].map((ch, i) => ({ ch, i, sp: ch === ' ' }));
+  });
 
   // effect() needs an injection context; a constructor is one, ngOnInit is not.
   constructor() {
