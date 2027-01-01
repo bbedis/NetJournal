@@ -1,8 +1,10 @@
 using MassTransit;
+using Microsoft.Extensions.Logging;
 using NetJournal.Shared;
 using NetJournal.Shared.Domain.Entities;
 using NetJournal.Shared.Exceptions;
 using NetJournal.Shared.Infrastructure;
+using NetJournal.Shared.Infrastructure.Notifications;
 using NetJournal.Shared.Infrastructure.Repositories;
 using Serilog;
 
@@ -12,7 +14,8 @@ public class AnnotateHandler(
     IArticleRepository repo,
     IArticleBodyFetcher bodyFetcher,
     ILlmClient llm,
-    IPublishEndpoint publishEndpoint)
+    IPublishEndpoint publishEndpoint,
+    ILogger<AnnotateHandler> logger)
     : ICommandHandler<AnnotateCommand, AnnotateResult>
 {
     public async Task<AnnotateResult> HandleAsync(AnnotateCommand cmd, CancellationToken ct)
@@ -35,6 +38,9 @@ public class AnnotateHandler(
                     // mark "skipped" so it is neither indexed as hollow metadata nor looped forever.
                     article = article with { Status = "skipped" };
                     await repo.UpdateAsync(article, ct);
+                    // Terminal outcome: this may be the batch's last transition (the Indexer only
+                    // sees rows that reach "annotated"), so the completion check runs here too.
+                    await BatchCompletion.NotifyIfCompleteAsync(repo, publishEndpoint, logger, article.BatchId, ct);
                     return new AnnotateResult(article.Id, EntityMetadata.Empty);
                 }
                 // Carry the fetched body into the LLM step below. Record `with` threads it through the
@@ -49,6 +55,7 @@ public class AnnotateHandler(
                     cmd.ArticleId, ex.Message);
                 article = article with { Status = "failed" };
                 await repo.UpdateAsync(article, ct);
+                await BatchCompletion.NotifyIfCompleteAsync(repo, publishEndpoint, logger, article.BatchId, ct);
                 return new AnnotateResult(article.Id, EntityMetadata.Empty);
             }
         }
@@ -80,6 +87,9 @@ public class AnnotateHandler(
         if (!failed)
             await publishEndpoint.Publish(
                 new AnnotatorDoneMessage(article.Id, metadata), ct);
+        else
+            // The LLM failed after all retries: terminal like the paths above — run the check.
+            await BatchCompletion.NotifyIfCompleteAsync(repo, publishEndpoint, logger, article.BatchId, ct);
 
         return new AnnotateResult(article.Id, metadata);
     }

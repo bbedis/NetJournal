@@ -16,7 +16,10 @@ public record Article(
     string Status,
     JsonDocument Metadata,
     DateTime CreatedAt,
-    DateTime UpdatedAt)
+    DateTime UpdatedAt,
+    // One collector cycle = one batch. Nullable: rows collected before 2026-12-31 carry none
+    // and the completion check skips them silently.
+    Guid? BatchId = null)
 {
     public static Article New(string title, string content, string url, string sourceName, string sourceType, string status = "pending_annotation", DateTime? publishedAt = null)
     {

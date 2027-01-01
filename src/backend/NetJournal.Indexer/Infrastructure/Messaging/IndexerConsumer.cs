@@ -1,6 +1,7 @@
 using MassTransit;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.Notifications;
 using NetJournal.Shared.Infrastructure.Repositories;
 
 namespace NetJournal.Indexer.Infrastructure.Messaging;
@@ -8,6 +9,7 @@ namespace NetJournal.Indexer.Infrastructure.Messaging;
 public class IndexerConsumer(
     ISearchRepository searchRepository,
     IArticleRepository articleRepository,
+    IPublishEndpoint publishEndpoint,
     ILogger<IndexerConsumer> logger)
     : IConsumer<AnnotatorDoneMessage>
 {
@@ -26,6 +28,11 @@ public class IndexerConsumer(
         // whose index write was lost (index wiped, consumer down) was indistinguishable from one
         // that was indexed. "indexed" is the terminal state and the only proof the doc exists.
         await articleRepository.UpdateAsync(article with { Status = "indexed" }, context.CancellationToken);
+
+        // The row just reached a terminal status: if this was the batch's last one, announce the
+        // batch. Best-effort inside — a broker that is down costs the notification, not the index.
+        await BatchCompletion.NotifyIfCompleteAsync(
+            articleRepository, publishEndpoint, logger, article.BatchId, context.CancellationToken);
 
         logger.LogInformation("Article {ArticleId} indexed successfully", doneMessage.ArticleId);
     }

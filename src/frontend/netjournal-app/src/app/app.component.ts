@@ -1,5 +1,7 @@
-import { Component, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
+import { RealtimeService } from '@core/realtime.service';
+import { NewArticlesBannerComponent } from '@shared/components/new-articles-banner/new-articles-banner.component';
 
 // The three palettes the console ships. Each is a token set in styles.scss selected by
 // [data-palette] on <html>; the switcher only moves that attribute and remembers it.
@@ -15,9 +17,11 @@ const STORAGE_KEY = 'nj-palette';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet],
+  imports: [RouterOutlet, NewArticlesBannerComponent],
   template: `
     <router-outlet></router-outlet>
+
+    <app-new-articles-banner></app-new-articles-banner>
 
     <div class="palette-switch" role="group" aria-label="Colour palette">
       @for (p of palettes; track p.id) {
@@ -82,10 +86,15 @@ const STORAGE_KEY = 'nj-palette';
 export class AppComponent implements OnInit {
   readonly palettes = PALETTES;
 
+  private readonly realtime = inject(RealtimeService);
+
   readonly palette = signal<PaletteId>(this.storedPalette());
 
   ngOnInit(): void {
     this.applyPalette(this.palette());
+    // Start the live channel at boot, like the admin console does: a broker that is down
+    // costs freshness and nothing else — every view loads on its own.
+    this.realtime.connect();
   }
 
   setPalette(id: PaletteId): void {

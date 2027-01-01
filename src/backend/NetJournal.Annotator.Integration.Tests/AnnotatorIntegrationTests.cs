@@ -44,7 +44,7 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
             "published_at TIMESTAMP, collected_at TIMESTAMP DEFAULT NOW(), " +
             "status TEXT DEFAULT 'pending_annotation', metadata JSONB DEFAULT '{}', " +
             "created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP, " +
-            "url_hash TEXT UNIQUE);" +
+            "url_hash TEXT UNIQUE, batch_id UUID);" +
             "CREATE INDEX IF NOT EXISTS idx_status ON articles(status);";
 
         await conn.ExecuteAsync(sql);
@@ -80,7 +80,8 @@ public class AnnotatorIntegrationTests : IAsyncLifetime
             new PostgresArticleRepository(PostgresConnStr),
             Substitute.For<IArticleBodyFetcher>(),
             llm,
-            bus);
+            bus,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<NetJournal.Annotator.Application.AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(article.Id), CancellationToken.None);
 

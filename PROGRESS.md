@@ -1,10 +1,71 @@
 # NetJournal Progress Report
 
-**Last Updated:** 2026-12-31  
-**Status:** **420 backend tests / 0 failures** (13 suites, re-run 2026-12-31); frontend unit
-tests re-run: **netjournal-app 189/0**, **market-admin 69/0**. UTC timestamp fix, Sparcero
-currency fix, admin review queue by topic and the search pager shipped. See the 2026-12-31
-section below.
+**Last Updated:** 2027-01-01  
+**Status:** **433 backend tests / 0 failures** (13 suites, re-run 2027-01-01); frontend unit
+tests re-run: **netjournal-app 205/0**, **market-admin 69/0** (not re-run). Realtime
+notifications shipped: a batch id end-to-end, a batch-completion check with two firing
+points, the Search API's news hub, and the app's "N new articles" banner + market toast.
+See the 2027-01-01 section below.
+
+---
+
+## 2027-01-01 — Realtime notifications: batch id end-to-end, news hub, app banner
+
+### What the reader sees
+
+A collector cycle stamps one `Guid` (`articles.batch_id`) on every row it inserts. The batch
+is *done* when no row of it is still `pending_annotation`/`annotated`; that last transition is
+observed either by the Indexer (row → `indexed`) or by the Annotator (row → `failed`/`skipped`,
+terminal), and **both** run one shared helper (`BatchCompletion.NotifyIfCompleteAsync`, shaped
+like `MarketChanges.NotifyAsync` — best-effort, never fails the preceding work). When done, it
+publishes `ArticlesBatchIndexed(BatchId, TotalCount)` where `TotalCount` is every treated row
+of the batch, failures included (5 indexed + 5 failed of 10 → "10"). The Search API — which
+gained the RabbitMQ leg it deliberately did not have, a recorded decision reversal (SPEC
+§4.3) — hosts `NewsHub` at `/hubs/news` and pushes one event `articles:new` (`{batchId, count}`,
+fixed lowercase keys). `netjournal-app` listens on both hubs through one `RealtimeService`:
+the news leg accumulates a non-blocking "N new articles" banner (**Go home** — navigates to
+`/search`, or re-runs the current query in place via a new `SearchStateService.requestRefresh()`
+tick — or dismiss; it never interrupts a search in progress), and the market leg silently
+reloads the Markets page's board + AI-article brick with a light "market data updated" toast
+(~4 s). A rare double-fire (both processes see the last transition) is deduped client-side on
+the batch id.
+
+### Files
+
+Schema (`docker/init-db.sql` + the byte-identical `k8s/10-postgres.yaml` mirror):
+`batch_id UUID` + `idx_articles_batch (batch_id, status)`. Backend: `Article.BatchId`
+(optional positional — the five direct `new Article(...)` sites keep compiling),
+`ArticlesBatchIndexed`, `IArticleQuery.CountBatchAsync` + `PostgresArticleRepository`
+(temp-table DDL, Binary COPY, merge SQL, `ArticleRow`, `MapFrom`), `BatchCompletion`,
+Collector stamping, Annotator terminal paths, Indexer post-`indexed`, Search `NewsHub` +
+`ArticlesBatchIndexedConsumer` + `Program.cs` wiring (no csproj change — MassTransit arrives
+transitively via Shared, the Indexer's shape). Frontend: `@microsoft/signalr` ^11.0.0,
+`RealtimeService`, `NewArticlesBannerComponent`, Markets toast, `SearchStateService` tick +
+search-component effect, `AppComponent` connect at boot.
+
+### Tests
+
+13 new backend tests (Shared.Unit `BatchCompletion` ×6, Collector batch stamping ×1,
+Annotator completion ×2, Indexer completion ×2, Search consumer ×2) and 16 new frontend
+tests (`realtime.service.spec.ts` ×10, banner ×6). Suite re-runs: backend **13 suites / 433 /
+0 failures**; netjournal-app **205 / 0** (189 before). Two implementation findings worth
+keeping:
+`IClientProxy`'s single interface member is `SendCoreAsync` — `SendAsync` is a
+`ClientProxyExtensions` extension whose argument matchers mis-bind against the forwarding
+call (NSubstitute asserts through `SendCoreAsync`); and the app's test runner has no
+ProxyZone and no `jasmine.createSpy`, so specs use `vi.fn()`/`vi.spyOn` and
+`fixture.detectChanges()` to flush effects.
+
+### Known limits
+
+- Batches recovered by `IndexReconciler` (Indexer was down when their rows were annotated)
+  never run the completion check — the reconciler re-indexes but does not notify.
+- A persistent pgdata volume does not re-run `init-db.sql`: recreate it
+  (`docker compose down -v && up`) to materialize `batch_id`.
+- `batch_id` is deliberately not in the OpenSearch document — the app never reads it from
+  search results; the column lives in Postgres only.
+- Provider/instrument CRUD does not broadcast `market:changed` (SPEC gap 33) — agreed TODO,
+  low priority, not in this change.
 
 ---
 

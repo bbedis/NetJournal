@@ -1,7 +1,9 @@
 using FluentValidation;
+using MassTransit;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Options;
 using NetJournal.Search.Application;
+using NetJournal.Search.Infrastructure.Messaging;
 using NetJournal.Search.Validators;
 using NetJournal.Shared;
 using NetJournal.Shared.Application;
@@ -56,6 +58,31 @@ try
     builder.Services.AddSingleton<IArticleRepository>(sp =>
         new PostgresArticleRepository(postgresConnStr));
 
+    // RabbitMQ leg (added 2026-12-31 — this service was query-only until the news hub landed;
+    // the reversal is a recorded decision, SPEC §4.3). It consumes the one message the batch
+    // completion check publishes and pushes it to the app over SignalR. Wiring mirrors the
+    // Indexer's: Development fallback, a missing connection string outside it is a startup
+    // failure. The receive endpoint is named explicitly so the queue is readable in the
+    // management UI instead of carrying the consumer class name.
+    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
+        rabbitMqConnStr = builder.Environment.IsDevelopment()
+            ? "amqp://guest:guest@localhost:5672/"
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
+    builder.Services.AddMassTransit(x =>
+    {
+        x.AddConsumer<ArticlesBatchIndexedConsumer>();
+        x.UsingRabbitMq((context, cfg) =>
+        {
+            cfg.Host(rabbitMqConnStr);
+            cfg.ReceiveEndpoint("articles-batch-indexed", e =>
+                e.ConfigureConsumer<ArticlesBatchIndexedConsumer>(context));
+        });
+    });
+
+    // The app's live channel. SignalR stays in Infrastructure/Messaging; Program only maps it.
+    builder.Services.AddSignalR();
+
     // CORS
     var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
     builder.Services.AddCors(opt =>
@@ -93,8 +120,10 @@ try
     builder.Services.AddControllers();
     builder.Services.AddSwaggerGen();
 
-    // /health/ready probes the two dependencies this API actually talks to. Search has no
-    // RabbitMQ leg — it is query-only — so the broker is deliberately not in the list.
+    // /health/ready probes the two dependencies this API cannot serve without. The RabbitMQ leg
+    // (2026-12-31) is deliberately NOT in the list, for the reason §3.5 names: MassTransit
+    // exposes no connectivity surface that could be verified, and an unverified probe is worse
+    // than a named gap. A broker that is down costs the news notification and nothing else.
     builder.Services.AddNetJournalHealthChecks(postgresConnStr, osUrl);
 
     // OTLP: this process emits; the collector decides where telemetry lands.
@@ -104,6 +133,11 @@ try
 
     app.UseExceptionHandler();
     app.UseCors("CorsPolicy");
+
+    // The app's news hub — mapped after CORS so the negotiate preflight obeys the same policy
+    // as the REST routes. The path does not start with /api, so the API-key middleware below
+    // does not gate it; the hub carries no auth (same as the market hub).
+    app.MapHub<NewsHub>("/hubs/news");
 
     if (app.Environment.IsDevelopment())
     {

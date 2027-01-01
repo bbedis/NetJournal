@@ -11,13 +11,16 @@ CREATE TABLE IF NOT EXISTS articles (
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMP DEFAULT NOW(),
     updated_at TIMESTAMP,
-    url_hash TEXT UNIQUE
+    url_hash TEXT UNIQUE,
+    batch_id UUID
 );
 
 CREATE INDEX IF NOT EXISTS idx_status ON articles(status);
 CREATE INDEX IF NOT EXISTS idx_published ON articles(published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_metadata_gin ON articles USING GIN (metadata);
 CREATE INDEX IF NOT EXISTS idx_url_hash ON articles USING btree (url_hash);
+-- One collector cycle = one batch; the completion check counts remaining vs total per batch.
+CREATE INDEX IF NOT EXISTS idx_articles_batch ON articles(batch_id, status);
 
 -- Per-source mutable collection state (collector): last HTTP validators seen (conditional
 -- GET) + 429 cooldown (next_attempt_at; NULL = eligible now). Shared across replicas.

@@ -64,6 +64,10 @@ public class CollectArticlesHandler(
         // reader's FetchAsync, so nothing is written here but the articles.
         int retrieved = 0, fresh = 0;
 
+        // One batch per cycle: every row this cycle inserts carries it, and the completion check
+        // (BatchCompletion) counts per batch — this is the unit the app's "N new articles" is.
+        var batchId = Guid.NewGuid();
+
         await Parallel.ForEachAsync(
             readers,
             new ParallelOptions { MaxDegreeOfParallelism = command.MaxParallelSources, CancellationToken = ct },
@@ -76,7 +80,8 @@ public class CollectArticlesHandler(
                     if (articles.Count == 0)
                         return;
 
-                    var newArticles = (await repo.InsertUniqueAsync(articles, token)).ToList();
+                    var newArticles = (await repo.InsertUniqueAsync(
+                        articles.Select(a => a with { BatchId = batchId }), token)).ToList();
                     Interlocked.Add(ref fresh, newArticles.Count);
                     foreach (var article in newArticles)
                         await publishEndpoint.Publish(new ArticleCollected(article.Id), token);

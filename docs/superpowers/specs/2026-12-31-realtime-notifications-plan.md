@@ -60,25 +60,39 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
 - `Infrastructure/Messaging/IndexerConsumer.cs` — after the `"indexed"` update: helper call.
 
 ### Backend — Search (the reversal)
-- `NetJournal.Search.csproj` — MassTransit.RabbitMQ package (10.* line, `dotnet add package`).
+- `NetJournal.Search.csproj` — **no change after all**: MassTransit.RabbitMQ arrives
+  transitively through `NetJournal.Shared` (the Indexer does the same — verified at
+  implementation time; the build is green without an explicit reference).
 - `Program.cs` — RabbitMQ connection string (dev fallback like the Indexer's), `AddMassTransit` +
   consumer, `AddSignalR`, `MapHub<NewsHub>("/hubs/news")`. The "query-only, broker deliberately
   absent" comment is replaced by the decision note.
 - `Infrastructure/Messaging/NewsHub.cs` (new) — `ArticlesNew = "articles:new"`, no hub methods.
 - `Infrastructure/Messaging/ArticlesBatchIndexedConsumer.cs` (new) — the hinge; receive endpoint
-  `articles-batch-indexed`; pushes `(batchId, count)` as two scalars (no object-casing surprise).
+  `articles-batch-indexed`; pushes one object with fixed lowercase keys `batchId`/`count`
+  (divergence from the original "two scalars" note, found at implementation time: `.All` is an
+  `IClientProxy` — its single interface member is `SendCoreAsync`; `SendAsync` is a
+  `ClientProxyExtensions` extension taking one data argument — and a dictionary's keys survive
+  any serializer naming policy, an object's property casing could not be certified).
 
 ### Frontend — netjournal-app
 - `package.json` — `@microsoft/signalr": "^11.0.0"` (matches the admin console).
 - `src/app/core/realtime.service.ts` (new) — two connections (news + market), `connected` /
   `marketRevision` / `newArticles` signals, batch-id dedupe + accumulation, `onMarketChange`.
+  Test seams (found at implementation time): `onArticlesNew(payload)` so the spec drives
+  dedupe/accumulation without a broker, `acknowledgeArticles()`, and a `protected buildHub`
+  the spec overrides with a fake. The runner has no ProxyZone (no `fakeAsync`) and no
+  `jasmine.createSpy` — specs use `vi.fn()`/`vi.spyOn` and `fixture.detectChanges()` to
+  flush effects, the shape the existing specs already use.
 - `src/app/shared/components/new-articles-banner/` (new) — non-blocking: "N new articles" +
-  **Go home** (navigate `/search`; if already there, re-run the search — affordance verified in
-  `SearchStateService` at implementation time, `location.reload()` only as last resort) +
-  dismiss. Mounted in `app.component`.
+  **Go home** (navigate `/search`; if already there, re-run the search) + dismiss. Mounted in
+  `app.component`. Affordance verified at implementation time: `SearchStateService` had no
+  re-run method and `SearchComponent.runSearch` is private, so a `requestRefresh()` tick was
+  added to the state service and watched by a new effect in the search component (same shape
+  as its facet/date effects). `location.reload()` was not needed.
 - `src/app/features/markets/markets.component.ts` — `market:changed` → silent reload of its
   existing load path + a light "market data updated" toast (auto-dismiss ~4 s).
-- `src/app/app.config.ts` — start the connection at boot (provideAppInit or component).
+- `src/app/app.component.ts` — starts the connection in `ngOnInit` (the admin console's
+  shape); `app.config.ts` untouched.
 
 ### Docs
 - `SPEC.md` — §2 diagram note, §3.2 row, §3.3 column, §4.1/§4.2/§4.3/§4.3b/§4.4 amendments,
@@ -89,13 +103,18 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
 ## Tests (xUnit + NSubstitute + FluentAssertions; frontend via `ng test`)
 
 - `NetJournal.Shared.Unit.Tests` — `BatchCompletion`: fires at remaining 0 with the total,
-  silent when remaining > 0, silent on null batch, swallows a publish failure.
+  silent when remaining > 0, silent on null batch, silent when the batch holds no rows,
+  swallows a publish failure, swallows a count failure.
 - `NetJournal.Collector.Unit.Tests` — the handler stamps one batch id per cycle on inserted rows.
 - `NetJournal.Annotator.Unit.Tests` — terminal outcomes call the completion check; success does
   not publish it directly.
-- `NetJournal.Indexer.Unit.Tests` — the consumer calls the check after the indexed update.
+- `NetJournal.Indexer.Unit.Tests` — the consumer calls the check after the indexed update;
+  stays silent while rows are in flight.
 - `NetJournal.Search.Unit.Tests` — the consumer pushes `articles:new` with (batchId, count);
-  a broker failure does not escape `Consume`.
+  a broker failure escapes `Consume` (no catch — same shape as `MarketChangedConsumer`, so
+  MassTransit sees it and retries/parks the message). Assertions go through `SendCoreAsync`,
+  `IClientProxy`'s single interface member — `SendAsync` is a `ClientProxyExtensions` extension
+  whose matchers mis-bind against the forwarding call.
 - `netjournal-app` — `realtime.service.spec.ts` (dedupe/accumulate/reconnect signals) and a
   banner spec; both under the `ng test` builder (memory: raw vitest fails templateUrl).
 
@@ -104,5 +123,7 @@ Design agreed in conversation 2026-12-31; this is the file list + test list per 
 - `market:changed` broadcast from provider/instrument CRUD — recorded as gap 33, low priority.
 - `batch_id` in the OpenSearch document — the app never reads it from search results; the
   column lives in Postgres only.
-- K8s manifests / CI for the Search hub beyond the schema mirror (the Search Deployment already
-  exists; its env needs `ConnectionStrings__RabbitMQ` — checked at implementation time).
+- K8s manifests / CI for the Search hub beyond the schema mirror. Checked at implementation
+  time: `k8s/21-search.yaml` does not set `ConnectionStrings__RabbitMQ` — and neither does
+  `24-indexer.yaml` (both rely on `envFrom`, and the configmap has never been applied; k8s is a
+  stale mirror of dev, per the standing note). Out of scope here, same as before this change.

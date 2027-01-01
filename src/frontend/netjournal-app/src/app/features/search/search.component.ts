@@ -369,6 +369,18 @@ export class SearchComponent implements OnInit, OnDestroy {
     this.lastDateKey = key;
   });
 
+  // A completed news batch asks for the current query to be re-run in place (the banner's
+  // "Go home" while already on /search). Same shape as the facet/date effects: the first run
+  // is skipped — mounting the view is not a refresh request.
+  private lastRefreshTick: number | null = null;
+  private readonly refreshEffect = effect(() => {
+    const tick = this.state.refreshTick;
+    if (this.lastRefreshTick !== null && tick !== this.lastRefreshTick) {
+      this.runSearch();
+    }
+    this.lastRefreshTick = tick;
+  });
+
   ngOnInit(): void {
     // The state service is a root singleton: it outlives this component. Without this reset,
     // returning from an article re-ran the previous query while the input box was freshly

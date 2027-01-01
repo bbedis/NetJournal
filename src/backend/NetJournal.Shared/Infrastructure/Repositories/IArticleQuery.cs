@@ -34,4 +34,15 @@ public interface IArticleQuery
     /// </summary>
     Task<IEnumerable<Article>> SearchByTitleAsync(
         string term, int limit, CancellationToken ct = default, DateTime? sinceUtc = null);
+
+    /// <summary>
+    /// One round trip for the batch completion check: how many rows of <paramref name="batchId"/>
+    /// are still in flight (<c>pending_annotation</c> or <c>annotated</c> — the work the
+    /// Annotator and Indexer have not finished with) and how many the batch holds in total.
+    /// Remaining 0 means the batch is fully treated; Total is the number the app shows.
+    /// </summary>
+    Task<BatchCounts> CountBatchAsync(Guid batchId, CancellationToken ct = default);
 }
+
+/// <summary>Remaining (still pending/annotated) vs total rows of one collector batch.</summary>
+public record BatchCounts(int Remaining, int Total);

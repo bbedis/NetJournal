@@ -21,6 +21,9 @@ export class SearchStateService {
   private readonly _results = signal<SearchResult | null>(null);
   private readonly _isLoading = signal(false);
   private readonly _isSearching = signal(false);
+  // Bumped when something outside the view (the new-articles banner) asks for the current
+  // query to be re-run in place. An event counter, not state: reset() deliberately leaves it.
+  private readonly _refreshTick = signal(0);
 
   get query() { return this._query(); }
   get companies() { return this._companies(); }
@@ -37,6 +40,12 @@ export class SearchStateService {
   get results() { return this._results(); }
   get isLoading() { return this._isLoading(); }
   get isSearching() { return this._isSearching(); }
+  get refreshTick() { return this._refreshTick(); }
+
+  /** Ask the mounted search view to re-run its current query (e.g. a new batch just landed). */
+  requestRefresh(): void {
+    this._refreshTick.update((n) => n + 1);
+  }
 
   setQuery(value: string): void {
     this._query.set(value);

@@ -446,8 +446,11 @@ validation on**, so it surfaces any such violation at start-up rather than in re
 
 - Handlers call `ISearchRepository.SearchAsync` and the by-id route reads Postgres.
 - **No longer query-only (decision reversal, 2026-12-31):** this service hosts the app's news
-  live channel — `AddSignalR` + `NewsHub` (`/hubs/news`, one event `articles:new`, payload
-  `(batchId, count)` as two scalars) + `ArticlesBatchIndexedConsumer` (receive endpoint
+  live channel — `AddSignalR` + `NewsHub` (`/hubs/news`, one event `articles:new`, payload one
+  object with fixed lowercase keys `batchId`/`count` — `SendAsync` on `IClientProxy` is a
+  `ClientProxyExtensions` extension forwarding to its single interface member `SendCoreAsync`
+  (verified by reflection on the .NET 10 ref pack), and a dictionary's keys survive any
+  serializer naming policy) + `ArticlesBatchIndexedConsumer` (receive endpoint
   `articles-batch-indexed`). The same hinge shape as Market's `MarketChangedConsumer`, and the
   broker leg mirrors the Indexer's wiring (Development fallback; outside it a missing
   `ConnectionStrings:RabbitMQ` is a startup failure). The hub path does not start with `/api`,

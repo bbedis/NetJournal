@@ -1,6 +1,7 @@
 using System.Net.Http;
 using FluentAssertions;
 using MassTransit;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Annotator.Application;
 using NetJournal.Annotator.Infrastructure.LLM;
 using NetJournal.Shared.Domain.Entities;
@@ -54,7 +55,7 @@ public class AnnotateHandlerTests
 
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -87,7 +88,7 @@ public class AnnotateHandlerTests
         var llm = Substitute.For<ILlmClient>();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var act = () => handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -113,7 +114,7 @@ public class AnnotateHandlerTests
 
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -156,7 +157,7 @@ public class AnnotateHandlerTests
 
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -190,7 +191,7 @@ public class AnnotateHandlerTests
         var llm = Substitute.For<ILlmClient>();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -224,7 +225,7 @@ public class AnnotateHandlerTests
         var llm = Substitute.For<ILlmClient>();
         var bus = Substitute.For<IPublishEndpoint>();
 
-        var handler = new AnnotateHandler(repo, fetcher, llm, bus);
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
 
         var result = await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
 
@@ -237,5 +238,66 @@ public class AnnotateHandlerTests
             Arg.Is<Article>(a => a.Status == "failed"), Arg.Any<CancellationToken>());
         await bus.DidNotReceive()
             .Publish(Arg.Any<AnnotatorDoneMessage>(), Arg.Any<CancellationToken>());
+    }
+
+    // ── Batch completion (2026-12-31): a terminal outcome may be the batch's last ─────
+
+    [Fact]
+    public async Task HandleAsync_ShouldAnnounceTheBatch_WhenAFailedRowCompletesIt()
+    {
+        // The row fails annotation — terminal, never indexed — so when it is the batch's last
+        // in-flight row, THIS is where the completion is observed and announced.
+        var batchId = Guid.NewGuid();
+        var article = MakeArticle("Some content that the LLM cannot parse") with { BatchId = batchId };
+        var articleId = article.Id;
+
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
+        repo.CountBatchAsync(batchId, Arg.Any<CancellationToken>())
+            .Returns(new BatchCounts(Remaining: 0, Total: 10));
+
+        var fetcher = Substitute.For<IArticleBodyFetcher>();
+
+        var llm = Substitute.For<ILlmClient>();
+        llm.When(x => x.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()))
+            .Throws(new LlmExtractionException("simulated LLM extraction failure"));
+
+        var bus = Substitute.For<IPublishEndpoint>();
+
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
+
+        await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
+
+        await bus.Received(1).Publish(
+            Arg.Is<ArticlesBatchIndexed>(m => m.BatchId == batchId && m.TotalCount == 10),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldNotRunTheBatchCheck_OnTheSuccessPath()
+    {
+        // Success publishes AnnotatorDoneMessage and leaves the row `annotated`: the Indexer
+        // observes that row's completion, not the Annotator. Pinned so the check is not
+        // duplicated on the path that already has a downstream firing point.
+        var article = MakeArticle("Some content about ACME Corp and John Doe in France");
+        var articleId = article.Id;
+
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByIdAsync(articleId, Arg.Any<CancellationToken>()).Returns(article);
+
+        var fetcher = Substitute.For<IArticleBodyFetcher>();
+
+        var llm = Substitute.For<ILlmClient>();
+        llm.ExtractAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new EntityMetadata(companies: ["ACME Corp"], persons: ["John Doe"],
+                countries: ["France"], cities: [], events: [], eventDate: null, tags: []));
+
+        var bus = Substitute.For<IPublishEndpoint>();
+
+        var handler = new AnnotateHandler(repo, fetcher, llm, bus, NullLogger<AnnotateHandler>.Instance);
+
+        await handler.HandleAsync(new AnnotateCommand(articleId), CancellationToken.None);
+
+        await repo.DidNotReceive().CountBatchAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 }

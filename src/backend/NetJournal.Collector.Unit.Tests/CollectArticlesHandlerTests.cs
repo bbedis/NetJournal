@@ -114,9 +114,11 @@ public class CollectArticlesHandlerTests
         var result = await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
 
         // Each source inserts its OWN batch (1 call each, distinct batches), not one merged batch.
+        // Compared by Id: the handler stamps a cycle BatchId on the way in, so the inserted
+        // records are no longer equal to the ones the reader handed over.
         await repo.Received(2).InsertUniqueAsync(Arg.Any<IEnumerable<Article>>(), Arg.Any<CancellationToken>());
-        batches.Should().Contain(b => b.SequenceEqual(new[] { a1, a2 }));
-        batches.Should().Contain(b => b.SequenceEqual(new[] { a3 }));
+        batches.Should().Contain(b => b.Select(a => a.Id).SequenceEqual(new[] { a1.Id, a2.Id }));
+        batches.Should().Contain(b => b.Select(a => a.Id).SequenceEqual(new[] { a3.Id }));
 
         // Result is the cross-source sum.
         result.Retrieved.Should().Be(3);
@@ -133,6 +135,27 @@ public class CollectArticlesHandlerTests
         reader.FetchAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns((IEnumerable<Article>)articles);
         return reader;
+    }
+
+    // ── Batch stamping (2026-12-31): one cycle = one batch id on every inserted row ──────
+
+    [Fact]
+    public async Task HandleAsync_ShouldStampOneBatchId_PerCycle_OnEveryInsertedRow()
+    {
+        // The completion check counts per batch, so every row a cycle inserts must carry the
+        // SAME non-null id — across sources, because the fan-out is parallel.
+        var a1 = Article.New("A1", "C1", "https://example.com/1", "RSS", "rss");
+        var a2 = Article.New("A2", "C2", "https://example.com/2", "RSS", "rss");
+
+        var (repo, _, inserted) = EchoRepo();
+        var handler = WithReaders([ReaderReturning(a1), ReaderReturning(a2)], repo,
+            Substitute.For<IPublishEndpoint>());
+
+        await handler.HandleAsync(new CollectArticlesCommand(), CancellationToken.None);
+
+        inserted.Should().HaveCount(2);
+        inserted.Select(a => a.BatchId).Should().OnlyContain(id => id.HasValue);
+        inserted.Select(a => a.BatchId).Distinct().Should().ContainSingle();
     }
 
     // ── Per-source cap (decision 7): no shared budget, no global total cap ───────────────

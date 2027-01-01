@@ -11,6 +11,7 @@ import { catchError, finalize, forkJoin, map, of, switchMap, Subscription } from
 import { ChartData, ChartOptions } from 'chart.js';
 import { BaseChartDirective } from 'ng2-charts';
 import { MarketService } from '@core/market.service';
+import { RealtimeService } from '@core/realtime.service';
 import { ArticleSubject, MarketArticle, MarketInstrument, MarketQuote } from '@shared/models/market.model';
 import { HeaderComponent } from '@shared/components/header/header.component';
 import { RouterLink } from '@angular/router';
@@ -74,6 +75,21 @@ const SERIES_COLORS = [
       padding: var(--space-lg);
       max-width: 1400px;
       margin: 0 auto;
+    }
+
+    /* Light toast: fixed, top-centre, never blocks the board. */
+    .toast {
+      position: fixed;
+      top: var(--space-lg);
+      left: 50%;
+      transform: translateX(-50%);
+      padding: var(--space-sm) var(--space-md);
+      background: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--shape-corner-full);
+      box-shadow: var(--shadow-lg);
+      font-size: 0.875rem;
+      z-index: 30;
     }
 
     /* Board and rail side by side; the rail collapses under the board on a narrow screen. */
@@ -450,7 +466,23 @@ const SERIES_COLORS = [
 })
 export class MarketsComponent implements OnInit, OnDestroy {
   private readonly market = inject(MarketService);
+  private readonly realtime = inject(RealtimeService);
   private subscription: Subscription | null = null;
+
+  /** Light "market data updated" toast; auto-dismisses after ~4 s. */
+  readonly marketToast = signal(false);
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // effect() needs an injection context; a constructor is one, ngOnInit is not.
+  constructor() {
+    this.realtime.onMarketChange(() => {
+      // Silent refresh: the board and the AI-article brick reload through their existing
+      // load paths, and a light toast says the data moved. No notification elsewhere.
+      this.load();
+      this.loadArticles();
+      this.showMarketToast();
+    });
+  }
 
   readonly ranges = RANGES;
   /** Table headers in display order; the trend column is not sortable. */
@@ -544,6 +576,17 @@ export class MarketsComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.subscription?.unsubscribe();
+    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
+  }
+
+  private showMarketToast(): void {
+    this.marketToast.set(true);
+    // A burst of pushes keeps one timer: the toast restarts its 4 s instead of stacking.
+    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.marketToast.set(false);
+      this.toastTimer = null;
+    }, 4000);
   }
 
   setRange(range: MarketRange): void {

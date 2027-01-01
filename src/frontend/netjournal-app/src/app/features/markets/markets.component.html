@@ -1,3 +1,7 @@
+@if (marketToast()) {
+  <div class="toast" role="status" aria-live="polite">Market data updated</div>
+}
+
 <app-header>
   <div class="range-switch" role="group" aria-label="Chart range">
     @for (r of ranges; track r) {

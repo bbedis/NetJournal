@@ -32,6 +32,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
         public DateTime created_at { get; set; }
         public DateTime updated_at { get; set; }
         public string? url_hash { get; set; }
+        public Guid? batch_id { get; set; }
     }
 
     public async Task<IEnumerable<Article>> InsertUniqueAsync(IEnumerable<Article> articles, CancellationToken ct = default)
@@ -54,7 +55,7 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
             CREATE TEMP TABLE temp_articles (
                 id UUID, title TEXT, content TEXT, url TEXT, source_name TEXT, source_type TEXT,
                 published_at TIMESTAMPTZ, collected_at TIMESTAMPTZ, status TEXT, metadata JSONB,
-                created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, url_hash TEXT
+                created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, url_hash TEXT, batch_id UUID
             ) ON COMMIT DROP;", conn, trans))
         {
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -82,17 +83,21 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
                 writer.Write(article.CreatedAt.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
                 writer.Write(article.UpdatedAt.ToUniversalTime(), NpgsqlTypes.NpgsqlDbType.TimestampTz);
                 writer.Write(article.UrlHash, NpgsqlTypes.NpgsqlDbType.Text);
+                if (article.BatchId.HasValue)
+                    writer.Write(article.BatchId.Value, NpgsqlTypes.NpgsqlDbType.Uuid);
+                else
+                    writer.WriteNull();
             }
             writer.Complete();
         }
 
         // 3. Perform deduplicated merge into main table
         const string mergeSql = @"
-            INSERT INTO articles (id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash)
-            SELECT id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash
+            INSERT INTO articles (id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash, batch_id)
+            SELECT id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, url_hash, batch_id
             FROM temp_articles
             ON CONFLICT (url_hash) DO NOTHING
-            RETURNING id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at";
+            RETURNING id, title, content, url, source_name, source_type, published_at, collected_at, status, metadata, created_at, updated_at, batch_id";
 
         var resultRows = await conn.QueryAsync<ArticleRow>(mergeSql, transaction: trans).ConfigureAwait(false);
 
@@ -230,6 +235,32 @@ public class PostgresArticleRepository(string connectionString) : IArticleReposi
             Status: row.status,
             Metadata: JsonDocument.Parse(row.metadata ?? "{}"),
             CreatedAt: row.created_at,
-            UpdatedAt: row.updated_at);
+            UpdatedAt: row.updated_at,
+            BatchId: row.batch_id);
+    }
+
+    public async Task<BatchCounts> CountBatchAsync(Guid batchId, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        // One round trip for the completion check: remaining = the rows the Annotator/Indexer
+        // have not finished with; total = every row of the batch (the number the app shows).
+        const string sql = @"
+            SELECT count(*) FILTER (WHERE status IN ('pending_annotation', 'annotated')) AS remaining,
+                   count(*) AS total
+            FROM articles
+            WHERE batch_id = @BatchId";
+
+        var row = await conn.QueryFirstOrDefaultAsync<BatchCountsRow>(sql, new { BatchId = batchId })
+            .ConfigureAwait(false);
+
+        return row is null ? new BatchCounts(0, 0) : new BatchCounts(row.remaining, row.total);
+    }
+
+    private class BatchCountsRow
+    {
+        public int remaining { get; set; }
+        public int total { get; set; }
     }
 }
