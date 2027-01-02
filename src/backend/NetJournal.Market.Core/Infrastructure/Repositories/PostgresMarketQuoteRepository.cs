@@ -72,6 +72,27 @@ public sealed class PostgresMarketQuoteRepository(string connectionString) : IMa
         return rows.Select(MapFrom).ToList();
     }
 
+    public async Task<MarketQuote?> GetLatestBeforeAsync(
+        Guid instrumentId, DateOnly before, CancellationToken ct = default)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+
+        // One row, not the instrument's whole history: this runs per fetched quote, and a
+        // five-year instrument holds thousands of rows.
+        const string sql = @"
+            SELECT * FROM market_quote
+            WHERE instrument_id = @InstrumentId AND quote_date < @Before
+            ORDER BY quote_date DESC
+            LIMIT 1";
+
+        var row = await conn
+            .QueryAsync<QuoteRow>(sql, new { InstrumentId = instrumentId, Before = before })
+            .ConfigureAwait(false);
+
+        return row.FirstOrDefault() is { } found ? MapFrom(found) : null;
+    }
+
     public async Task<int> CountCollectedSinceAsync(DateTime sinceUtc, CancellationToken ct = default)
     {
         await using var conn = new NpgsqlConnection(connectionString);

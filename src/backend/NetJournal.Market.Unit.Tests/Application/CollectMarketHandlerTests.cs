@@ -1,5 +1,6 @@
 using FluentAssertions;
 using MassTransit;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.Market.Application.Commands;
 using NetJournal.Market.Application.Handlers;
@@ -414,6 +415,116 @@ public class CollectMarketHandlerTests
 
         // An unresolvable zone must not block collection — it is treated as ungated.
         await data.Received(1).GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>());
+        result.QuotesWritten.Should().Be(1);
+    }
+
+    // ---------------------------------------------------------------------
+    // Sanity check: a close that is not comparable to the instrument's own
+    // stored history is flagged, never silently trusted — and never rejected,
+    // because rejecting would stall the row for good after a stock split.
+    // ---------------------------------------------------------------------
+
+    /// <summary>Collects the warning messages so the test can assert on them.</summary>
+    private sealed class CapturingLogger : ILogger<CollectMarketHandler>
+    {
+        public List<string> Warnings { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
+    }
+
+    private static CollectMarketHandler NewHandler(
+        IMarketProviderRepository providers,
+        IMarketInstrumentRepository instruments,
+        IMarketInstrumentSourceRepository sources,
+        IMarketQuoteRepository quotes,
+        IMarketProviderUsageRepository usage,
+        IMarketRunRepository runs,
+        IMarketDataProviderFactory factory,
+        CapturingLogger logger)
+        => new(providers, instruments, sources, quotes, usage, runs, factory,
+            Substitute.For<IPublishEndpoint>(), logger);
+
+    /// <summary>
+    /// Wires the happy path: one provider, one instrument, one fetched quote at the given close.
+    /// </summary>
+    private static async Task<(CollectMarketResult Result, CapturingLogger Logger)> RunWithClose(
+        decimal previousClose, decimal fetchedClose)
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var instrument = Instrument(provider.Id);
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+        sources.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 31),
+                fetchedClose, fetchedClose, fetchedClose, fetchedClose, 1000, "GBP", "sparcero", Uow));
+        quotes.GetLatestBeforeAsync(instrument.Id, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 30),
+                previousClose, previousClose, previousClose, previousClose, 1000, "GBP", "sparcero", Uow));
+
+        var logger = new CapturingLogger();
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory, logger);
+        return (await handler.HandleAsync(new CollectMarketCommand(1), CancellationToken.None), logger);
+    }
+
+    [Fact]
+    public async Task HandleAsync_CloseHundredTimesThePrevious_WarnsAndStillWrites()
+    {
+        // The observed defect: sparcero stored pence where the history is pounds, putting
+        // SHEL.L at +8304% on the board.
+        var (result, logger) = await RunWithClose(previousClose: 46.6897m, fetchedClose: 3924.00m);
+
+        logger.Warnings.Should().ContainSingle(w => w.Contains("SHEL.L", StringComparison.Ordinal) || w.Contains("AAPL"));
+        result.QuotesWritten.Should().Be(1); // flagged, not rejected
+    }
+
+    [Fact]
+    public async Task HandleAsync_CloseHundredTimesLower_Warns()
+    {
+        // The same feed flipped the other way on 2025-09-26: pounds where the history is pence.
+        var (result, logger) = await RunWithClose(previousClose: 1025.2m, fetchedClose: 10.388m);
+
+        logger.Warnings.Should().HaveCount(1);
+        result.QuotesWritten.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HandleAsync_PlausibleMove_WritesWithoutWarning()
+    {
+        var (result, logger) = await RunWithClose(previousClose: 100m, fetchedClose: 105m);
+
+        logger.Warnings.Should().BeEmpty();
+        result.QuotesWritten.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HandleAsync_NoStoredBaseline_WritesWithoutWarning()
+    {
+        var (providers, instruments, sources, quotes, usage, runs, factory, data) = Setup();
+        var provider = Provider();
+        var instrument = Instrument(provider.Id);
+        providers.GetAllAsync(Arg.Any<CancellationToken>()).Returns([provider]);
+        instruments.GetDueAsync(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([instrument]);
+        sources.GetByInstrumentAsync(instrument.Id, Arg.Any<CancellationToken>()).Returns([]);
+        data.GetDailyQuoteAsync(instrument.Id, instrument.Symbol, Arg.Any<CancellationToken>())
+            .Returns(new MarketQuote(Guid.NewGuid(), instrument.Id, new DateOnly(2026, 12, 31),
+                1m, 1m, 1m, 3924.00m, 1000, "GBP", "sparcero", Uow));
+        // A first-ever quote has nothing to compare against, so it cannot be judged.
+        quotes.GetLatestBeforeAsync(instrument.Id, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns((MarketQuote?)null);
+
+        var logger = new CapturingLogger();
+        var handler = NewHandler(providers, instruments, sources, quotes, usage, runs, factory, logger);
+        var result = await handler.HandleAsync(new CollectMarketCommand(1), CancellationToken.None);
+
+        logger.Warnings.Should().BeEmpty();
         result.QuotesWritten.Should().Be(1);
     }
 }

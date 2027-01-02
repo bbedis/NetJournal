@@ -674,7 +674,12 @@ public class ProviderTests
         // A secret in the query string would reach market_provider and every log line.
         request.RequestUri!.Query.Should().NotContain("secret");
         // Without start/end Alpaca answers {"bars":null}, so the window is load-bearing.
-        request.RequestUri.Query.Should().Contain("start=2026-").And.Contain("end=2026-");
+        // Computed, not hardcoded: the provider anchors the window on UtcNow, so a literal
+        // year here fails on every 1 January.
+        var to = DateOnly.FromDateTime(DateTime.UtcNow);
+        request.RequestUri.Query
+            .Should().Contain($"start={to.AddDays(-10):yyyy-MM-dd}")
+            .And.Contain($"end={to:yyyy-MM-dd}");
         // The free plan is IEX-only; the default SIP feed 403s on a recent window.
         request.RequestUri.Query.Should().Contain("feed=iex");
         request.RequestUri.AbsolutePath.Should().Be("/v2/stocks/AAPL/bars");

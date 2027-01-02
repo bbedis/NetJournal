@@ -46,6 +46,20 @@ public class CollectMarketHandler(
     // Fallback cooldown when a 429 carries no usable server delay.
     private static readonly TimeSpan DefaultCooldown = TimeSpan.FromHours(1);
 
+    /**
+     * A day-on-day move past this is never a market event for the instruments this board
+     * tracks (megacaps, indices, ETFs, metals, FX), so it means the feed is lying. Verified:
+     * sparcero switched its LSE feed from pounds to pence on 2026-12-31 and stored closes 100x
+     * their neighbours, which silently put five instruments at the top of the board at +9914%
+     * and gave the article rail a badge contradicting its own headline.
+     *
+     * Flagged, not rejected, on purpose. A stock split leaves the same signature (-90%), and
+     * rejecting would stall the instrument for good: every post-split close keeps looking like
+     * a crash against the last pre-split row, so the row would never be rewritten. The value
+     * still lands — an operator sees it in the logs and corrects it, as we did by hand.
+     */
+    private const double MaxPlausibleDayMovePct = 50;
+
     public async Task<CollectMarketResult> HandleAsync(CollectMarketCommand command, CancellationToken ct)
     {
         var now = command.NowUtc ?? DateTime.UtcNow;
@@ -132,6 +146,7 @@ public class CollectMarketHandler(
                     {
                         var data = providerFactory.Create(link.Provider.Name);
                         var quote = await data.GetDailyQuoteAsync(instrument.Id, link.Symbol, token);
+                        await FlagImplausibleMoveAsync(instrument, quote, token);
                         await quotes.UpsertAsync(quote, token);
                         Interlocked.Add(ref quotesWritten, 1);
                         fetched = true;
@@ -204,6 +219,36 @@ public class CollectMarketHandler(
         await MarketChanges.NotifyAsync(publisher, logger, MarketChanges.Collect, ct);
 
         return new CollectMarketResult(instrumentsTotal, quotesWritten);
+    }
+
+    /// <summary>
+    /// Warns when a fetched close is not comparable to the instrument's own stored history.
+    /// Never throws and never blocks the write: a bad baseline read must not cost the day.
+    /// </summary>
+    private async Task FlagImplausibleMoveAsync(
+        MarketInstrument instrument, MarketQuote quote, CancellationToken ct)
+    {
+        MarketQuote previous;
+        try
+        {
+            var found = await quotes.GetLatestBeforeAsync(instrument.Id, quote.QuoteDate, ct);
+            if (found is null) return;
+            previous = found;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not read a baseline to sanity-check {Symbol}", instrument.Symbol);
+            return;
+        }
+
+        if (previous.Close <= 0) return;
+
+        var pct = (double)((quote.Close - previous.Close) / previous.Close) * 100;
+        if (Math.Abs(pct) <= MaxPlausibleDayMovePct) return;
+
+        logger.LogWarning(
+            "Implausible day move for {Symbol} on {QuoteDate}: close {Close} against previous {Previous} ({Pct:F2}%) — the provider may have changed price units, or the session was a stock split",
+            instrument.Symbol, quote.QuoteDate, quote.Close, previous.Close, pct);
     }
 
     // The instant today's session becomes final for this instrument: exchange close + publish
