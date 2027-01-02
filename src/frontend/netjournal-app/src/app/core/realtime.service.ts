@@ -4,8 +4,10 @@ import { HubConnection, HubConnectionBuilder } from '@microsoft/signalr';
 
 /**
  * The `articles:new` payload — one object with fixed lowercase keys, as the Search hub sends
- * it (SPEC §4.3). `batchId` dedupes; `count` is every treated row of the batch, failures
- * included (5 indexed + 5 failed of 10 → "10").
+ * it (SPEC §4.3). `batchId` dedupes; `count` is the batch's SUCCESSES only — rows that reached
+ * `annotated` or `indexed`. `failed` and `skipped` rows complete the batch but are deliberately
+ * not counted (5 indexed + 5 failed of 10 → "5"), and a batch with no success at all publishes
+ * nothing. CountBatchAsync is where that rule lives.
  */
 export interface ArticlesNewPayload {
   batchId: string;

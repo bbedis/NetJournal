@@ -324,7 +324,9 @@ services:
   # The Indexer marks a row `indexed` after the write, but nothing checks the reverse: an index
   # that lost documents leaves rows claiming `indexed` that search can never return. This finds
   # them and writes the document back from the row's own metadata.
-  # No broker leg and no LLM — it reads Postgres, asks OpenSearch, writes the doc.
+  # No LLM — it reads Postgres, asks OpenSearch, writes the doc. The broker leg is publish-only:
+  # it re-fires the batch completion check after a repair, so a batch the Indexer never finished
+  # still announces when this worker drives it home.
   #
   # An unreachable OpenSearch re-indexes NOTHING: a down cluster is not proof that documents are
   # missing, and repairing on a hiccup would rewrite the whole corpus.
@@ -337,11 +339,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
       opensearch:
         condition: service_healthy
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Postgres=Host=postgres;Database=netjournal;Username=netjournal;Password=netjournal
+      - ConnectionStrings__RabbitMQ=amqp://guest:guest@rabbitmq:5672/
       - ConnectionStrings__OpenSearch=http://opensearch:9200
       - OpenSearch__IndexName=netjournal-articles
       # 30 min here. 0 = one pass then exit, the K8s CronJob contract.

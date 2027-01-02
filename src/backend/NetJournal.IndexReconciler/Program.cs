@@ -1,3 +1,4 @@
+using MassTransit;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Options;
 using NetJournal.Shared.Application;
@@ -44,11 +45,20 @@ try
     builder.Services.AddSingleton<ISearchRepository>(sp =>
         new SearchRepository(sp.GetRequiredService<IOptions<SearchOptions>>(), osUrl));
 
-    // No broker leg: this worker neither publishes nor consumes. It reads Postgres, asks
-    // OpenSearch, and writes the missing document back from the row's own metadata.
+    // Publish-only broker leg, no AddConsumer — the exact shape Annotator.Retry already runs. The
+    // worker consumes nothing; it only re-fires the batch completion check after repairing a row.
+    var rabbitMqConnStr = builder.Configuration.GetConnectionString("RabbitMQ");
+    if (string.IsNullOrWhiteSpace(rabbitMqConnStr))
+        rabbitMqConnStr = builder.Environment.IsDevelopment()
+            ? "amqp://guest:guest@localhost:5672/"
+            : throw new InvalidOperationException("ConnectionStrings:RabbitMQ is not configured");
+    builder.Services.AddMassTransit(x => x.UsingRabbitMq((context, cfg) => cfg.Host(rabbitMqConnStr)));
+
     builder.Services.AddHostedService<NetJournal.IndexReconciler.Worker.ReconcileWorker>();
 
-    // Both of its dependencies, and nothing else — this worker has no broker leg at all.
+    // The two dependencies this worker probes: Postgres and OpenSearch. RabbitMQ is not probed —
+    // MassTransit exposes no connectivity surface I could verify, and an unverified probe is
+    // worse than a named gap.
     builder.Services.AddNetJournalHealthChecks(postgresConnStr, osUrl);
 
     // OTLP: this process emits; the collector decides where telemetry lands.

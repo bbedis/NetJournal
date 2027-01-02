@@ -1,5 +1,7 @@
+using MassTransit;
 using Microsoft.Extensions.Configuration;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.Notifications;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 
@@ -24,6 +26,11 @@ namespace NetJournal.IndexReconciler.Worker;
 /// already curated. The row already carries the extracted facets, so the repair costs one index
 /// write and changes nothing about the article's meaning.
 ///
+/// It also re-fires the batch completion check. A batch stalls when a row never reaches the
+/// Indexer — the annotator died after committing <c>annotated</c> but before publishing — so
+/// <c>remaining</c> stays above zero forever and the browser is never told. Repairing the row here
+/// is the last thing that can drive it to zero, so the check runs after every repaired row.
+///
 /// shortcut: the sweep is capped at Reconcile:BatchSize per status with no pagination, so a
 ///   corpus larger than the cap is only partially reconciled per pass. Raise the cap, or page,
 ///   if the backlog ever exceeds it.
@@ -31,6 +38,7 @@ namespace NetJournal.IndexReconciler.Worker;
 public class ReconcileWorker(
     IArticleRepository repo,
     ISearchRepository search,
+    IPublishEndpoint publisher,
     IConfiguration config,
     IHostApplicationLifetime lifetime,
     ILogger<ReconcileWorker> logger)
@@ -167,6 +175,12 @@ public class ReconcileWorker(
 
                 await repo.UpdateAsync(article with { Status = "indexed" }, ct);
                 repaired++;
+
+                // The row just reached a terminal status. Best-effort inside — a broker that is
+                // down costs the notification, never the repair that already succeeded.
+                await BatchCompletion.NotifyIfCompleteAsync(
+                    repo, publisher, logger, article.BatchId, ct);
+
                 logger.LogWarning(
                     "Article {ArticleId} is '{Status}' in Postgres but absent from OpenSearch — re-indexed from its stored metadata",
                     article.Id, status);

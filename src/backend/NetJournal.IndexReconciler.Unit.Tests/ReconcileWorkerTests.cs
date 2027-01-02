@@ -4,11 +4,13 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.IndexReconciler.Worker;
 using NetJournal.Shared.Domain.Entities;
+using NetJournal.Shared.Infrastructure.Notifications;
 using NetJournal.Shared.Infrastructure.OpenSearch;
 using NetJournal.Shared.Infrastructure.Repositories;
 using NSubstitute;
@@ -18,13 +20,17 @@ namespace NetJournal.IndexReconciler.Unit.Tests;
 
 public class ReconcileWorkerTests
 {
-    private static Article Make(string status, string metadata = "{}") => new(
+    private static Article Make(string status, string metadata = "{}", Guid? batchId = null) => new(
         Guid.NewGuid(), "t", "content", "https://example.com", "Test", "rss", null,
-        DateTime.UtcNow, status, JsonDocument.Parse(metadata), DateTime.UtcNow, DateTime.UtcNow);
+        DateTime.UtcNow, status, JsonDocument.Parse(metadata), DateTime.UtcNow, DateTime.UtcNow,
+        batchId);
 
     private static ReconcileWorker Worker(
-        IArticleRepository repo, ISearchRepository search) =>
-        new(repo, search, Substitute.For<IConfiguration>(),
+        IArticleRepository repo,
+        ISearchRepository search,
+        IPublishEndpoint? publisher = null) =>
+        new(repo, search, publisher ?? Substitute.For<IPublishEndpoint>(),
+            Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<ReconcileWorker>.Instance);
 
     [Fact]
@@ -149,6 +155,60 @@ public class ReconcileWorkerTests
         await search.Received(4).IndexAsync(Arg.Any<Article>(), Arg.Any<CancellationToken>());
         await repo.Received(4).UpdateAsync(
             Arg.Is<Article>(a => a.Status == "indexed"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ReconcileAsync_WhenTheRepairedRowCompletesItsBatch_ShouldPublish_TheBatch()
+    {
+        // The stalled batch: the annotator died after committing "annotated" but before publishing,
+        // so the Indexer never saw these rows and remaining stayed above zero all night. Repairing
+        // the last row here is what drives it to zero — without the check the browser is never told.
+        var batchId = Guid.NewGuid();
+        var stalled = Make("annotated", batchId: batchId);
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByStatusAsync("annotated", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(new[] { stalled });
+        repo.GetByStatusAsync("indexed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<Article>());
+        repo.CountBatchAsync(batchId, Arg.Any<CancellationToken>())
+            .Returns(new BatchCounts(Remaining: 0, Total: 3));
+
+        var search = Substitute.For<ISearchRepository>();
+        search.IndexExistsAsync(Arg.Any<CancellationToken>()).Returns(true);
+        search.GetByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((Article?)null);
+
+        var publisher = Substitute.For<IPublishEndpoint>();
+        var repaired = await Worker(repo, search, publisher).ReconcileAsync(50, CancellationToken.None);
+
+        repaired.Should().Be(1);
+        await publisher.Received(1).Publish(
+            Arg.Is<ArticlesBatchIndexed>(m => m.BatchId == batchId && m.TotalCount == 3),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ReconcileAsync_WhenTheBatchStillHasRows_ShouldNotPublish()
+    {
+        // The repair is not the last one, so announcing would tell the browser about a batch that
+        // is still short of its articles.
+        var batchId = Guid.NewGuid();
+        var repo = Substitute.For<IArticleRepository>();
+        repo.GetByStatusAsync("annotated", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(new[] { Make("annotated", batchId: batchId) });
+        repo.GetByStatusAsync("indexed", Arg.Any<int>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<Article>());
+        repo.CountBatchAsync(batchId, Arg.Any<CancellationToken>())
+            .Returns(new BatchCounts(Remaining: 2, Total: 3));
+
+        var search = Substitute.For<ISearchRepository>();
+        search.IndexExistsAsync(Arg.Any<CancellationToken>()).Returns(true);
+        search.GetByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((Article?)null);
+
+        var publisher = Substitute.For<IPublishEndpoint>();
+        await Worker(repo, search, publisher).ReconcileAsync(50, CancellationToken.None);
+
+        await publisher.DidNotReceive().Publish(
+            Arg.Any<ArticlesBatchIndexed>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
