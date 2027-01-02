@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetJournal.IndexReconciler.Worker;
@@ -25,11 +26,24 @@ public class ReconcileWorkerTests
         DateTime.UtcNow, status, JsonDocument.Parse(metadata), DateTime.UtcNow, DateTime.UtcNow,
         batchId);
 
+    // Scope validation is ON here because that is the check that rejected the first build of this
+    // worker: MassTransit registers IPublishEndpoint SCOPED and a BackgroundService is a singleton,
+    // so taking the publisher in the constructor fails the host at Build() time. Constructing the
+    // worker through a validated provider makes any return of that combination fail here instead.
+    private static IServiceScopeFactory ScopesFor(IPublishEndpoint publisher)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<IPublishEndpoint>(_ => publisher);
+        return services
+            .BuildServiceProvider(validateScopes: true)
+            .GetRequiredService<IServiceScopeFactory>();
+    }
+
     private static ReconcileWorker Worker(
         IArticleRepository repo,
         ISearchRepository search,
         IPublishEndpoint? publisher = null) =>
-        new(repo, search, publisher ?? Substitute.For<IPublishEndpoint>(),
+        new(repo, search, ScopesFor(publisher ?? Substitute.For<IPublishEndpoint>()),
             Substitute.For<IConfiguration>(),
             Substitute.For<IHostApplicationLifetime>(), NullLogger<ReconcileWorker>.Instance);
 
