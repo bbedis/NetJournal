@@ -31,6 +31,13 @@ namespace NetJournal.IndexReconciler.Worker;
 /// <c>remaining</c> stays above zero forever and the browser is never told. Repairing the row here
 /// is the last thing that can drive it to zero, so the check runs after every repaired row.
 ///
+/// <remarks>
+/// <see cref="IPublishEndpoint"/> is deliberately NOT injected: MassTransit registers it SCOPED
+/// while a BackgroundService is a singleton IHostedService, and DI validation rejects that
+/// combination outright — the host fails to build. It is resolved from a scope per pass instead,
+/// the shape <c>RetryAnnotateWorker</c> uses.
+/// </remarks>
+///
 /// shortcut: the sweep is capped at Reconcile:BatchSize per status with no pagination, so a
 ///   corpus larger than the cap is only partially reconciled per pass. Raise the cap, or page,
 ///   if the backlog ever exceeds it.
@@ -38,7 +45,7 @@ namespace NetJournal.IndexReconciler.Worker;
 public class ReconcileWorker(
     IArticleRepository repo,
     ISearchRepository search,
-    IPublishEndpoint publisher,
+    IServiceScopeFactory scopes,
     IConfiguration config,
     IHostApplicationLifetime lifetime,
     ILogger<ReconcileWorker> logger)
@@ -123,6 +130,9 @@ public class ReconcileWorker(
 
         var repaired = 0;
         var skipped = 0;
+        // One scope for the whole pass: a repair can run up to BatchSize rows and each needs the
+        // publisher for the completion check. Disposed on every exit path below.
+        using var scope = scopes.CreateScope();
         foreach (var status in ProcessedStatuses)
         {
             var rows = await repo.GetByStatusAsync(status, batchSize, ct: ct);
@@ -179,7 +189,8 @@ public class ReconcileWorker(
                 // The row just reached a terminal status. Best-effort inside — a broker that is
                 // down costs the notification, never the repair that already succeeded.
                 await BatchCompletion.NotifyIfCompleteAsync(
-                    repo, publisher, logger, article.BatchId, ct);
+                    repo, scope.ServiceProvider.GetRequiredService<IPublishEndpoint>(),
+                    logger, article.BatchId, ct);
 
                 logger.LogWarning(
                     "Article {ArticleId} is '{Status}' in Postgres but absent from OpenSearch — re-indexed from its stored metadata",
